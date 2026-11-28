@@ -31,14 +31,14 @@ async function harness() {
     cn: (...values) => values.filter(Boolean).join(" "),
     api: { get: async (url, config) => { requests.push({ url, config }); return { data: {} } } },
   }
-  for (const name of ["Input", "Select", "SelectContent", "SelectItem", "SelectTrigger", "SelectValue", "Popover", "PopoverContent", "PopoverTrigger", "Dialog", "DialogContent", "DialogDescription", "DialogHeader", "DialogTitle"]) ui[name] = primitive
+  for (const name of ["Input", "Select", "SelectContent", "SelectItem", "SelectTrigger", "SelectValue", "Popover", "PopoverContent", "PopoverTrigger", "DropdownMenu", "DropdownMenuContent", "DropdownMenuItem", "DropdownMenuSeparator", "DropdownMenuSub", "DropdownMenuSubContent", "DropdownMenuSubTrigger", "DropdownMenuTrigger", "Dialog", "DialogContent", "DialogDescription", "DialogHeader", "DialogTitle"]) ui[name] = primitive
   const stubs = new Map([
     ["react", React], ["react-dom", ReactDOM], ["react/jsx-runtime", jsx],
     ["react-router-dom", { Navigate: primitive, Route: primitive, Routes: primitive }],
     ["@tanstack/react-query", { useQuery: options => { queries.push(options); return { isLoading: false, isFetching: false, isError: false, refetch: async () => {} } } }],
     ["@monaco-editor/react", { DiffEditor: primitive, loader: { config() {} } }],
     ["monaco-editor", {}],
-    ["lucide-react", Object.fromEntries(["Check", "ChevronRight", "Folder", "Monitor", "FileText", "TerminalSquare", "PanelRightClose", "PanelRightOpen", "FileDiff", "GitBranch", "GitCompareArrows", "RefreshCw", "RotateCcw", "Upload", "X", "FileCode2", "FileMinus2", "FilePenLine", "FilePlus2", "FileQuestion"].map(name => [name, () => React.createElement("i")]))],
+    ["lucide-react", Object.fromEntries(["ArrowDown", "ArrowDownToLine", "ArrowUp", "ArrowUpFromLine", "Check", "ChevronDown", "ChevronRight", "Copy", "Download", "Folder", "Maximize2", "Minimize2", "Minus", "Monitor", "MoreHorizontal", "Plus", "FileText", "TerminalSquare", "PanelRightClose", "PanelRightOpen", "FileDiff", "GitBranch", "GitCompareArrows", "RefreshCw", "RotateCcw", "Upload", "X", "FileCode2", "FileMinus2", "FilePenLine", "FilePlus2", "FileQuestion"].map(name => [name, () => React.createElement("i")]))],
     ["@/lib/utils", { cn: ui.cn }],
     ["terminal-window", { ConnectorTerminalWindow: primitive }],
   ])
@@ -97,11 +97,13 @@ test("panels load in any order and unload independently through DashboardContext
   const contexts = new Map()
   for (const name of [...plugins].reverse()) contexts.set(name, await h.install(name))
   const panelIDs = () => h.slots.dashboardSlots.list("chat.sidebar.panels", "/chat").map(item => item.id)
-  assert.deepEqual(Array.from(panelIDs()), ["chat-environment.panel", "chat-git.panel", "chat-terminal.panel", "chat-files.panel"])
+  const tabContentIDs = () => h.slots.dashboardSlots.list("chat.sidebar.tab-content", "/chat").map(item => item.id)
+  assert.deepEqual(Array.from(panelIDs()), ["chat-environment.panel", "chat-terminal.panel", "chat-files.panel"])
+  assert.equal(tabContentIDs().includes("chat-git.tab-content"), true)
   assert.equal(h.slots.dashboardSlots.list("chat.sidebar.panels").length, 0)
   assert.equal(h.slots.dashboardSlots.list("frame.right-sidebar", "/chat").length, 1)
   await contexts.get("chat-git").dispose()
-  assert.equal(panelIDs().includes("chat-git.panel"), false)
+  assert.equal(tabContentIDs().includes("chat-git.tab-content"), false)
   assert.equal(panelIDs().includes("chat-terminal.panel"), true)
   await contexts.get("sidebar").dispose()
   assert.equal(renderSlot(h, "frame.right-sidebar"), "")
@@ -162,8 +164,8 @@ test("generated files follow live messages, omit failed reports and update dupli
 test("Git uses the supplied workspace and does not fetch a second session", async () => {
   const h = await harness()
   await h.install("chat-git")
-  const current = data()
-  renderSlot(h, "chat.sidebar.panels", current)
+  const current = { ...data(), activeTab: "git-1", tabs: [{ id: "git-1", type: "git", label: "Source Control" }] }
+  renderSlot(h, "chat.sidebar.tab-content", current)
   const status = h.queries.find(query => query.queryKey[0] === "advanced-chat-workspace-git-status")
   assert.equal(status.enabled, true)
   await status.queryFn()
@@ -171,11 +173,11 @@ test("Git uses the supplied workspace and does not fetch a second session", asyn
   assert.equal(h.requests[0].url, "/user/advanced-chat/workspace/git/status")
   assert.equal(h.requests[0].config.params.connector_device_id, "device-a")
   assert.equal(h.requests[0].config.params.connector_workspace_path, "/work/a")
-  const entry = h.slots.dashboardSlots.list("chat.sidebar.panels", "/chat")[0]
+  const entry = h.slots.dashboardSlots.list("chat.sidebar.tab-content", "/chat")[0]
   const firstKey = entry.component(current).key
   assert.notEqual(entry.component({ ...current, session: { ...current.session, connector_workspace_path: "/work/b" } }).key, firstKey)
   assert.notEqual(entry.component({ ...current, session: { ...current.session, id: "session-b" } }).key, firstKey)
   h.queries.length = 0
-  renderSlot(h, "chat.sidebar.panels", { ...current, runMode: "chat" })
+  renderSlot(h, "chat.sidebar.tab-content", { ...current, session: { ...current.session, connector_workspace_path: "" } })
   assert.equal(h.queries[0].enabled, false)
 })

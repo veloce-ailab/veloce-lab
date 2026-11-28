@@ -1,7 +1,30 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { RefObject } from "react"
 import { createPortal } from "react-dom"
+import { Star } from "lucide-react"
 import { cn } from "@/lib/utils"
+
+const FAVORITES_STORAGE_KEY = "veloce.chat-rail-favorites"
+
+function readFavoriteIds(): Set<string> {
+  if (typeof window === "undefined") return new Set()
+  try {
+    const raw = localStorage.getItem(FAVORITES_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writeFavoriteIds(ids: Set<string>) {
+  if (typeof window === "undefined") return
+  try {
+    localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify([...ids]))
+  } catch {
+    /* ignore quota errors */
+  }
+}
 
 /**
  * Read-only view of the messages the rail navigates. The chat page passes its
@@ -29,6 +52,8 @@ const railCopy = {
     user: "你",
     assistant: "助手",
     empty: "这条消息没有文本内容",
+    favorite: "收藏此节点",
+    unfavorite: "取消收藏",
     jump: (index: number, total: number) => `跳转到第 ${index} 个问题（共 ${total} 个）`,
   },
   ja: {
@@ -36,6 +61,8 @@ const railCopy = {
     user: "あなた",
     assistant: "アシスタント",
     empty: "このメッセージにはテキストがありません",
+    favorite: "お気に入りに追加",
+    unfavorite: "お気に入りを解除",
     jump: (index: number, total: number) => `${index} 番目の質問へ移動（全 ${total} 件）`,
   },
   en: {
@@ -43,6 +70,8 @@ const railCopy = {
     user: "You",
     assistant: "Assistant",
     empty: "This message has no text",
+    favorite: "Favorite",
+    unfavorite: "Remove favorite",
     jump: (index: number, total: number) => `Jump to question ${index} of ${total}`,
   },
 } as const
@@ -117,11 +146,21 @@ export function ConversationHistoryRail({ messages, viewportRef, language, class
   const [activeIndex, setActiveIndex] = useState(-1)
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [previewTop, setPreviewTop] = useState(0)
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => readFavoriteIds())
+  const hideTimerRef = useRef<number>(0)
+
+  const cancelHidePreview = useCallback(() => {
+    if (hideTimerRef.current) {
+      window.clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = 0
+    }
+  }, [])
 
   const showPreview = useCallback((index: number, element: HTMLElement) => {
     if (!userMessagesRef.current[index]) {
       return
     }
+    cancelHidePreview()
     const rect = element.getBoundingClientRect()
     const railRect = railRef.current?.getBoundingClientRect()
     const centerY = rect.top + rect.height / 2
@@ -129,9 +168,27 @@ export function ConversationHistoryRail({ messages, viewportRef, language, class
     // First paint before the card has been measured; the layout effect below
     // centres it once its real height is known.
     setPreviewTop(Math.max(8, centerY - 120))
+  }, [cancelHidePreview])
+
+  const scheduleHidePreview = useCallback(() => {
+    cancelHidePreview()
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = 0
+      setPreview(null)
+    }, 160)
+  }, [cancelHidePreview])
+
+  const toggleFavorite = useCallback((messageId: string) => {
+    setFavoriteIds((current) => {
+      const next = new Set(current)
+      if (next.has(messageId)) next.delete(messageId)
+      else next.add(messageId)
+      writeFavoriteIds(next)
+      return next
+    })
   }, [])
 
-  const hidePreview = useCallback(() => setPreview(null), [])
+  useEffect(() => () => cancelHidePreview(), [cancelHidePreview])
 
   // Measure and clamp the preview card so it never leaves the window, even
   // when the hovered tick sits near the top or bottom edge of the rail.
@@ -284,6 +341,12 @@ export function ConversationHistoryRail({ messages, viewportRef, language, class
   const previewMessage = preview ? userMessages[preview.index] : undefined
   const previewText = previewMessage ? messagePreviewText(previewMessage) : ""
 
+  const count = userMessages.length
+  const hoveredIndex = preview?.index ?? -1
+  // Higher density as conversation grows so long threads stay compact in view.
+  const baseRowHeight = count > 80 ? 5 : count > 45 ? 7 : count > 24 ? 10 : count > 12 ? 14 : 18
+  const baseGap = count > 60 ? 0 : count > 30 ? 1 : count > 16 ? 2 : 3
+
   return (
     <>
       <div
@@ -295,38 +358,58 @@ export function ConversationHistoryRail({ messages, viewportRef, language, class
           className
         )}
       >
-        <div className="pointer-events-auto flex h-full max-h-full flex-col items-end justify-center gap-1 overflow-y-auto py-4 pr-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {userMessages.map((message, index) => {
-            const active = index === activeIndex
-            const shown = index === preview?.index
-            return (
-              <button
-                key={message.id}
-                type="button"
-                className="group flex max-h-6 min-h-2.5 w-8 flex-1 cursor-pointer items-center justify-end rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                aria-label={copy.jump(index + 1, userMessages.length)}
-                aria-current={active ? "true" : undefined}
-                onClick={() => jumpTo(index)}
-                onPointerEnter={(event) => {
-                  if (event.pointerType === "mouse" || !event.pointerType) {
-                    showPreview(index, event.currentTarget)
-                  }
-                }}
-                onPointerLeave={hidePreview}
-                onFocus={(event) => showPreview(index, event.currentTarget)}
-                onBlur={hidePreview}
-              >
-                <span
-                  className={cn(
-                    "block h-[2px] rounded-full transition-all duration-150",
-                    active || shown
-                      ? "w-6 bg-foreground"
-                      : "w-3.5 bg-muted-foreground/45 group-hover:bg-foreground/70 group-focus-visible:bg-foreground"
-                  )}
-                />
-              </button>
-            )
-          })}
+        <div className="pointer-events-auto flex max-h-full flex-col overflow-y-auto py-4 pr-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div style={{ gap: `${baseGap}px` }} className="my-auto flex flex-col items-end">
+            {userMessages.map((message, index) => {
+              const active = index === activeIndex
+              const shown = index === hoveredIndex
+              const favorited = favoriteIds.has(message.id)
+              const distance = hoveredIndex >= 0 ? Math.abs(index - hoveredIndex) : Infinity
+              // Horizontal spring fisheye wave only — vertical positions stay locked so the rail never shifts or contracts on hover.
+              const proximity = distance <= 3 ? Math.cos((distance / 3.5) * (Math.PI / 2)) : 0
+              const baseWidth = favorited ? 18 : active ? 22 : count > 40 ? 10 : 14
+              const tickWidth = Math.round(
+                shown
+                  ? 28
+                  : Math.max(baseWidth, baseWidth + proximity * (26 - baseWidth)),
+              )
+              return (
+                <button
+                  key={message.id}
+                  type="button"
+                  style={{ height: `${baseRowHeight}px` }}
+                  className="group flex w-9 shrink-0 cursor-pointer items-center justify-end rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-label={copy.jump(index + 1, userMessages.length)}
+                  aria-current={active ? "true" : undefined}
+                  onClick={() => jumpTo(index)}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === "mouse" || !event.pointerType) {
+                      showPreview(index, event.currentTarget)
+                    }
+                  }}
+                  onPointerLeave={scheduleHidePreview}
+                  onFocus={(event) => showPreview(index, event.currentTarget)}
+                  onBlur={scheduleHidePreview}
+                >
+                  <span
+                    style={{ width: `${tickWidth}px` }}
+                    className={cn(
+                      "block rounded-full transition-[width,height,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)]",
+                      favorited
+                        ? active || shown
+                          ? "h-[3px] bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)]"
+                          : "h-[2.5px] bg-amber-400/90 shadow-[0_0_6px_rgba(251,191,36,0.55)] group-hover:bg-amber-400"
+                        : active || shown
+                          ? "h-[2.5px] bg-foreground"
+                          : proximity > 0.25
+                            ? "h-[2px] bg-foreground/75"
+                            : "h-[2px] bg-muted-foreground/45 group-hover:bg-foreground/70 group-focus-visible:bg-foreground"
+                    )}
+                  />
+                </button>
+              )
+            })}
+          </div>
         </div>
       </div>
       {preview && previewMessage
@@ -334,7 +417,9 @@ export function ConversationHistoryRail({ messages, viewportRef, language, class
             <div
               ref={previewRef}
               style={{ top: previewTop, right: preview.right }}
-              className="pointer-events-none fixed z-50 w-[22rem] max-w-[calc(100vw-5rem)] rounded-xl border border-border bg-popover/95 px-3.5 py-3 text-popover-foreground shadow-xl ring-1 ring-black/5 backdrop-blur-sm"
+              onPointerEnter={cancelHidePreview}
+              onPointerLeave={scheduleHidePreview}
+              className="pointer-events-auto fixed z-50 w-[22rem] max-w-[calc(100vw-5rem)] rounded-xl border border-border bg-popover/95 px-3.5 py-3 text-popover-foreground shadow-xl ring-1 ring-black/5 backdrop-blur-sm"
             >
               <div className="mb-1.5 flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
                 <span
@@ -349,6 +434,23 @@ export function ConversationHistoryRail({ messages, viewportRef, language, class
                   {preview.index + 1}/{userMessages.length}
                 </span>
                 <span className="ml-auto tabular-nums">{formatMessageTime(previewMessage.created_at, language)}</span>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    toggleFavorite(previewMessage.id)
+                  }}
+                  aria-label={favoriteIds.has(previewMessage.id) ? copy.unfavorite : copy.favorite}
+                  title={favoriteIds.has(previewMessage.id) ? copy.unfavorite : copy.favorite}
+                  className={cn(
+                    "inline-flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-muted",
+                    favoriteIds.has(previewMessage.id)
+                      ? "text-amber-500"
+                      : "text-muted-foreground hover:text-amber-500"
+                  )}
+                >
+                  <Star size={13} className={cn(favoriteIds.has(previewMessage.id) && "fill-amber-400 text-amber-500")} />
+                </button>
               </div>
               <p className="line-clamp-8 whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
                 {previewText || copy.empty}

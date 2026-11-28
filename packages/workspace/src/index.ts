@@ -414,6 +414,7 @@ export async function apply(ctx: Context) {
         // The panel's compare-branch picker sends this; dropping it made every
         // request a plain worktree status no matter which branch was picked.
         compare_branch: params.get("compare_branch") ?? "",
+        commit_hash: params.get("commit_hash") ?? "",
       };
       try {
         s.respond(

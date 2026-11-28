@@ -254,6 +254,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
           String(payload.action ?? ""),
           workspacePath,
           String(payload.message ?? ""),
+          String(payload.path ?? ""),
         );
         return { success: true, result: outcome.result };
       }

@@ -411,10 +411,15 @@ const git = async (cwd: string, args: string[]) => {
 export interface WorkspaceGitFile {
   path: string;
   status: string;
+  staged_status?: string;
+  worktree_status?: string;
+  staged?: boolean;
+  unstaged?: boolean;
   additions: number;
   deletions: number;
   /** The complete file diff, so the viewer can render the selected change. */
   diff?: string;
+  staged_diff?: string;
 }
 
 /**
@@ -423,18 +428,65 @@ export interface WorkspaceGitFile {
  * (porcelain status, counts against HEAD); with one they are everything that
  * differs from that branch, committed or not.
  */
+export interface WorkspaceGitCommit {
+  hash: string;
+  short_hash: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  date: string;
+  refs: string[];
+  is_head: boolean;
+  is_outgoing: boolean;
+}
+
 export async function gitStatus(input: Record<string, unknown>): Promise<{
   current_branch: string;
   compare_branch: string;
   branches: string[];
+  ahead: number;
+  behind: number;
   changed_files: number;
   additions: number;
   deletions: number;
   clean: boolean;
   files: WorkspaceGitFile[];
+  commits: WorkspaceGitCommit[];
 }> {
   const root = workspaceRoot(input) || text(input.path) || process.cwd();
   const cwd = path.resolve(root);
+  const commitHash = text(input.commit_hash);
+  if (commitHash) {
+    const raw = await git(cwd, ["-c", "core.quotepath=false", "show", "--name-status", "--format=", commitHash]);
+    const commitFiles: WorkspaceGitFile[] = [];
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      const [status = "M", ...rest] = line.split("\t");
+      const filePath = renameTarget(rest.join("\t").trim());
+      if (!filePath) continue;
+      const diff = await git(cwd, ["-c", "core.quotepath=false", "show", "--format=", commitHash, "--", filePath]).catch(() => "");
+      commitFiles.push({
+        path: filePath,
+        status: status.trim(),
+        additions: 0,
+        deletions: 0,
+        ...(diff.trim() ? { diff: diff.trim() } : {}),
+      });
+    }
+    return {
+      current_branch: "",
+      compare_branch: commitHash,
+      branches: [],
+      ahead: 0,
+      behind: 0,
+      changed_files: commitFiles.length,
+      additions: 0,
+      deletions: 0,
+      clean: commitFiles.length === 0,
+      files: commitFiles,
+      commits: [],
+    };
+  }
   const compareBranch = text(input.compare_branch);
   const currentBranch = (
     await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])
@@ -444,9 +496,17 @@ export async function gitStatus(input: Record<string, unknown>): Promise<{
     .map((line) => line.trim())
     .filter(Boolean)
     .sort();
+  let ahead = 0;
+  let behind = 0;
+  const aheadBehind = await git(cwd, ["rev-list", "--left-right", "--count", "HEAD...@{u}"]).catch(() => "");
+  if (aheadBehind.trim()) {
+    const [a, b] = aheadBehind.trim().split(/\s+/).map(Number);
+    if (Number.isFinite(a)) ahead = a;
+    if (Number.isFinite(b)) behind = b;
+  }
   const base = compareBranch || "HEAD";
   const counts = new Map<string, { additions: number; deletions: number }>();
-  for (const line of (await git(cwd, ["diff", "--numstat", base])).split("\n")) {
+  for (const line of (await git(cwd, ["-c", "core.quotepath=false", "diff", "--numstat", base])).split("\n")) {
     if (!line.trim()) continue;
     const [added, removed, ...rest] = line.split("\t");
     const file = rest.join("\t").trim();
@@ -461,7 +521,7 @@ export async function gitStatus(input: Record<string, unknown>): Promise<{
     // The compare view lists what differs from the picked branch, so the file
     // set comes from name-status rather than the worktree-only porcelain.
     for (const line of (
-      await git(cwd, ["diff", "--name-status", compareBranch])
+      await git(cwd, ["-c", "core.quotepath=false", "diff", "--name-status", compareBranch])
     ).split("\n")) {
       if (!line.trim()) continue;
       const [status, ...rest] = line.split("\t");
@@ -469,40 +529,103 @@ export async function gitStatus(input: Record<string, unknown>): Promise<{
       const file = renameTarget(restPath);
       if (!file) continue;
       const count = counts.get(file) ?? { additions: 0, deletions: 0 };
-      files.push({ path: file, status: status.trim(), ...count });
+      files.push({ path: file, status: status.trim(), unstaged: true, ...count });
     }
   } else {
-    const porcelain = await git(cwd, ["status", "--porcelain"]);
+    const porcelain = await git(cwd, ["-c", "core.quotepath=false", "status", "--porcelain"]);
     for (const line of porcelain.split("\n")) {
       if (!line.trim()) continue;
+      const x = line[0] ?? " ";
+      const y = line[1] ?? " ";
       const status = line.slice(0, 2).trim() || "??";
+      const staged = x !== " " && x !== "?";
+      const unstaged = y !== " " || status === "??";
       // Renames read `R  old -> new`; the new name is what the user sees.
       const rest = line.slice(3).trim();
       const file = rest.includes(" -> ")
         ? rest.split(" -> ").pop()!.trim()
         : rest;
       const count = counts.get(file) ?? { additions: 0, deletions: 0 };
-      files.push({ path: file, status, ...count });
+      files.push({
+        path: file,
+        status,
+        staged_status: staged ? x : "",
+        worktree_status: status === "??" ? "U" : y !== " " ? y : "",
+        staged,
+        unstaged,
+        ...count,
+      });
     }
   }
   // Untracked files have no Git diff; tracked files carry their complete diff.
   for (const file of files) {
     if (file.status.includes("?")) continue;
-    const diff = await git(cwd, ["diff", base, "--", file.path]).catch(
-      () => "",
-    );
-    const trimmed = diff.trim();
-    if (trimmed) file.diff = trimmed;
+    if (compareBranch) {
+      const diff = await git(cwd, ["-c", "core.quotepath=false", "diff", base, "--", file.path]).catch(() => "");
+      if (diff.trim()) file.diff = diff.trim();
+    } else {
+      if (file.staged) {
+        const stagedDiff = await git(cwd, ["-c", "core.quotepath=false", "diff", "--cached", "--", file.path]).catch(() => "");
+        if (stagedDiff.trim()) file.staged_diff = stagedDiff.trim();
+      }
+      if (file.unstaged) {
+        const worktreeDiff = await git(cwd, ["-c", "core.quotepath=false", "diff", "--", file.path]).catch(() => "");
+        if (worktreeDiff.trim()) file.diff = worktreeDiff.trim();
+      }
+      if (!file.diff && file.staged_diff) file.diff = file.staged_diff;
+    }
   }
+  // Fetch commit graph history (up to 40 recent commits on current branch/HEAD).
+  const headHash = (await git(cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+  const outgoingSet = new Set(
+    (await git(cwd, ["rev-list", "@{u}..HEAD"]).catch(() => ""))
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean),
+  );
+  const logRaw = await git(cwd, [
+    "-c",
+    "core.quotepath=false",
+    "log",
+    "-n",
+    "40",
+    "--format=%H%x1f%h%x1f%P%x1f%s%x1f%an%x1f%aI%x1f%D",
+  ]).catch(() => "");
+  const commits: WorkspaceGitCommit[] = logRaw
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => {
+      const [hash = "", short_hash = "", parentsRaw = "", subject = "", author = "", date = "", refsRaw = ""] = line.split("\x1f");
+      const refs = refsRaw
+        .split(",")
+        .map((r) => r.trim())
+        .filter(Boolean)
+        .map((r) => r.replace(/^HEAD -> /, ""));
+      return {
+        hash,
+        short_hash,
+        parents: parentsRaw.split(" ").filter(Boolean),
+        subject,
+        author,
+        date,
+        refs: Array.from(new Set(refs)),
+        is_head: Boolean(headHash && hash === headHash),
+        is_outgoing: outgoingSet.has(hash),
+      };
+    });
+
   return {
     current_branch: currentBranch,
     compare_branch: compareBranch,
     branches,
+    ahead,
+    behind,
     changed_files: files.length,
     additions: files.reduce((total, file) => total + file.additions, 0),
     deletions: files.reduce((total, file) => total + file.deletions, 0),
     clean: files.length === 0,
     files,
+    commits,
   };
 }
 
@@ -512,24 +635,107 @@ function renameTarget(file: string): string {
 }
 
 /**
- * Runs one git action in a workspace. Staging is part of `commit` because that
- * is what the chat's commit button means; `rollback` restores tracked files to
- * HEAD and deliberately leaves untracked files alone.
+ * Runs one git action in a workspace. Supports VS Code Source Control operations:
+ * stage, unstage, discard, commit (staged if any, else all), push, pull, rollback.
  */
 export async function gitAction(
   action: string,
   workspacePath: string,
   message: string,
+  filePath = "",
 ): Promise<{ success: boolean; result: string }> {
   const cwd = path.resolve(workspacePath || process.cwd());
   if (!(await isDirectory(cwd))) throw Error(`Folder not found: ${cwd}`);
+  const target = filePath.trim();
   switch (action) {
+    case "stage": {
+      const args = target ? ["add", "--", target] : ["add", "-A"];
+      const output = await git(cwd, args);
+      return { success: true, result: output.trim() || "staged" };
+    }
+    case "unstage": {
+      const args = target ? ["reset", "HEAD", "--", target] : ["reset", "HEAD"];
+      const output = await git(cwd, args);
+      return { success: true, result: output.trim() || "unstaged" };
+    }
+    case "discard": {
+      if (target) {
+        const tracked = await git(cwd, ["ls-files", "--error-unmatch", "--", target]).then(() => true).catch(() => false);
+        if (tracked) {
+          const output = await git(cwd, ["checkout", "--", target]);
+          return { success: true, result: output.trim() || "discarded" };
+        }
+        const output = await git(cwd, ["clean", "-fd", "--", target]);
+        return { success: true, result: output.trim() || "removed" };
+      }
+      const output = await git(cwd, ["checkout", "--", "."]);
+      return { success: true, result: output.trim() || "discarded" };
+    }
     case "commit": {
       const trimmed = message.trim();
       if (!trimmed) throw Error("A commit message is required");
-      await git(cwd, ["add", "-A"]);
+      const stagedNames = (await git(cwd, ["diff", "--cached", "--name-only"])).trim();
+      if (!stagedNames) {
+        await git(cwd, ["add", "-A"]);
+      }
       const output = await git(cwd, ["commit", "-m", trimmed]);
       return { success: true, result: output.trim() || "committed" };
+    }
+    case "commit_push": {
+      const trimmed = message.trim();
+      if (!trimmed) throw Error("A commit message is required");
+      const stagedNames = (await git(cwd, ["diff", "--cached", "--name-only"])).trim();
+      if (!stagedNames) {
+        await git(cwd, ["add", "-A"]);
+      }
+      const commitOut = await git(cwd, ["commit", "-m", trimmed]);
+      const branch = (await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+      const upstream = await git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => "");
+      const pushOut = upstream.trim()
+        ? await git(cwd, ["push"])
+        : await git(cwd, ["push", "--set-upstream", "origin", branch]);
+      return { success: true, result: [commitOut.trim(), pushOut.trim()].filter(Boolean).join("\n") || "committed & pushed" };
+    }
+    case "fetch": {
+      const output = await git(cwd, ["fetch", "--all", "--prune"]);
+      return { success: true, result: output.trim() || "fetched" };
+    }
+    case "checkout": {
+      if (!target) throw Error("A branch name is required");
+      const output = await git(cwd, ["checkout", target]);
+      return { success: true, result: output.trim() || `switched to ${target}` };
+    }
+    case "create_branch": {
+      if (!target) throw Error("A branch name is required");
+      const output = await git(cwd, ["checkout", "-b", target]);
+      return { success: true, result: output.trim() || `created ${target}` };
+    }
+    case "stash": {
+      const args = message.trim() ? ["stash", "push", "-m", message.trim()] : ["stash", "push"];
+      const output = await git(cwd, args);
+      return { success: true, result: output.trim() || "stashed" };
+    }
+    case "stash_pop": {
+      const output = await git(cwd, ["stash", "pop"]);
+      return { success: true, result: output.trim() || "popped stash" };
+    }
+    case "commit_files": {
+      if (!target) throw Error("A commit hash is required");
+      const raw = await git(cwd, ["-c", "core.quotepath=false", "show", "--name-status", "--format=", target]);
+      const files: Array<{ path: string; status: string; diff?: string }> = [];
+      for (const line of raw.split("\n")) {
+        if (!line.trim()) continue;
+        const [status = "M", ...rest] = line.split("\t");
+        const filePath = renameTarget(rest.join("\t").trim());
+        if (!filePath) continue;
+        const diff = await git(cwd, ["-c", "core.quotepath=false", "show", "--format=", target, "--", filePath]).catch(() => "");
+        files.push({ path: filePath, status: status.trim(), ...(diff.trim() ? { diff: diff.trim() } : {}) });
+      }
+      return { success: true, result: JSON.stringify({ hash: target, files }) };
+    }
+    case "pull": {
+      const output = await git(cwd, ["pull"]);
+      return { success: true, result: output.trim() || "pulled" };
     }
     case "push": {
       const branch = (

@@ -2,43 +2,210 @@ import { useEffect, useMemo, useState } from "react"
 import { DiffEditor, loader } from "@monaco-editor/react"
 import * as monaco from "monaco-editor"
 import { useQuery } from "@tanstack/react-query"
-import { Check, FileDiff, GitBranch, GitCompareArrows, RefreshCw, RotateCcw, Upload, X } from "lucide-react"
-import { api, Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useI18n, useTheme, useToast, type DashboardContext } from "@velocelab/dashboard/frontend"
-import { GitChangeList, type GitChangeFile } from "../../workspace/frontend/components/GitChangeList"
+import {
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpFromLine,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  FileCode2,
+  Folder,
+  GitBranch,
+  Minus,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react"
+import {
+  api,
+  Button,
+  cn,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+  useI18n,
+  useTheme,
+  useToast,
+  type DashboardContext,
+} from "@velocelab/dashboard/frontend"
 import type { ChatSlotData } from "@velocelab/advanced-chat/frontend/slots"
 
 loader.config({ monaco })
 
+interface WorkspaceGitFile {
+  path: string
+  status: string
+  staged_status?: string
+  worktree_status?: string
+  staged?: boolean
+  unstaged?: boolean
+  additions: number
+  deletions: number
+  diff?: string
+  staged_diff?: string
+}
+
+interface WorkspaceGitCommit {
+  hash: string
+  short_hash: string
+  parents: string[]
+  subject: string
+  author: string
+  date: string
+  refs: string[]
+  is_head: boolean
+  is_outgoing: boolean
+}
+
+interface WorkspaceGitStatus {
+  current_branch: string
+  compare_branch?: string
+  branches: string[]
+  ahead: number
+  behind: number
+  changed_files: number
+  additions: number
+  deletions: number
+  clean: boolean
+  files: WorkspaceGitFile[]
+  commits: WorkspaceGitCommit[]
+}
+
+interface ConnectorTaskStatus {
+  id: string
+  status: string
+  result?: string
+  error_message?: string
+}
+
+type GitActionName =
+  | "commit"
+  | "commit_push"
+  | "push"
+  | "pull"
+  | "fetch"
+  | "checkout"
+  | "create_branch"
+  | "stash"
+  | "stash_pop"
+  | "rollback"
+  | "stage"
+  | "unstage"
+  | "discard"
+
+type SidebarTab = { id: string; type: string; label: string }
+type SidebarTabSlotProps = ChatSlotData & {
+  activeTab?: string
+  tabs?: SidebarTab[]
+  onCreateTab?: (type: string, label: string) => Promise<string> | void
+}
+
+function splitFilePath(fullPath: string): { name: string; dir: string } {
+  const normalized = fullPath.replace(/\\/g, "/")
+  const idx = normalized.lastIndexOf("/")
+  if (idx < 0) return { name: normalized, dir: "" }
+  return { name: normalized.slice(idx + 1), dir: normalized.slice(0, idx) }
+}
+
+function statusLetter(raw: string): { letter: string; cls: string } {
+  const code = raw.trim()
+  if (code === "??" || code === "U") return { letter: "U", cls: "text-emerald-500" }
+  if (code.includes("A")) return { letter: "A", cls: "text-emerald-500" }
+  if (code.includes("D")) return { letter: "D", cls: "text-rose-500" }
+  if (code.includes("R")) return { letter: "R", cls: "text-sky-500" }
+  return { letter: "M", cls: "text-amber-500" }
+}
+
+function groupFilesByDir(files: WorkspaceGitFile[]): Array<{ dir: string; files: WorkspaceGitFile[] }> {
+  const map = new Map<string, WorkspaceGitFile[]>()
+  for (const file of files) {
+    const { dir } = splitFilePath(file.path)
+    const bucket = map.get(dir)
+    if (bucket) bucket.push(file)
+    else map.set(dir, [file])
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([dir, items]) => ({ dir, files: items }))
+}
+
 function GitPanel(props: Record<string, unknown>) {
-  const { session: currentSession, runMode } = props as ChatSlotData
-  const currentConnectorDeviceID = currentSession?.connector_device_id || ""
+  const data = props as ChatSlotData
+  const currentSession = data.session
+  const currentConnectorDeviceID = currentSession?.connector_device_id || data.device?.id || ""
+  const workspacePath = currentSession?.connector_workspace_path || ""
   const approvalMode = currentSession?.connector_approval_mode || "sandbox"
   const { language } = useI18n()
   const { resolvedTheme } = useTheme()
   const { error } = useToast()
-  const gitCopy = useMemo(() => language === "zh" ? zhGitWorkspaceCopy : enGitWorkspaceCopy, [language])
-  const [gitCompareBranch, setGitCompareBranch] = useState("")
+  const zh = language === "zh"
+  const gitCopy = useMemo(() => zh ? zhGitWorkspaceCopy : enGitWorkspaceCopy, [zh])
+
   const [gitCommitMessage, setGitCommitMessage] = useState("")
   const [gitActionTaskID, setGitActionTaskID] = useState("")
   const [isGitActionSubmitting, setIsGitActionSubmitting] = useState(false)
-  const [selectedChange, setSelectedChange] = useState<GitChangeFile | null>(null)
-  const diffContents = useMemo(() => selectedChange?.diff ? parseUnifiedDiff(selectedChange.diff) : null, [selectedChange])
-  const canInspectGitWorkspace = runMode !== "chat" && Boolean(currentConnectorDeviceID && currentSession?.connector_workspace_path)
+  const [treeView, setTreeView] = useState(false)
+  const [changesPaneOpen, setChangesPaneOpen] = useState(true)
+  const [stagedOpen, setStagedOpen] = useState(true)
+  const [unstagedOpen, setUnstagedOpen] = useState(true)
+  const [graphPaneOpen, setGraphPaneOpen] = useState(true)
+  const [selectedCommitHash, setSelectedCommitHash] = useState("")
+  const [copiedHash, setCopiedHash] = useState("")
+  const [selectedDiff, setSelectedDiff] = useState<{ file: WorkspaceGitFile; label: string; diff?: string } | null>(null)
+
+  const diffContents = useMemo(
+    () => selectedDiff?.diff ? parseUnifiedDiff(selectedDiff.diff, selectedDiff.file.path) : null,
+    [selectedDiff],
+  )
+
+  const canInspectGitWorkspace = Boolean(currentConnectorDeviceID && workspacePath)
+
   const gitStatusQuery = useQuery<WorkspaceGitStatus>({
-    queryKey: ["advanced-chat-workspace-git-status", currentConnectorDeviceID, currentSession?.connector_workspace_path || "", gitCompareBranch],
+    queryKey: ["advanced-chat-workspace-git-status", currentConnectorDeviceID, workspacePath],
     enabled: canInspectGitWorkspace,
     queryFn: async () => {
       const res = await api.get("/user/advanced-chat/workspace/git/status", {
         params: {
           connector_device_id: currentConnectorDeviceID,
-          connector_workspace_path: currentSession?.connector_workspace_path || "",
-          compare_branch: gitCompareBranch,
+          connector_workspace_path: workspacePath,
         },
       })
       return normalizeWorkspaceGitStatus(res.data)
     },
   })
   const { refetch: refetchGitStatus } = gitStatusQuery
+
+  const commitFilesQuery = useQuery<WorkspaceGitFile[]>({
+    queryKey: ["advanced-chat-workspace-git-commit-files", currentConnectorDeviceID, workspacePath, selectedCommitHash],
+    enabled: canInspectGitWorkspace && Boolean(selectedCommitHash),
+    queryFn: async () => {
+      const res = await api.get("/user/advanced-chat/workspace/git/status", {
+        params: {
+          connector_device_id: currentConnectorDeviceID,
+          connector_workspace_path: workspacePath,
+          commit_hash: selectedCommitHash,
+        },
+      })
+      return normalizeWorkspaceGitStatus(res.data).files
+    },
+  })
+
   const gitTaskQuery = useQuery<ConnectorTaskStatus | undefined>({
     queryKey: ["advanced-chat-workspace-git-task", gitActionTaskID],
     enabled: Boolean(gitActionTaskID),
@@ -48,15 +215,27 @@ function GitPanel(props: Record<string, unknown>) {
       return normalizeConnectorTaskStatus(res.data)
     },
   })
+
   useEffect(() => {
     if (gitTaskQuery.data?.status === "completed") void refetchGitStatus()
   }, [gitTaskQuery.data?.status, refetchGitStatus])
-  const runGitAction = async (action: "commit" | "push" | "rollback") => {
-    if (!currentConnectorDeviceID || isGitActionSubmitting) return
-    if (action === "rollback" && !window.confirm(language === "zh"
-      ? "确定回滚工作区吗？已跟踪文件的未提交修改将恢复到当前提交，未跟踪文件会保留。"
-      : "Roll back this workspace? Uncommitted changes to tracked files will be restored to HEAD. Untracked files will be kept.")) return
-    if (action === "commit" && !gitCommitMessage.trim()) {
+
+  const busy = isGitActionSubmitting || isActiveConnectorTask(gitTaskQuery.data?.status)
+
+  const runGitAction = async (action: GitActionName, filePath = "") => {
+    if (!currentConnectorDeviceID || busy) return
+    if (action === "discard") {
+      const prompt = filePath
+        ? (zh ? `确定放弃对 ${filePath} 的更改吗？此操作无法撤销。` : `Discard changes in ${filePath}? This cannot be undone.`)
+        : (zh ? "确定放弃所有未暂存的已跟踪文件更改吗？" : "Discard all unstaged changes to tracked files?")
+      if (!window.confirm(prompt)) return
+    }
+    if (action === "create_branch") {
+      const name = window.prompt(zh ? "输入新分支名称：" : "New branch name:")?.trim()
+      if (!name) return
+      filePath = name
+    }
+    if ((action === "commit" || action === "commit_push") && !gitCommitMessage.trim()) {
       error(gitCopy.commitMessageRequired)
       return
     }
@@ -64,14 +243,15 @@ function GitPanel(props: Record<string, unknown>) {
     try {
       const res = await api.post("/user/advanced-chat/workspace/git/action", {
         connector_device_id: currentConnectorDeviceID,
-        connector_workspace_path: currentSession?.connector_workspace_path || "",
+        connector_workspace_path: workspacePath,
         approval_mode: approvalMode,
         action,
-        message: action === "commit" ? gitCommitMessage.trim() : "",
+        path: filePath,
+        message: (action === "commit" || action === "commit_push") ? gitCommitMessage.trim() : "",
       })
       const task = normalizeConnectorTaskStatus(res.data)
-      setGitActionTaskID(task.id)
-      if (action === "commit") setGitCommitMessage("")
+      if (task.id) setGitActionTaskID(task.id)
+      if (action === "commit" || action === "commit_push") setGitCommitMessage("")
       await gitStatusQuery.refetch()
     } catch (err) {
       error(apiErrorMessage(err, gitCopy.actionFailed))
@@ -79,6 +259,7 @@ function GitPanel(props: Record<string, unknown>) {
       setIsGitActionSubmitting(false)
     }
   }
+
   const decideGitTask = async (approved: boolean) => {
     if (!gitActionTaskID) return
     try {
@@ -88,64 +269,522 @@ function GitPanel(props: Record<string, unknown>) {
       error(apiErrorMessage(err, gitCopy.actionFailed))
     }
   }
-  return <section className="rounded-md border border-border bg-card p-3 shadow-sm">
-    <div className="flex items-center justify-between gap-2">
-      <div className="flex items-center gap-2 text-sm font-semibold"><GitBranch size={16} />{language === "zh" ? "源代码管理" : "Source Control"}</div>
-      <Button type="button" variant="ghost" size="icon" className="h-7 w-7" disabled={!canInspectGitWorkspace || gitStatusQuery.isFetching} onClick={() => void gitStatusQuery.refetch()} title={gitCopy.refresh} aria-label={gitCopy.refresh}><RefreshCw size={14} className={gitStatusQuery.isFetching ? "animate-spin" : ""} /></Button>
-    </div>
-    {!canInspectGitWorkspace ? (
-      <div className="py-6 text-center text-sm text-muted-foreground">{gitCopy.noWorkspace}</div>
-    ) : gitStatusQuery.isLoading ? (
-      <div className="py-6 text-center text-sm text-muted-foreground">{gitCopy.loading}</div>
-    ) : gitStatusQuery.isError ? (
-      <div className="py-4 text-sm text-destructive">{apiErrorMessage(gitStatusQuery.error, gitCopy.actionFailed)}</div>
-    ) : (
-      <div className="mt-3 space-y-3">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-y border-border/70 py-3 text-sm">
-          <div className="min-w-0"><div className="text-xs text-muted-foreground">{gitCopy.local}</div><div className="mt-1 flex min-w-0 items-center gap-1.5 font-medium"><GitBranch size={14} className="shrink-0 text-muted-foreground" /><span className="truncate">{gitStatusQuery.data?.current_branch || "-"}</span></div></div>
-          <div className="text-right"><div className="text-xs text-muted-foreground">{gitCopy.changes}</div><div className="mt-1 flex items-center justify-end gap-1.5 font-medium tabular-nums"><span className="text-primary">+{gitStatusQuery.data?.additions || 0}</span><span className="text-destructive">-{gitStatusQuery.data?.deletions || 0}</span><span className="text-xs font-normal text-muted-foreground">{gitCopy.files.replace("{count}", String(gitStatusQuery.data?.changed_files || 0))}</span></div></div>
+
+  const branch = gitStatusQuery.data?.current_branch || "main"
+  const branches = gitStatusQuery.data?.branches || []
+  const files = gitStatusQuery.data?.files || []
+  const commits = gitStatusQuery.data?.commits || []
+  const stagedFiles = useMemo(() => files.filter((f) => f.staged), [files])
+  const unstagedFiles = useMemo(() => files.filter((f) => f.unstaged !== false && (!f.staged || Boolean(f.worktree_status))), [files])
+  const ahead = gitStatusQuery.data?.ahead || 0
+  const behind = gitStatusQuery.data?.behind || 0
+
+  const renderFileRows = (list: WorkspaceGitFile[], staged: boolean) => {
+    const renderOne = (file: WorkspaceGitFile, showDir: boolean) => {
+      const { name, dir } = splitFilePath(file.path)
+      const badge = statusLetter(staged ? (file.staged_status || file.status) : (file.worktree_status || file.status))
+      return (
+        <div key={`${staged ? "staged" : "change"}-${file.path}`} className={cn("group flex items-center gap-1 rounded px-2 py-1 text-xs hover:bg-muted/60", !showDir && "pl-6")}>
+          <button
+            type="button"
+            onClick={() => setSelectedDiff({
+              file,
+              label: staged ? (zh ? "已暂存的差异 (Index vs HEAD)" : "Staged diff (Index vs HEAD)") : (zh ? "工作区差异 (Working Tree)" : "Working tree diff"),
+              diff: staged ? (file.staged_diff || file.diff) : file.diff,
+            })}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            title={file.path}
+          >
+            <FileCode2 size={13} className="shrink-0 text-sky-400" />
+            <span className="truncate font-medium text-foreground">{name}</span>
+            {showDir && dir && <span className="truncate text-[11px] text-muted-foreground/75">{dir}</span>}
+          </button>
+          {staged ? (
+            <button type="button" disabled={busy} onClick={() => void runGitAction("unstage", file.path)} title={zh ? "取消暂存" : "Unstage"} className="rounded p-0.5 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100">
+              <Minus size={12} />
+            </button>
+          ) : (
+            <>
+              <button type="button" disabled={busy} onClick={() => void runGitAction("discard", file.path)} title={zh ? "放弃更改" : "Discard"} className="rounded p-0.5 text-muted-foreground opacity-0 hover:bg-muted hover:text-destructive group-hover:opacity-100">
+                <RotateCcw size={11} />
+              </button>
+              <button type="button" disabled={busy} onClick={() => void runGitAction("stage", file.path)} title={zh ? "暂存更改" : "Stage"} className="rounded p-0.5 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100">
+                <Plus size={12} />
+              </button>
+            </>
+          )}
+          <span className={cn("w-3.5 text-center font-mono text-[11px] font-semibold", badge.cls)}>{badge.letter}</span>
         </div>
-        <GitChangeList files={gitStatusQuery.data?.files || []} clean={gitStatusQuery.data?.clean} copy={gitCopy} onFileClick={setSelectedChange} />
-        <label className="block text-xs font-medium text-muted-foreground">
-          <span className="mb-1.5 flex items-center gap-1.5"><GitCompareArrows size={14} />{gitCopy.compareBranch}</span>
-          <Select value={gitCompareBranch || "__shadcn_empty__"} onValueChange={(value) => setGitCompareBranch(value === "__shadcn_empty__" ? "" : value)}><SelectTrigger className="h-9 w-full rounded-2xl border border-border bg-background px-2 text-sm text-foreground"><SelectValue /></SelectTrigger><SelectContent>
-            <SelectItem value="__shadcn_empty__">{gitCopy.noComparison}</SelectItem>
-            {(gitStatusQuery.data?.branches || []).filter((branch) => branch !== gitStatusQuery.data?.current_branch).map((branch) => <SelectItem key={branch} value={branch}>{branch}</SelectItem>)}
-          </SelectContent></Select>
-        </label>
-        <div className="space-y-2 border-t border-border/70 pt-3">
-          <label className="block text-xs font-medium text-muted-foreground" htmlFor="git-commit-message">{gitCopy.commitMessage}</label>
-          <Input id="git-commit-message" className="h-9 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none focus:border-ring" value={gitCommitMessage} maxLength={200} placeholder={gitCopy.commitMessage} onChange={(event) => setGitCommitMessage(event.target.value)} />
-          <div className="grid grid-cols-3 gap-2">
-            <Button type="button" variant="outline" className="h-9 gap-2" disabled={isGitActionSubmitting || isActiveConnectorTask(gitTaskQuery.data?.status)} onClick={() => void runGitAction("commit")}><FileDiff size={15} />{gitCopy.commit}</Button>
-            <Button type="button" className="h-9 gap-2" disabled={isGitActionSubmitting || isActiveConnectorTask(gitTaskQuery.data?.status)} onClick={() => void runGitAction("push")}><Upload size={15} />{gitCopy.push}</Button>
-            <Button type="button" variant="outline" className="h-9 gap-2 text-destructive hover:text-destructive" disabled={isGitActionSubmitting || isActiveConnectorTask(gitTaskQuery.data?.status) || gitStatusQuery.data?.clean} onClick={() => void runGitAction("rollback")}><RotateCcw size={15} />{gitCopy.rollback}</Button>
+      )
+    }
+
+    if (!treeView) return list.map((file) => renderOne(file, true))
+    return groupFilesByDir(list).map(({ dir, files: group }) => (
+      <div key={`${staged ? "s" : "u"}-dir-${dir || "."}`}>
+        {dir && (
+          <div className="flex items-center gap-1.5 px-2 py-0.5 text-[11px] text-muted-foreground">
+            <Folder size={12} className="shrink-0" />
+            <span className="truncate">{dir}</span>
           </div>
-        </div>
-        {gitTaskQuery.data && <div className="border-t border-border/70 pt-3 text-sm">
-          <div className="flex items-center justify-between gap-2"><span className="font-medium">{gitTaskStatusLabel(gitTaskQuery.data.status, gitCopy)}</span>
-            {gitTaskQuery.data.status === "pending_approval" && <div className="flex items-center gap-1.5"><Button type="button" size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => void decideGitTask(false)}><X size={14} />{gitCopy.reject}</Button><Button type="button" size="sm" className="h-8 gap-1.5" onClick={() => void decideGitTask(true)}><Check size={14} />{gitCopy.approve}</Button></div>}
-          </div>
-          {gitTaskQuery.data.error_message && <div className="mt-1.5 whitespace-pre-wrap text-xs text-destructive">{gitTaskQuery.data.error_message}</div>}
-          {gitTaskQuery.data.result && gitTaskQuery.data.status === "completed" && <div className="mt-1.5 max-h-20 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">{gitTaskQuery.data.result}</div>}
-        </div>}
+        )}
+        {group.map((file) => renderOne(file, !dir))}
       </div>
-    )}
-      <Dialog open={Boolean(selectedChange)} onOpenChange={(open) => !open && setSelectedChange(null)}>
+    ))
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-foreground">
+      {/* Top VS Code Title Bar */}
+      <div className="flex shrink-0 items-center justify-between border-b border-border/70 px-3 py-2">
+        <span className="text-xs font-semibold tracking-wide">{zh ? "源代码管理" : "SOURCE CONTROL"}</span>
+        <div className="flex items-center gap-0.5">
+          <Button type="button" variant="ghost" size="icon" className="h-6 w-6" disabled={!canInspectGitWorkspace || gitStatusQuery.isFetching} onClick={() => void gitStatusQuery.refetch()} title={gitCopy.refresh}>
+            <RefreshCw size={13} className={gitStatusQuery.isFetching ? "animate-spin" : ""} />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" size="icon" className="h-6 w-6" disabled={!canInspectGitWorkspace || busy} title={zh ? "更多操作" : "More Actions"}>
+                <MoreHorizontal size={14} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onSelect={() => setTreeView((v) => !v)}>
+                {treeView ? (zh ? "以列表形式查看" : "View as List") : (zh ? "以树形式查看" : "View as Tree")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void runGitAction("pull")}>{zh ? "拉取" : "Pull"}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void runGitAction("push")}>{zh ? "推送" : "Push"}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void runGitAction("fetch")}>{zh ? "抓取" : "Fetch"}</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>{zh ? "提交" : "Commit"}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-40">
+                  <DropdownMenuItem onSelect={() => void runGitAction("commit")}>{zh ? "提交" : "Commit"}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void runGitAction("commit_push")}>{zh ? "提交并推送" : "Commit & Push"}</DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>{zh ? "更改" : "Changes"}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-44">
+                  <DropdownMenuItem onSelect={() => void runGitAction("stage")}>{zh ? "暂存所有更改" : "Stage All Changes"}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void runGitAction("unstage")}>{zh ? "取消暂存所有更改" : "Unstage All Changes"}</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => void runGitAction("discard")}>{zh ? "放弃所有更改" : "Discard All Changes"}</DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>{zh ? "拉取，推送" : "Pull, Push"}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-40">
+                  <DropdownMenuItem onSelect={() => void runGitAction("pull")}>{zh ? "拉取" : "Pull"}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void runGitAction("push")}>{zh ? "推送" : "Push"}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void runGitAction("fetch")}>{zh ? "抓取" : "Fetch"}</DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>{zh ? "分支" : "Branch"}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-44">
+                  <DropdownMenuItem onSelect={() => void runGitAction("create_branch")}>{zh ? "创建分支..." : "Create Branch..."}</DropdownMenuItem>
+                  {branches.length > 0 && <DropdownMenuSeparator />}
+                  {branches.map((b) => (
+                    <DropdownMenuItem key={b} onSelect={() => { if (b !== branch) void runGitAction("checkout", b) }}>
+                      <span className="truncate font-mono text-xs">{b}</span>
+                      {b === branch && <Check size={12} className="ml-auto text-primary" />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>{zh ? "存储" : "Stash"}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-40">
+                  <DropdownMenuItem onSelect={() => void runGitAction("stash")}>{zh ? "贮藏更改" : "Stash"}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void runGitAction("stash_pop")}>{zh ? "弹出最新贮藏" : "Pop Latest Stash"}</DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void gitStatusQuery.refetch()}>{gitCopy.refresh}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      {!canInspectGitWorkspace ? (
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">{gitCopy.noWorkspace}</div>
+      ) : gitStatusQuery.isLoading ? (
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">{gitCopy.loading}</div>
+      ) : gitStatusQuery.isError ? (
+        <div className="p-4 text-xs text-destructive">{apiErrorMessage(gitStatusQuery.error, gitCopy.actionFailed)}</div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* PANE 1: 更改 (Changes) — flex-1 when open, shrink-0 when collapsed */}
+          <div className={cn("flex min-h-0 flex-col overflow-hidden", changesPaneOpen ? "flex-1" : "shrink-0")}>
+            <button
+              type="button"
+              onClick={() => setChangesPaneOpen((v) => !v)}
+              className="flex shrink-0 items-center gap-1 border-b border-border/50 bg-muted/20 px-2 py-1.5 text-[11px] font-semibold hover:bg-muted/40"
+            >
+              {changesPaneOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <span>{zh ? "更改" : "Changes"}</span>
+              {files.length > 0 && <span className="ml-auto rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground">{files.length}</span>}
+            </button>
+
+            {changesPaneOpen && (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {/* Commit Box + Split Commit Button */}
+                <div className="shrink-0 space-y-2 p-2.5">
+                  <textarea
+                    id="git-commit-message"
+                    rows={2}
+                    value={gitCommitMessage}
+                    maxLength={300}
+                    placeholder={zh ? `消息(Ctrl+Enter 在“${branch}”提交)` : `Message (Ctrl+Enter to commit on "${branch}")`}
+                    onChange={(event) => setGitCommitMessage(event.target.value)}
+                    onKeyDown={(event) => {
+                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                        event.preventDefault()
+                        void runGitAction("commit")
+                      }
+                    }}
+                    className="w-full resize-none rounded border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+                  />
+                  <div className="flex items-stretch overflow-hidden rounded bg-primary text-primary-foreground">
+                    <button
+                      type="button"
+                      disabled={busy || gitStatusQuery.data?.clean}
+                      onClick={() => void runGitAction("commit")}
+                      className="flex h-7 flex-1 items-center justify-center gap-1.5 px-3 text-xs font-medium transition-opacity hover:bg-primary/90 disabled:opacity-50"
+                    >
+                      <Check size={13} />
+                      <span>
+                        {stagedFiles.length > 0
+                          ? (zh ? `提交已暂存 (${stagedFiles.length})` : `Commit Staged (${stagedFiles.length})`)
+                          : gitCopy.commit}
+                      </span>
+                    </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={zh ? "提交选项" : "Commit options"}
+                          className="flex h-7 w-7 items-center justify-center border-l border-primary-foreground/20 hover:bg-primary/90 disabled:opacity-50"
+                        >
+                          <ChevronDown size={13} />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-40">
+                        <DropdownMenuItem onSelect={() => void runGitAction("commit")}>{zh ? "提交" : "Commit"}</DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => void runGitAction("commit_push")}>{zh ? "提交并推送" : "Commit & Push"}</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </div>
+
+                {/* Staged & Unstaged Scrollable Lists */}
+                <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+                  {stagedFiles.length > 0 && (
+                    <div className="mb-1">
+                      <div className="group flex items-center justify-between rounded px-1.5 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted/40">
+                        <button type="button" className="flex min-w-0 flex-1 items-center gap-1 text-left" onClick={() => setStagedOpen((v) => !v)}>
+                          {stagedOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          <span className="truncate">{zh ? "暂存的更改" : "Staged Changes"}</span>
+                        </button>
+                        <div className="flex items-center gap-1">
+                          <button type="button" disabled={busy} onClick={() => void runGitAction("unstage")} title={zh ? "取消暂存所有更改" : "Unstage All"} className="rounded p-0.5 opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100">
+                            <Minus size={12} />
+                          </button>
+                          <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">{stagedFiles.length}</span>
+                        </div>
+                      </div>
+                      {stagedOpen && renderFileRows(stagedFiles, true)}
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="group flex items-center justify-between rounded px-1.5 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted/40">
+                      <button type="button" className="flex min-w-0 flex-1 items-center gap-1 text-left" onClick={() => setUnstagedOpen((v) => !v)}>
+                        {unstagedOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        <span className="truncate">{zh ? "更改" : "Changes"}</span>
+                      </button>
+                      <div className="flex items-center gap-1">
+                        {unstagedFiles.length > 0 && (
+                          <>
+                            <button type="button" disabled={busy} onClick={() => void runGitAction("discard")} title={zh ? "放弃所有更改" : "Discard All"} className="rounded p-0.5 opacity-0 hover:bg-muted hover:text-destructive group-hover:opacity-100">
+                              <RotateCcw size={11} />
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => void runGitAction("stage")} title={zh ? "暂存所有更改" : "Stage All"} className="rounded p-0.5 opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100">
+                              <Plus size={12} />
+                            </button>
+                          </>
+                        )}
+                        <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">{unstagedFiles.length}</span>
+                      </div>
+                    </div>
+                    {unstagedOpen && (
+                      unstagedFiles.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                          {stagedFiles.length > 0 ? (zh ? "所有更改均已暂存" : "All changes are staged.") : gitCopy.clean}
+                        </div>
+                      ) : renderFileRows(unstagedFiles, false)
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* PANE 2: 图表 (VS Code Commit Graph) — expands to flex-1 whenever Changes is collapsed */}
+          <div className={cn("flex min-h-0 flex-col border-t border-border", graphPaneOpen ? "flex-1" : "shrink-0")}>
+            <div className="flex shrink-0 items-center justify-between gap-1 border-b border-border/50 bg-muted/20 px-2 py-1.5 text-[11px] font-semibold">
+              <button type="button" onClick={() => setGraphPaneOpen((v) => !v)} className="flex items-center gap-1 hover:text-foreground">
+                {graphPaneOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span>{zh ? "图表" : "Graph"}</span>
+              </button>
+              <div className="flex items-center gap-0.5 font-normal text-muted-foreground">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button type="button" className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] hover:bg-muted hover:text-foreground" title={zh ? "切换分支" : "Switch Branch"}>
+                      <GitBranch size={12} />
+                      <span className="max-w-[72px] truncate font-mono">{branch}</span>
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-44">
+                    <DropdownMenuItem onSelect={() => void runGitAction("create_branch")}>{zh ? "创建分支..." : "Create Branch..."}</DropdownMenuItem>
+                    {branches.length > 0 && <DropdownMenuSeparator />}
+                    {branches.map((b) => (
+                      <DropdownMenuItem key={b} onSelect={() => { if (b !== branch) void runGitAction("checkout", b) }}>
+                        <span className="truncate font-mono text-xs">{b}</span>
+                        {b === branch && <Check size={12} className="ml-auto text-primary" />}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <Button type="button" variant="ghost" size="icon" className="h-6 w-6" disabled={busy} onClick={() => void runGitAction("fetch")} title={zh ? "获取 (Fetch)" : "Fetch"}>
+                  <Download size={12} />
+                </Button>
+                <Button type="button" variant="ghost" size="icon" className="h-6 w-6" disabled={busy} onClick={() => void runGitAction("pull")} title={zh ? `拉取 (Pull)${behind > 0 ? ` ↓${behind}` : ""}` : "Pull"}>
+                  <ArrowDownToLine size={12} />
+                </Button>
+                <Button type="button" variant="ghost" size="icon" className="h-6 w-6" disabled={busy} onClick={() => void runGitAction("push")} title={zh ? `推送 (Push)${ahead > 0 ? ` ↑${ahead}` : ""}` : "Push"}>
+                  <ArrowUpFromLine size={12} />
+                </Button>
+                <Button type="button" variant="ghost" size="icon" className="h-6 w-6" disabled={gitStatusQuery.isFetching} onClick={() => void gitStatusQuery.refetch()} title={gitCopy.refresh}>
+                  <RefreshCw size={12} className={gitStatusQuery.isFetching ? "animate-spin" : ""} />
+                </Button>
+              </div>
+            </div>
+
+            {graphPaneOpen && (
+              <div className="min-h-0 flex-1 overflow-y-auto py-1">
+                {(ahead > 0 || behind > 0) && (
+                  <div className="flex items-center gap-2 px-2.5 py-1 text-xs text-muted-foreground">
+                    <div className="relative flex h-5 w-4 shrink-0 items-center justify-center">
+                      <span className="absolute top-1/2 bottom-0 w-[1.5px] bg-sky-400/70" />
+                      <span className="relative z-10 h-2.5 w-2.5 rounded-full border-[1.5px] border-dashed border-sky-400 bg-card" />
+                    </div>
+                    <span className="truncate font-medium text-foreground/85">
+                      {ahead > 0 ? (zh ? "传出的更改" : "Outgoing Changes") : (zh ? "传入的更改" : "Incoming Changes")}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted-foreground">{branch}</span>
+                    <span className="ml-auto inline-flex items-center gap-1 font-mono text-[10px] text-sky-400">
+                      {behind > 0 && <span className="inline-flex items-center"><ArrowDown size={10} />{behind}</span>}
+                      {ahead > 0 && <span className="inline-flex items-center"><ArrowUp size={10} />{ahead}</span>}
+                    </span>
+                  </div>
+                )}
+
+                {commits.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs text-muted-foreground">{zh ? "暂无提交历史" : "No commit history."}</div>
+                ) : (
+                  commits.map((commit, idx) => {
+                    const isLast = idx === commits.length - 1
+                    const isFirst = idx === 0 && ahead === 0 && behind === 0
+                    const selected = selectedCommitHash === commit.hash
+                    const lineColor = commit.is_outgoing ? "bg-sky-400/75" : "bg-purple-400/75"
+                    const commitFiles = selected ? (commitFilesQuery.data || []) : []
+                    return (
+                      <div key={commit.hash}>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setSelectedCommitHash(selected ? "" : commit.hash)}
+                          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setSelectedCommitHash(selected ? "" : commit.hash) }}
+                          className={cn(
+                            "group flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 text-left text-xs transition-colors",
+                            selected
+                              ? "bg-primary/20 ring-1 ring-inset ring-primary/70"
+                              : "hover:bg-muted/50",
+                          )}
+                        >
+                          {/* Graph Rail + Node Dot */}
+                          <div className="relative flex h-5 w-4 shrink-0 items-center justify-center">
+                            {!isFirst && <span className={cn("absolute top-0 bottom-1/2 w-[1.5px]", lineColor)} />}
+                            {(!isLast || selected) && <span className={cn("absolute top-1/2 bottom-0 w-[1.5px]", selected ? lineColor : commits[idx + 1]?.is_outgoing ? "bg-sky-400/75" : "bg-purple-400/75")} />}
+                            {commit.is_head ? (
+                              <span className="relative z-10 h-2.5 w-2.5 rounded-full border-2 border-sky-400 bg-card" />
+                            ) : (
+                              <span className={cn("relative z-10 h-2 w-2 rounded-full", commit.is_outgoing ? "bg-sky-400" : "bg-purple-400")} />
+                            )}
+                          </div>
+
+                          {/* Commit Subject + Author */}
+                          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                            <span className={cn("truncate", commit.is_head ? "font-semibold text-foreground" : "text-foreground/90")} title={commit.subject}>
+                              {commit.subject}
+                            </span>
+                            <span className="shrink-0 text-[11px] text-muted-foreground/75">{commit.author}</span>
+                          </div>
+
+                          {/* Branch / Ref Badges */}
+                          {commit.refs.length > 0 && (
+                            <div className="flex shrink-0 items-center gap-1">
+                              {commit.refs.slice(0, 2).map((ref) => {
+                                const isRemote = ref.includes("/")
+                                return (
+                                  <span
+                                    key={ref}
+                                    className={cn(
+                                      "max-w-[84px] truncate rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none",
+                                      isRemote
+                                        ? "bg-purple-500/25 text-purple-600 dark:text-purple-200"
+                                        : "bg-sky-500/25 text-sky-600 dark:text-sky-200",
+                                    )}
+                                    title={ref}
+                                  >
+                                    {ref}
+                                  </span>
+                                )
+                              })}
+                            </div>
+                          )}
+
+                          {/* Quick Copy Commit Hash button (matches VS Code right-edge action) */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              navigator.clipboard?.writeText(commit.hash).then(() => {
+                                setCopiedHash(commit.hash)
+                                window.setTimeout(() => setCopiedHash((cur) => cur === commit.hash ? "" : cur), 1200)
+                              }).catch(() => undefined)
+                            }}
+                            title={zh ? `复制提交哈希 (${commit.short_hash})` : `Copy commit hash (${commit.short_hash})`}
+                            className={cn(
+                              "rounded p-0.5 text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground",
+                              selected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+                            )}
+                          >
+                            {copiedHash === commit.hash ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                          </button>
+                        </div>
+
+                        {/* Expanded Commit Changed Files with thick VS Code vertical rail */}
+                        {selected && (
+                          <div className="relative flex px-2.5">
+                            <div className="relative flex w-4 shrink-0 justify-center">
+                              <span className={cn("my-0.5 w-[3px] rounded-full", commit.is_outgoing ? "bg-sky-400" : "bg-purple-400")} />
+                            </div>
+                            <div className="min-w-0 flex-1 border-l border-border/50 py-1 pl-2">
+                              {commitFilesQuery.isLoading ? (
+                                <div className="py-1.5 text-[11px] text-muted-foreground">{gitCopy.loading}</div>
+                              ) : commitFiles.length === 0 ? (
+                                <div className="py-1.5 text-[11px] text-muted-foreground">{zh ? "该提交无文件变更" : "No file changes in this commit."}</div>
+                              ) : (
+                                commitFiles.map((file) => {
+                                  const { name, dir } = splitFilePath(file.path)
+                                  const badge = statusLetter(file.status)
+                                  return (
+                                    <button
+                                      key={`${commit.hash}-${file.path}`}
+                                      type="button"
+                                      onClick={() => setSelectedDiff({
+                                        file,
+                                        label: `${commit.short_hash} · ${commit.subject}`,
+                                        diff: file.diff,
+                                      })}
+                                      className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs hover:bg-muted/60"
+                                      title={file.path}
+                                    >
+                                      <FileCode2 size={13} className="shrink-0 text-sky-400" />
+                                      <span className="truncate font-medium text-foreground">{name}</span>
+                                      {dir && <span className="truncate text-[11px] text-muted-foreground/75">{dir}</span>}
+                                      <span className={cn("ml-auto w-3.5 shrink-0 text-center font-mono text-[11px] font-semibold", badge.cls)}>{badge.letter}</span>
+                                    </button>
+                                  )
+                                })
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Task Status / Approval Banner */}
+          {gitTaskQuery.data && (
+            <div className="shrink-0 border-t border-border/70 bg-muted/25 px-2.5 py-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">{gitTaskStatusLabel(gitTaskQuery.data.status, gitCopy)}</span>
+                {gitTaskQuery.data.status === "pending_approval" && (
+                  <div className="flex items-center gap-1">
+                    <Button type="button" size="sm" variant="outline" className="h-6 gap-1 px-2 text-[11px]" onClick={() => void decideGitTask(false)}><X size={12} />{gitCopy.reject}</Button>
+                    <Button type="button" size="sm" className="h-6 gap-1 px-2 text-[11px]" onClick={() => void decideGitTask(true)}><Check size={12} />{gitCopy.approve}</Button>
+                  </div>
+                )}
+              </div>
+              {gitTaskQuery.data.error_message && <div className="mt-1 whitespace-pre-wrap text-[11px] text-destructive">{gitTaskQuery.data.error_message}</div>}
+              {gitTaskQuery.data.result && gitTaskQuery.data.status === "completed" && <div className="mt-1 max-h-14 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">{gitTaskQuery.data.result}</div>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Monaco Diff Dialog */}
+      <Dialog open={Boolean(selectedDiff)} onOpenChange={(open) => !open && setSelectedDiff(null)}>
         <DialogContent className="max-w-5xl overflow-hidden bg-popover p-0 text-popover-foreground">
           <DialogHeader className="border-b px-5 py-3">
-            <DialogTitle className="truncate text-sm">{selectedChange?.path || gitCopy.changes}</DialogTitle>
-            <DialogDescription>{selectedChange?.status || ""}</DialogDescription>
+            <DialogTitle className="truncate font-mono text-sm">{selectedDiff?.file.path || gitCopy.changes}</DialogTitle>
+            <DialogDescription className="text-xs">
+              {selectedDiff?.label}
+              {selectedDiff?.file.status ? ` · ${selectedDiff.file.status}` : ""}
+            </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 overflow-hidden">
-            {diffContents ? <DiffEditor height="68vh" original={diffContents.original} modified={diffContents.modified} language={diffContents.language} theme={resolvedTheme === "dark" ? "vs-dark" : "vs"} options={{ readOnly: true, originalEditable: false, renderSideBySide: true, minimap: { enabled: false }, wordWrap: "off", automaticLayout: true, renderOverviewRuler: false, renderIndicators: true, diffCodeLens: false }} /> : <div className="p-8 text-center text-sm text-muted-foreground">{selectedChange?.status.includes("??") ? gitCopy.untracked : gitCopy.noDiff}</div>}
+            {diffContents ? (
+              <DiffEditor
+                height="68vh"
+                original={diffContents.original}
+                modified={diffContents.modified}
+                language={diffContents.language}
+                theme={resolvedTheme === "dark" ? "vs-dark" : "vs"}
+                options={{
+                  readOnly: true,
+                  originalEditable: false,
+                  renderSideBySide: true,
+                  minimap: { enabled: false },
+                  wordWrap: "off",
+                  automaticLayout: true,
+                  renderOverviewRuler: false,
+                  renderIndicators: true,
+                  diffCodeLens: false,
+                }}
+              />
+            ) : (
+              <div className="p-8 text-center text-sm text-muted-foreground">
+                {selectedDiff?.file.status.includes("?") ? gitCopy.untracked : gitCopy.noDiff}
+              </div>
+            )}
           </div>
         </DialogContent>
       </Dialog>
-    </section>
+    </div>
+  )
 }
 
-function parseUnifiedDiff(diff: string) {
+function parseUnifiedDiff(diff: string, fallbackPath?: string) {
   const original: string[] = []
   const modified: string[] = []
   let inHunk = false
@@ -165,41 +804,42 @@ function parseUnifiedDiff(diff: string) {
     }
   }
   if (original.length === 0 && modified.length === 0) return null
-  return { original: original.join("\n"), modified: modified.join("\n"), language: inferMonacoLanguage(diff) }
+  return { original: original.join("\n"), modified: modified.join("\n"), language: inferMonacoLanguage(diff, fallbackPath) }
 }
 
-function inferMonacoLanguage(diff: string) {
-  const path = diff.match(/^\+\+\+ b\/(.+)$/m)?.[1] || diff.match(/^--- a\/(.+)$/m)?.[1] || ""
+function inferMonacoLanguage(diff: string, fallbackPath?: string) {
+  const path = diff.match(/^\+\+\+ b\/(.+)$/m)?.[1] || diff.match(/^--- a\/(.+)$/m)?.[1] || fallbackPath || ""
   const extension = path.split(".").pop()?.toLowerCase()
-  const languages: Record<string, string> = { ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript", json: "json", css: "css", html: "html", md: "markdown", py: "python", go: "go", rs: "rust", java: "java", yaml: "yaml", yml: "yaml", toml: "ini", sh: "shell", sql: "sql", xml: "xml" }
+  const languages: Record<string, string> = { ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript", json: "json", css: "css", html: "html", md: "markdown", py: "python", go: "go", rs: "rust", java: "java", yaml: "yaml", yml: "yaml", toml: "ini", sh: "shell", sql: "sql", xml: "xml", c: "c", cpp: "cpp", h: "cpp", hpp: "cpp" }
   return extension ? languages[extension] || "plaintext" : "plaintext"
 }
 
-function Git(props: Record<string, unknown>) {
-  const data = props as ChatSlotData
-  return <GitPanel key={`${data.session?.id}:${data.session?.connector_device_id}:${data.session?.connector_workspace_path}`} {...data} />
+function GitTabType(props: Record<string, unknown>) {
+  const data = props as SidebarTabSlotProps
+  const { language } = useI18n()
+  const label = language === "zh" ? "源代码管理" : "Source Control"
+  return (
+    <button
+      type="button"
+      className="flex w-full items-center gap-2 rounded-md border border-border bg-card p-3 text-left text-sm font-medium hover:bg-muted"
+      onClick={() => { void data.onCreateTab?.("git", label) }}
+    >
+      <GitBranch size={16} />
+      {label}
+    </button>
+  )
+}
+
+function GitTabContent(props: Record<string, unknown>) {
+  const data = props as SidebarTabSlotProps
+  const active = data.tabs?.find((tab) => tab.id === data.activeTab)
+  if (active?.type !== "git") return null
+  return <GitPanel key={`${data.session?.id}:${data.session?.connector_device_id || data.device?.id}:${data.session?.connector_workspace_path}`} {...data} />
 }
 
 export default function apply(ctx: DashboardContext) {
-  ctx.slot("chat.sidebar.panels", Git, "chat-git.panel", 20, "/chat")
-}
-
-interface WorkspaceGitStatus {
-  current_branch: string
-  compare_branch?: string
-  branches: string[]
-  changed_files: number
-  additions: number
-  deletions: number
-  clean: boolean
-  files: GitChangeFile[]
-}
-
-interface ConnectorTaskStatus {
-  id: string
-  status: string
-  result?: string
-  error_message?: string
+  ctx.slot("chat.sidebar.tab-types", GitTabType, "chat-git.tab-type", 15, "/chat")
+  ctx.slot("chat.sidebar.tab-content", GitTabContent, "chat-git.tab-content", 15, "/chat")
 }
 
 function normalizeConnectorTaskStatus(value: unknown): ConnectorTaskStatus {
@@ -236,6 +876,8 @@ function normalizeWorkspaceGitStatus(value: unknown): WorkspaceGitStatus {
     current_branch: stringFromUnknown(item.current_branch) || "",
     compare_branch: stringFromUnknown(item.compare_branch) || undefined,
     branches: stringArrayFromUnknown(item.branches),
+    ahead: numberValue(item.ahead),
+    behind: numberValue(item.behind),
     changed_files: numberValue(item.changed_files),
     additions: numberValue(item.additions),
     deletions: numberValue(item.deletions),
@@ -244,7 +886,34 @@ function normalizeWorkspaceGitStatus(value: unknown): WorkspaceGitStatus {
       if (!isRecord(entry)) return []
       const path = stringFromUnknown(entry.path)
       if (!path) return []
-      return [{ path, status: stringFromUnknown(entry.status) || "", additions: numberValue(entry.additions), deletions: numberValue(entry.deletions), diff: stringFromUnknown(entry.diff) || undefined }]
+      return [{
+        path,
+        status: stringFromUnknown(entry.status) || "",
+        staged_status: stringFromUnknown(entry.staged_status) || undefined,
+        worktree_status: stringFromUnknown(entry.worktree_status) || undefined,
+        staged: entry.staged === true,
+        unstaged: entry.unstaged === undefined ? true : entry.unstaged === true,
+        additions: numberValue(entry.additions),
+        deletions: numberValue(entry.deletions),
+        diff: stringFromUnknown(entry.diff) || undefined,
+        staged_diff: stringFromUnknown(entry.staged_diff) || undefined,
+      }]
+    }) : [],
+    commits: Array.isArray(item.commits) ? item.commits.flatMap((entry) => {
+      if (!isRecord(entry)) return []
+      const hash = stringFromUnknown(entry.hash)
+      if (!hash) return []
+      return [{
+        hash,
+        short_hash: stringFromUnknown(entry.short_hash) || hash.slice(0, 7),
+        parents: stringArrayFromUnknown(entry.parents),
+        subject: stringFromUnknown(entry.subject) || "",
+        author: stringFromUnknown(entry.author) || "",
+        date: stringFromUnknown(entry.date) || "",
+        refs: stringArrayFromUnknown(entry.refs),
+        is_head: entry.is_head === true,
+        is_outgoing: entry.is_outgoing === true,
+      }]
     }) : [],
   }
 }
@@ -267,55 +936,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function stringFromUnknown(value: unknown) {
-  if (typeof value === "string") {
-    return value
-  }
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return String(value)
-  }
+  if (typeof value === "string") return value
+  if (typeof value === "number" && Number.isFinite(value)) return String(value)
   return undefined
 }
 
 function stringArrayFromUnknown(value: unknown) {
-  return Array.isArray(value) ? uniqueStrings(value.map(stringFromUnknown).filter((item): item is string => Boolean(item))) : []
-}
-
-function uniqueStrings(values: string[]) {
-  return Array.from(new Set(values.filter(Boolean)))
+  return Array.isArray(value) ? Array.from(new Set(value.map(stringFromUnknown).filter((item): item is string => Boolean(item)))) : []
 }
 
 const zhGitWorkspaceCopy = {
-  environment: "环境信息",
-  executionEnvironment: "执行环境",
-  runDirectory: "运行目录",
-  selectDevice: "选择设备",
-  noDevice: "未选择设备",
-  noWorkspacePath: "未选择运行目录",
-  changes: "变更",
-  clean: "工作目录干净，没有待提交改动。",
+  changes: "更改",
+  clean: "工作目录干净，没有待提交更改。",
   untracked: "未跟踪文件，尚无 Git diff。",
   noDiff: "当前比较范围没有可展示的文本差异。",
-  added: "新增",
-  modified: "修改",
-  deleted: "删除",
-  renamed: "重命名",
-  local: "本地",
-  files: "{count} 个文件",
-  compareBranch: "比较分支",
-  noComparison: "不比较分支",
   commit: "提交",
-  push: "推送",
-  rollback: "回滚",
-  commitMessage: "提交说明",
   commitMessageRequired: "请输入提交说明。",
   approve: "批准",
   reject: "拒绝",
   refresh: "刷新",
-  loading: "加载中",
+  loading: "加载中…",
   actionFailed: "Git 操作失败",
   noWorkspace: "请选择本地设备和工作区。",
-  openInVSCode: "在 VS Code 中打开",
-  openVSCodeFailed: "无法在 VS Code 中打开工作区",
   pendingApproval: "等待审批",
   queued: "已排队",
   running: "执行中",
@@ -324,37 +966,18 @@ const zhGitWorkspaceCopy = {
 }
 
 const enGitWorkspaceCopy: typeof zhGitWorkspaceCopy = {
-  environment: "Environment",
-  executionEnvironment: "Execution environment",
-  runDirectory: "Run directory",
-  selectDevice: "Select device",
-  noDevice: "No device selected",
-  noWorkspacePath: "No run directory selected",
   changes: "Changes",
   clean: "Working tree is clean.",
   untracked: "Untracked file; no Git diff yet.",
   noDiff: "No text diff is available for this comparison.",
-  added: "Added",
-  modified: "Modified",
-  deleted: "Deleted",
-  renamed: "Renamed",
-  local: "Local",
-  files: "{count} files",
-  compareBranch: "Compare branch",
-  noComparison: "No comparison",
   commit: "Commit",
-  push: "Push",
-  rollback: "Rollback",
-  commitMessage: "Commit message",
   commitMessageRequired: "Enter a commit message.",
   approve: "Approve",
   reject: "Reject",
   refresh: "Refresh",
-  loading: "Loading",
+  loading: "Loading…",
   actionFailed: "Git action failed",
   noWorkspace: "Select a local device and workspace.",
-  openInVSCode: "Open in VS Code",
-  openVSCodeFailed: "Failed to open the workspace in VS Code",
   pendingApproval: "Approval required",
   queued: "Queued",
   running: "Running",
