@@ -1,6 +1,6 @@
 {
   "name": "@velocelab/device-local",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "main": "dist/index.js",
   "dev": "src/index.ts",
@@ -9,7 +9,7 @@
     "build": "../../node_modules/.bin/tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@velocelab/connector": "^0.1.2",
+    "@velocelab/connector": "^0.1.3",
     "@velocelab/sandbox": "^0.1.0",
     "node-pty": "^1.1.0"
   },

@@ -10,8 +10,8 @@
     "test": "node --experimental-vm-modules --test tests/*.test.mjs"
   },
   "dependencies": {
-    "@velocelab/advanced-chat": "^0.1.2",
-    "@velocelab/mcp": "^0.1.1"
+    "@velocelab/advanced-chat": "^0.1.3",
+    "@velocelab/mcp": "^0.1.2"
   },
   "peerDependencies": {
     "yumeri": "^3.0.0"

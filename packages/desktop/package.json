@@ -10,8 +10,8 @@
     "build": "../../node_modules/.bin/tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@velocelab/advanced-chat": "^0.1.2",
-    "@velocelab/dashboard": "^0.1.5"
+    "@velocelab/advanced-chat": "^0.1.3",
+    "@velocelab/dashboard": "^0.1.6"
   },
   "peerDependencies": {
     "yumeri": "^3.0.0"
