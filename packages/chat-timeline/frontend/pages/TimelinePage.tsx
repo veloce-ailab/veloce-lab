@@ -151,14 +151,35 @@ function statusMeta(status: string) {
   return { label: "500", text: status || "failed", cls: "text-rose-600 dark:text-rose-400" }
 }
 
-function waterfallColor(entry: TimelineEntry): string {
-  if (entry.status === "failed" || entry.status === "error") return "bg-rose-500/85"
-  if (entry.kind === "llm") return "bg-violet-500/85"
-  if (entry.category === "reasoning") return "bg-amber-500/85"
-  if (entry.category === "context.inject") return "bg-emerald-500/85"
-  if (entry.category === "job.output") return "bg-cyan-500/85"
-  if (entry.category === "tool_call" || entry.category.startsWith("tool.")) return "bg-blue-500/85"
-  return "bg-teal-500/85"
+function waterfallLane(entry: TimelineEntry): 0 | 1 | 2 {
+  if (entry.kind === "llm" || entry.category === "reasoning") return 1
+  if (
+    entry.category === "context.inject" ||
+    entry.source === "user" ||
+    entry.source === "external" ||
+    entry.source === "system" ||
+    entry.source === "plugin"
+  ) {
+    // Plugin/external tool calls still belong to the tools lane.
+    if (entry.category === "tool_call" || entry.category.startsWith("tool.") || entry.category === "job.output") {
+      return 2
+    }
+    return 0
+  }
+  return 2
+}
+
+function waterfallBlockColor(entry: TimelineEntry): string {
+  if (entry.status === "failed" || entry.status === "error") return "bg-rose-500"
+  if (entry.status === "running" || entry.status === "queued") return "bg-sky-400 animate-pulse"
+  const lane = waterfallLane(entry)
+  if (lane === 0) {
+    return entry.category === "context.inject" ? "bg-emerald-500" : "bg-blue-400"
+  }
+  if (lane === 1) {
+    return entry.category === "reasoning" ? "bg-violet-400" : "bg-purple-500"
+  }
+  return "bg-amber-500"
 }
 
 function EntryIcon({ entry }: { entry: TimelineEntry }) {
@@ -284,6 +305,16 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
   const [selectedEntryId, setSelectedEntryId] = useState<string>("")
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("headers")
   const [autoRefresh, setAutoRefresh] = useState(true)
+  const [windowRange, setWindowRange] = useState<[number, number]>([0, 1])
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const dragStateRef = useRef<{
+    mode: "move" | "left" | "right" | "create"
+    startX: number
+    startRange: [number, number]
+    anchorRatio: number
+    moved: boolean
+  } | null>(null)
+  const [isBrushing, setIsBrushing] = useState(false)
 
   const loadSessions = useCallback(async () => {
     try {
@@ -325,8 +356,13 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
     if (!selectedSessionId) return
     setSelectedRunId("all")
     setSelectedEntryId("")
+    setWindowRange([0, 1])
     void loadTimeline(selectedSessionId)
   }, [selectedSessionId, loadTimeline])
+
+  useEffect(() => {
+    setWindowRange([0, 1])
+  }, [selectedRunId, filterTab, search])
 
   const hasActiveRun = useMemo(
     () => (timeline?.runs ?? []).some((run) => run.status === "running" || run.status === "queued"),
@@ -356,17 +392,103 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
     })
   }, [timeline, selectedRunId, filterTab, search])
 
-  const selectedEntry = useMemo(
-    () => filteredEntries.find((e) => e.id === selectedEntryId) ?? (timeline?.entries ?? []).find((e) => e.id === selectedEntryId),
-    [filteredEntries, timeline, selectedEntryId],
+  const isWindowZoomed = windowRange[0] > 0.001 || windowRange[1] < 0.999
+
+  const windowedRangeIndices = useMemo(() => {
+    const total = filteredEntries.length
+    if (total === 0) return { startIdx: 0, endIdx: 0 }
+    const startIdx = Math.min(total - 1, Math.max(0, Math.floor(windowRange[0] * total)))
+    const endIdx = Math.min(total, Math.max(startIdx + 1, Math.ceil(windowRange[1] * total)))
+    return { startIdx, endIdx }
+  }, [filteredEntries.length, windowRange])
+
+  const windowedEntries = useMemo(
+    () => filteredEntries.slice(windowedRangeIndices.startIdx, windowedRangeIndices.endIdx),
+    [filteredEntries, windowedRangeIndices],
   )
 
-  // Compute waterfall bounds across visible entries.
+  useEffect(() => {
+    if (!isBrushing) return
+    const minSpan = filteredEntries.length > 0 ? Math.max(0.02, 1 / filteredEntries.length) : 0.05
+    const onMove = (event: PointerEvent) => {
+      const state = dragStateRef.current
+      const track = trackRef.current
+      if (!state || !track) return
+      const rect = track.getBoundingClientRect()
+      if (rect.width <= 0) return
+      if (Math.abs(event.clientX - state.startX) > 3) state.moved = true
+      const dxRatio = (event.clientX - state.startX) / rect.width
+      const [s, e] = state.startRange
+      if (state.mode === "move") {
+        const span = e - s
+        let nextS = Math.max(0, Math.min(1 - span, s + dxRatio))
+        setWindowRange([nextS, nextS + span])
+      } else if (state.mode === "left") {
+        const nextS = Math.max(0, Math.min(e - minSpan, s + dxRatio))
+        setWindowRange([nextS, e])
+      } else if (state.mode === "right") {
+        const nextE = Math.min(1, Math.max(s + minSpan, e + dxRatio))
+        setWindowRange([s, nextE])
+      } else if (state.mode === "create" && state.moved) {
+        const curRatio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+        const left = Math.min(state.anchorRatio, curRatio)
+        const right = Math.max(state.anchorRatio, curRatio)
+        setWindowRange([left, Math.max(right, Math.min(1, left + minSpan))])
+      }
+    }
+    const onUp = () => {
+      dragStateRef.current = null
+      setIsBrushing(false)
+    }
+    window.addEventListener("pointermove", onMove)
+    window.addEventListener("pointerup", onUp)
+    return () => {
+      window.removeEventListener("pointermove", onMove)
+      window.removeEventListener("pointerup", onUp)
+    }
+  }, [isBrushing, filteredEntries.length])
+
+  const beginBrush = (mode: "move" | "left" | "right" | "create", event: React.PointerEvent) => {
+    const track = trackRef.current
+    if (!track || filteredEntries.length === 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = track.getBoundingClientRect()
+    const anchorRatio = rect.width > 0 ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0
+    dragStateRef.current = { mode, startX: event.clientX, startRange: windowRange, anchorRatio, moved: false }
+    setIsBrushing(true)
+  }
+
+  const handleTrackWheel = (event: React.WheelEvent) => {
+    const track = trackRef.current
+    if (!track || filteredEntries.length === 0) return
+    event.preventDefault()
+    const rect = track.getBoundingClientRect()
+    const cursor = rect.width > 0 ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0.5
+    const [s, e] = windowRange
+    const span = e - s
+    const factor = event.deltaY > 0 ? 1.18 : 0.85
+    const minSpan = Math.max(0.02, 1 / filteredEntries.length)
+    const nextSpan = Math.max(minSpan, Math.min(1, span * factor))
+    const anchorInWindow = span > 0 ? Math.max(0, Math.min(1, (cursor - s) / span)) : 0.5
+    let nextS = cursor - anchorInWindow * nextSpan
+    let nextE = nextS + nextSpan
+    if (nextS < 0) { nextS = 0; nextE = nextSpan }
+    if (nextE > 1) { nextE = 1; nextS = 1 - nextSpan }
+    setWindowRange([Math.max(0, nextS), Math.min(1, nextE)])
+  }
+
+  const selectedEntry = useMemo(
+    () => windowedEntries.find((e) => e.id === selectedEntryId) ?? filteredEntries.find((e) => e.id === selectedEntryId) ?? (timeline?.entries ?? []).find((e) => e.id === selectedEntryId),
+    [windowedEntries, filteredEntries, timeline, selectedEntryId],
+  )
+
+  // Compute waterfall bounds across visible windowed entries.
   const bounds = useMemo(() => {
-    if (filteredEntries.length === 0) return { minStart: 0, maxEnd: 1, span: 1 }
+    if (windowedEntries.length === 0) return { minStart: 0, maxEnd: 1, span: 1 }
     let minStart = Infinity
     let maxEnd = -Infinity
-    for (const entry of filteredEntries) {
+    for (const entry of windowedEntries) {
       const start = Date.parse(entry.startedAt)
       if (!Number.isFinite(start)) continue
       const end = entry.finishedAt && Number.isFinite(Date.parse(entry.finishedAt))
@@ -377,14 +499,14 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
     }
     if (!Number.isFinite(minStart) || !Number.isFinite(maxEnd)) return { minStart: 0, maxEnd: 1, span: 1 }
     return { minStart, maxEnd, span: Math.max(1, maxEnd - minStart) }
-  }, [filteredEntries])
+  }, [windowedEntries])
 
   const stats = useMemo(() => {
     let llmCount = 0
     let opCount = 0
     let inTokens = 0
     let outTokens = 0
-    for (const entry of filteredEntries) {
+    for (const entry of windowedEntries) {
       if (entry.kind === "llm") {
         llmCount += 1
         inTokens += entry.tokens?.input ?? 0
@@ -394,7 +516,7 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
       }
     }
     return { llmCount, opCount, inTokens, outTokens }
-  }, [filteredEntries])
+  }, [windowedEntries])
 
   const filters: Array<{ id: FilterTab; label: string }> = [
     { id: "all", label: zh ? "全部" : "All" },
@@ -519,6 +641,138 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
         </div>
       )}
 
+      {/* Compact Top 3-Lane Waterfall Overview with F12-style Sliding Window Brush */}
+      <div className="flex shrink-0 flex-col border-b border-border bg-muted/20 select-none">
+        <div className="flex items-stretch">
+          <div className="flex shrink-0 flex-col justify-around border-r border-border/70 bg-muted/35 px-2.5 py-1.5 text-[11px] leading-none text-muted-foreground">
+            <span className="flex h-4 items-center">{zh ? "输入" : "Input"}</span>
+            <span className="flex h-4 items-center">{zh ? "模型" : "Model"}</span>
+            <span className="flex h-4 items-center">{zh ? "工具" : "Tools"}</span>
+          </div>
+          <div
+            ref={trackRef}
+            onPointerDown={(e) => beginBrush("create", e)}
+            onDoubleClick={() => setWindowRange([0, 1])}
+            onWheel={handleTrackWheel}
+            className="relative flex min-w-0 flex-1 cursor-crosshair items-stretch overflow-hidden px-1 py-1.5"
+            title={zh ? "拖拽框选滑动窗口 · 滚轮缩放 · 双击重置" : "Drag to brush window · Wheel to zoom · Double-click to reset"}
+          >
+            {filteredEntries.length === 0 ? (
+              <div className="flex h-12 items-center px-2 text-[11px] text-muted-foreground">
+                {zh ? "暂无事件" : "No events"}
+              </div>
+            ) : (
+              <>
+                <div className="flex w-full items-stretch">
+                  {filteredEntries.map((entry, idx) => {
+                    const lane = waterfallLane(entry)
+                    const selected = entry.id === selectedEntry?.id
+                    const newRun = idx > 0 && filteredEntries[idx - 1].runId !== entry.runId
+                    const tooltip = `#${idx + 1} ${entry.name}\n${entry.category} · ${entry.status} · ${formatDuration(entry.durationMs)}`
+                    return (
+                      <div
+                        key={entry.id}
+                        title={tooltip}
+                        onClick={(e) => {
+                          if (dragStateRef.current?.moved) return
+                          e.stopPropagation()
+                          setSelectedEntryId(entry.id)
+                          document.getElementById(`timeline-row-${entry.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+                        }}
+                        className={cn(
+                          "group flex min-w-[3px] flex-1 max-w-5 flex-col justify-around transition-colors hover:bg-muted/60",
+                          newRun && "border-l border-border/80",
+                          selected && "bg-primary/15",
+                        )}
+                      >
+                        {[0, 1, 2].map((row) => (
+                          <span key={row} className="flex h-4 items-center justify-center px-[1px]">
+                            {lane === row && (
+                              <span
+                                className={cn(
+                                  "h-2.5 w-full max-w-[10px] min-w-[2px] rounded-[2px]",
+                                  waterfallBlockColor(entry),
+                                  selected && "ring-2 ring-primary ring-offset-1 ring-offset-background",
+                                )}
+                              />
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {/* Left & Right Dimmed Curtains outside the sliding window */}
+                <div
+                  className="pointer-events-none absolute inset-y-0 left-0 bg-background/65 backdrop-blur-[0.5px]"
+                  style={{ width: `${windowRange[0] * 100}%` }}
+                />
+                <div
+                  className="pointer-events-none absolute inset-y-0 right-0 bg-background/65 backdrop-blur-[0.5px]"
+                  style={{ width: `${(1 - windowRange[1]) * 100}%` }}
+                />
+
+                {/* Active Sliding Window Frame (draggable pan + left/right resize handles) */}
+                <div
+                  className={cn(
+                    "absolute inset-y-0 border-x-2 border-primary/80 bg-primary/5",
+                    isBrushing ? "cursor-grabbing" : "cursor-grab",
+                  )}
+                  style={{
+                    left: `${windowRange[0] * 100}%`,
+                    width: `${Math.max(0.5, (windowRange[1] - windowRange[0]) * 100)}%`,
+                  }}
+                  onPointerDown={(e) => {
+                    // Only pan if user drags the window itself when zoomed; when full [0,1], let track create-brush work.
+                    if (isWindowZoomed) beginBrush("move", e)
+                  }}
+                >
+                  {/* Left Resize Handle */}
+                  <div
+                    role="slider"
+                    aria-label={zh ? "调整窗口起点" : "Resize window start"}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(windowRange[0] * 100)}
+                    onPointerDown={(e) => beginBrush("left", e)}
+                    className="absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-ew-resize items-start justify-center pt-0.5"
+                  >
+                    <span className="h-3 w-1.5 rounded-sm bg-primary/90 shadow-xs" />
+                  </div>
+                  {/* Right Resize Handle */}
+                  <div
+                    role="slider"
+                    aria-label={zh ? "调整窗口终点" : "Resize window end"}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(windowRange[1] * 100)}
+                    onPointerDown={(e) => beginBrush("right", e)}
+                    className="absolute inset-y-0 -right-1.5 z-10 flex w-3 cursor-ew-resize items-start justify-center pt-0.5"
+                  >
+                    <span className="h-3 w-1.5 rounded-sm bg-primary/90 shadow-xs" />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+        {isWindowZoomed && filteredEntries.length > 0 && (
+          <div className="flex items-center justify-between border-t border-border/50 bg-muted/30 px-2.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+            <span>
+              {zh ? "滑动窗口" : "Window"}: #{windowedRangeIndices.startIdx + 1} – #{windowedRangeIndices.endIdx} ({windowedEntries.length} / {filteredEntries.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setWindowRange([0, 1])}
+              className="rounded px-1.5 py-0.5 text-primary hover:bg-muted"
+            >
+              {zh ? "重置窗口" : "Reset window"}
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* Main DevTools Split View: side-by-side when wide, stacked top/bottom when narrow */}
       <div className={cn("flex min-h-0 flex-1 overflow-hidden", isWide ? "flex-row" : "flex-col")}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -527,7 +781,7 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
             "grid items-center border-b border-border bg-muted/40 px-2 py-1.5 font-mono text-[11px] font-medium text-muted-foreground select-none",
             isCompact
               ? "grid-cols-[minmax(120px,1fr)_56px_64px]"
-              : "grid-cols-[minmax(180px,2fr)_72px_110px_92px_88px_72px_minmax(120px,1.3fr)]",
+              : "grid-cols-[minmax(200px,2.4fr)_84px_124px_104px_96px_76px]",
           )}>
             <div className="truncate px-1">{zh ? "名称" : "Name"}</div>
             <div className="truncate px-1">{zh ? "状态" : "Status"}</div>
@@ -535,37 +789,27 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
             {!isCompact && <div className="truncate px-1">{zh ? "发起方" : "Source"}</div>}
             {!isCompact && <div className="truncate px-1 text-right">{zh ? "大小/Tok" : "Size/Tok"}</div>}
             <div className="truncate px-1 text-right">{zh ? "耗时" : "Time"}</div>
-            {!isCompact && (
-              <div className="flex items-center justify-between px-2">
-                <span>{zh ? "瀑布流" : "Waterfall"}</span>
-                <span className="text-[10px] opacity-70">{formatDuration(bounds.span)}</span>
-              </div>
-            )}
           </div>
 
           {/* Table Body */}
           <div className="flex-1 overflow-y-auto font-mono text-xs">
-            {filteredEntries.length === 0 ? (
+            {windowedEntries.length === 0 ? (
               <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
                 {loading
                   ? (zh ? "正在加载时间线..." : "Loading timeline...")
                   : (zh ? "当前会话暂无运行记录" : "No timeline records for this session yet.")}
               </div>
             ) : (
-              filteredEntries.map((entry, idx) => {
+              windowedEntries.map((entry, idx) => {
                 const st = statusMeta(entry.status)
                 const selected = entry.id === selectedEntry?.id
-                const startMs = Date.parse(entry.startedAt)
-                const offsetPct = Number.isFinite(startMs)
-                  ? Math.max(0, Math.min(100, ((startMs - bounds.minStart) / bounds.span) * 100))
-                  : 0
-                const widthPct = Math.max(1.2, Math.min(100 - offsetPct, (Math.max(entry.durationMs, 1) / bounds.span) * 100))
                 const sizeLabel = entry.kind === "llm" && entry.tokens
                   ? `${entry.tokens.input}/${entry.tokens.output}t`
                   : formatBytes(entry.byteSize)
 
                 return (
                   <div
+                    id={`timeline-row-${entry.id}`}
                     key={entry.id}
                     role="button"
                     tabIndex={0}
@@ -575,7 +819,7 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
                       "grid cursor-pointer items-center border-b border-border/40 px-2 py-1.5 transition-colors",
                       isCompact
                         ? "grid-cols-[minmax(120px,1fr)_56px_64px]"
-                        : "grid-cols-[minmax(180px,2fr)_72px_110px_92px_88px_72px_minmax(120px,1.3fr)]",
+                        : "grid-cols-[minmax(200px,2.4fr)_84px_124px_104px_96px_76px]",
                       idx % 2 === 1 && !selected && "bg-muted/15",
                       selected ? "bg-primary/15 text-foreground" : "hover:bg-muted/45",
                     )}
@@ -605,20 +849,6 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
                     <div className="truncate px-1 text-right text-[11px] tabular-nums text-muted-foreground">
                       {formatDuration(entry.durationMs)}
                     </div>
-                    {!isCompact && (
-                      <div
-                        className="relative mx-2 h-4 overflow-hidden rounded-sm bg-muted/30"
-                        title={`Start: ${formatClock(entry.startedAt)} | Duration: ${formatDuration(entry.durationMs)}`}
-                      >
-                        <div className="pointer-events-none absolute inset-y-0 left-1/4 border-l border-border/40" />
-                        <div className="pointer-events-none absolute inset-y-0 left-2/4 border-l border-border/40" />
-                        <div className="pointer-events-none absolute inset-y-0 left-3/4 border-l border-border/40" />
-                        <div
-                          className={cn("absolute top-0.5 bottom-0.5 rounded-[2px]", waterfallColor(entry))}
-                          style={{ left: `${offsetPct}%`, width: `${widthPct}%` }}
-                        />
-                      </div>
-                    )}
                   </div>
                 )
               })
@@ -773,7 +1003,9 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
 
       {/* Chrome DevTools Bottom Status Bar */}
       <div className="flex flex-wrap items-center gap-4 border-t border-border bg-muted/30 px-3 py-1 font-mono text-[11px] text-muted-foreground">
-        <span>{filteredEntries.length} {zh ? "条记录" : "entries"}</span>
+        <span>
+          {isWindowZoomed ? `${windowedEntries.length} / ${filteredEntries.length}` : filteredEntries.length} {zh ? "条记录" : "entries"}
+        </span>
         <span>LLM: {stats.llmCount}</span>
         <span>Operations: {stats.opCount}</span>
         <span>Tokens: {stats.inTokens} in / {stats.outTokens} out</span>
