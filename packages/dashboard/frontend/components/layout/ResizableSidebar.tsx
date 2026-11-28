@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 
 type SidebarEdge = "left" | "right"
@@ -9,12 +9,19 @@ interface ResizableSidebarProps {
   defaultWidth: number
   minWidth?: number
   maxWidth?: number
+  /** Disable horizontal dragging and let `style` / `className` control width (e.g. fullscreen mode). */
+  resizable?: boolean
+  style?: CSSProperties
   className?: string
   children: ReactNode
 }
 
-export function ResizableSidebar({ storageKey, side, defaultWidth, minWidth = 208, maxWidth = 560, className, children }: ResizableSidebarProps) {
-  const [width, setWidth] = useState(() => readSidebarWidth(storageKey, defaultWidth, minWidth, maxWidth))
+export function ResizableSidebar({ storageKey, side, defaultWidth, minWidth = 208, maxWidth = 560, resizable = true, style, className, children }: ResizableSidebarProps) {
+  const effectiveMax = () => {
+    const viewportCap = typeof window !== "undefined" ? Math.max(minWidth, window.innerWidth - 16) : maxWidth
+    return Number.isFinite(maxWidth) ? maxWidth : viewportCap
+  }
+  const [width, setWidth] = useState(() => readSidebarWidth(storageKey, defaultWidth, minWidth, effectiveMax()))
   const dragStart = useRef<{ x: number; width: number } | null>(null)
   const [isDragging, setIsDragging] = useState(false)
 
@@ -24,7 +31,7 @@ export function ResizableSidebar({ storageKey, side, defaultWidth, minWidth = 20
       const start = dragStart.current
       if (!start) return
       const delta = side === "left" ? event.clientX - start.x : start.x - event.clientX
-      setWidth(clamp(start.width + delta, minWidth, maxWidth))
+      setWidth(clamp(start.width + delta, minWidth, effectiveMax()))
     }
     const finish = () => {
       dragStart.current = null
@@ -43,21 +50,23 @@ export function ResizableSidebar({ storageKey, side, defaultWidth, minWidth = 20
   }, [storageKey, width])
 
   const beginResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!resizable) return
     event.preventDefault()
     dragStart.current = { x: event.clientX, width }
     setIsDragging(true)
   }
   const resizeByKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!resizable) return
     const increase = side === "left" ? event.key === "ArrowRight" : event.key === "ArrowLeft"
     const decrease = side === "left" ? event.key === "ArrowLeft" : event.key === "ArrowRight"
     if (!increase && !decrease) return
     event.preventDefault()
-    setWidth((current) => clamp(current + (increase ? 24 : -24), minWidth, maxWidth))
+    setWidth((current) => clamp(current + (increase ? 24 : -24), minWidth, effectiveMax()))
   }
 
-  return <div className={cn("relative min-w-0 shrink-0", className)} style={{ width }}>
+  return <div className={cn("relative min-w-0 shrink-0", className)} style={resizable ? { width, ...style } : style}>
     <div className="h-full min-w-0 w-full">{children}</div>
-    <div
+    {resizable && <div
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize sidebar"
@@ -65,7 +74,7 @@ export function ResizableSidebar({ storageKey, side, defaultWidth, minWidth = 20
       className={cn("absolute inset-y-0 z-40 w-2 cursor-col-resize touch-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-transparent before:transition-colors hover:before:bg-primary/60 focus-visible:before:bg-primary", side === "left" ? "-right-1" : "-left-1", isDragging && "before:bg-primary")}
       onPointerDown={beginResize}
       onKeyDown={resizeByKeyboard}
-    />
+    />}
   </div>
 }
 

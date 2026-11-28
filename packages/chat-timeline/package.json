@@ -1,0 +1,29 @@
+{
+  "name": "@velocelab/chat-timeline",
+  "version": "0.1.2",
+  "type": "module",
+  "main": "dist/index.js",
+  "dev": "src/index.ts",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "../../node_modules/.bin/tsc -p tsconfig.json && ../../node_modules/.bin/vite build"
+  },
+  "dependencies": {
+    "@velocelab/advanced-chat": "^0.1.2",
+    "@velocelab/agent-runtime": "^0.1.2",
+    "@velocelab/dashboard": "^0.1.5",
+    "@velocelab/database-core": "^0.1.2",
+    "@velocelab/sidebar": "^0.1.2"
+  },
+  "peerDependencies": {
+    "yumeri": "^3.0.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.0.1",
+    "axios": "^1.16.1",
+    "lucide-react": "^1.16.0",
+    "react": "^19.2.6",
+    "react-router-dom": "^7.15.1",
+    "vite": "^8.0.12"
+  }
+}

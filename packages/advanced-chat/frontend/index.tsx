@@ -9,11 +9,13 @@ import AssistantSettings from "./pages/AssistantSettings";
 import ConnectorCredentials from "./pages/ConnectorCredentials";
 import { Navigate, type DashboardContext } from "@velocelab/dashboard/frontend";
 import { Bot, KeyRound, LayoutGrid, MessageSquare, MessagesSquare } from "lucide-react";
+import { registerBuiltinOperationRenderers } from "./lib/operation-renderers";
 
 const AdvancedChatRedirect = () => <Navigate to="/settings/chat" replace />;
 const DevicesRedirect = () => <Navigate to="/settings/devices" replace />;
 
 export function apply(ctx: DashboardContext) {
+  registerBuiltinOperationRenderers(ctx);
   // This plugin owns the chat frame: the chrome around every `/chat/*` page.
   // Everything inside it, the chat page included, is a contributed page, so a
   // package that adds a chat capability only registers a page and a menu entry.

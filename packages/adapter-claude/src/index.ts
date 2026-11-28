@@ -52,13 +52,23 @@ export function apply(ctx: Context) {
     }),
     parse: (body) => {
       const value = (body ?? {}) as any;
+      const blocks = Array.isArray(value.content) ? value.content : [];
+      const reasoning = blocks
+        .filter((part: any) => part?.type === "thinking" && typeof part.thinking === "string")
+        .map((part: any) => part.thinking)
+        .join("\n")
+        .trim();
+      const operations = reasoning
+        ? [{ type: "reasoning", source: "model", sourceId: "claude", input: { text: reasoning } }]
+        : undefined;
       return {
-        content: Array.isArray(value.content)
-          ? value.content.filter((part: any) => part.type === "text").map((part: any) => part.text ?? "").join("")
-          : "",
-        toolCalls: Array.isArray(value.content)
-          ? value.content.filter((part: any) => part.type === "tool_use")
-          : [],
+        content: blocks
+          .filter((part: any) => part?.type === "text")
+          .map((part: any) => part.text ?? "")
+          .join(""),
+        toolCalls: blocks.filter((part: any) => part?.type === "tool_use"),
+        ...(reasoning ? { reasoning } : {}),
+        ...(operations ? { operations } : {}),
         inputTokens: Number(value.usage?.input_tokens ?? 0),
         outputTokens: Number(value.usage?.output_tokens ?? 0),
       };

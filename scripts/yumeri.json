@@ -24,6 +24,7 @@
     "@velocelab/chat-git": {},
     "@velocelab/chat-terminal": {},
     "@velocelab/chat-files": {},
+    "@velocelab/chat-timeline": {},
     "@velocelab/home-redirect": {},
     "@velocelab/settings": {},
     "@velocelab/guide": {},

@@ -14,7 +14,14 @@ import { registerStudioTools } from "./studio.js";
 import { registerAskUserTool } from "./ask-user.js";
 import { filterToolsByDisabledGroups } from "./tool-groups.js";
 import { uniqueToolsByName } from "./tool-registry.js";
-import { conversationRecords, mergeConversationTools, readConversationRecords, type ConversationToolCall } from "./conversation-records.js";
+import {
+  conversationRecords,
+  mergeConversationOperations,
+  mergeConversationTools,
+  readConversationRecords,
+  type ConversationOperation,
+  type ConversationToolCall,
+} from "./conversation-records.js";
 import { attachImageFiles, fileResponse, registerChatFileRoutes, storeChatFile } from "./files.js";
 import { fetchCompletionWithRetry } from "./completion-runtime.js";
 import type { ChatStreamEvent } from "./stream.js";
@@ -27,7 +34,14 @@ import "@velocelab/file";
 import "@velocelab/database-core";
 import { ensureTables } from "./tables.js";
 import { compactContextMessages, DEFAULT_MAX_CONTEXT_TOKENS } from "./context-budget.js";
-import type { AgentModelStep, AgentRuntimeService } from "@velocelab/agent-runtime";
+import type {
+  AgentModelStep,
+  AgentRuntimeService,
+  Operation,
+  OperationIntent,
+  OperationSnapshot,
+  OperationTypeDefinition,
+} from "@velocelab/agent-runtime";
 
 export * from "./types.js";
 
@@ -89,6 +103,19 @@ export interface AdvancedChatService {
   registeredTools(): ChatToolDefinition[];
   setToolEnabled(name: string, enabled: boolean): void;
   registerContextProvider(provider: ChatContextProvider): () => void;
+  /** Register a decoupled operation type so plugins can define custom operations. */
+  registerOperation<TInput = unknown, TOutput = unknown>(
+    definition: OperationTypeDefinition<TInput, TOutput>,
+  ): () => void;
+  /**
+   * Dispatch an operation into an active run (or latest active run of a session)
+   * from an external source or plugin. Queues model feedback for the next round
+   * when applicable and streams the operation snapshot to the client immediately.
+   */
+  dispatchOperation(
+    target: { runId?: string; sessionId?: string },
+    opOrIntent: Operation | OperationIntent,
+  ): Promise<OperationSnapshot | undefined>;
   createConnector(
     userId: number,
     name: string,
@@ -583,6 +610,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
   await ensureTables(db);
   const sendMessage = registerChatMessages(ctx);
   const liveToolUpdates = new Map<string, (task: { id: string }, payload: Record<string, unknown>, status: string) => Promise<void>>();
+  const liveOperationDispatchers = new Map<string, { sessionId: string; dispatch: (opOrIntent: Operation | OperationIntent) => Promise<OperationSnapshot> }>();
   ctx.on("connector.approval-required", async (task: { id: string; user_id: number; run_id: string; device_id: string; action: string; workspace_path?: string; payload?: unknown }) => {
     if (!task.run_id) return;
     const run = await db.selectOne("advanced_chat_runs", { id: task.run_id, user_id: task.user_id });
@@ -705,6 +733,19 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         const i = contextProviders.indexOf(provider);
         if (i >= 0) contextProviders.splice(i, 1);
       };
+    },
+    registerOperation(definition) {
+      const runtime = ctx.component["agent-runtime"] as AgentRuntimeService;
+      return runtime.registerOperation(definition);
+    },
+    async dispatchOperation(target, opOrIntent) {
+      const entry = target.runId
+        ? liveOperationDispatchers.get(target.runId)
+        : target.sessionId
+          ? [...liveOperationDispatchers.values()].find((item) => item.sessionId === target.sessionId)
+          : undefined;
+      if (!entry) return undefined;
+      return entry.dispatch(opOrIntent);
     },
     async createConnector(userId, name, remark) {
       if (!adapters) throw Error("upstream adapters are not enabled");
@@ -1714,6 +1755,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
       } finally {
         inFlightRuns.delete(runId);
         liveToolUpdates.delete(runId);
+        liveOperationDispatchers.delete(runId);
         hooks?.signal?.removeEventListener("abort", abortRun);
       }
 
@@ -2039,18 +2081,74 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
             ? [{ round: 1, content }]
             : [];
         let liveCalls: ConversationToolCall[] = [];
+        let liveOperations: ConversationOperation[] = [];
         let activeToolCallId = "";
+        let currentRound = 1;
+        let runEventSeq = 0;
+        const operationStartedAt = new Map<string, number>();
+        const recordRunEvent = async (event: string, payload: Record<string, unknown>) => {
+          await db.create("advanced_chat_run_events", {
+            run_id: runId,
+            session_id: sessionId,
+            user_id: userId,
+            seq: (runEventSeq += 1),
+            event,
+            payload: JSON.stringify(payload),
+            created_at: new Date().toISOString(),
+          });
+        };
+        const recordOperationEvent = async (snapshot: OperationSnapshot, phase: "running" | "settled") => {
+          const nowMs = Date.now();
+          if (phase === "running" && !operationStartedAt.has(snapshot.id)) {
+            operationStartedAt.set(snapshot.id, nowMs);
+          }
+          const startMs = operationStartedAt.get(snapshot.id) ?? nowMs;
+          const durationMs = phase === "settled" ? Math.max(0, nowMs - startMs) : undefined;
+          await recordRunEvent("operation", {
+            phase,
+            startedAt: new Date(startMs).toISOString(),
+            ...(phase === "settled" ? { finishedAt: new Date(nowMs).toISOString(), durationMs } : {}),
+            operation: snapshot,
+          });
+        };
+        const pendingExternalOperations: Array<Operation | OperationIntent> = [];
         const persistProgress = async () => {
           const updatedAt = new Date().toISOString();
           await db.update("advanced_chat_messages", { id: assistantMessageId, user_id: userId }, {
             content: contentParts.map((part) => part.content).join(""),
             content_parts: JSON.stringify(contentParts), tool_calls: JSON.stringify(liveCalls),
-            records: JSON.stringify(conversationRecords(contentParts, liveCalls)), updated_at: updatedAt,
+            records: JSON.stringify(conversationRecords(contentParts, liveCalls, [], liveOperations)), updated_at: updatedAt,
           });
           await db.update("advanced_chat_runs", { id: runId, user_id: userId }, {
             tool_calls: liveCalls.length, tool_call_details: JSON.stringify(liveCalls), updated_at: updatedAt,
           });
         };
+        const runtime = ctx.component["agent-runtime"] as AgentRuntimeService;
+        liveOperationDispatchers.set(runId, {
+          sessionId,
+          async dispatch(opOrIntent) {
+            const { snapshot, feedback } = await runtime.dispatchOperation(
+              opOrIntent,
+              { round: currentRound, signal: runController.signal, userId, sessionId, runId, tools: availableTools },
+              async (snap, phase) => {
+                liveOperations = mergeConversationOperations(liveOperations, [snap]);
+                await persistProgress();
+                await recordOperationEvent(snap, phase);
+                emit("operation", snap as unknown as Record<string, unknown>);
+              },
+            );
+            if (feedback && feedback.kind === "message") {
+              pendingExternalOperations.push({
+                id: `ext-feedback-${snapshot.id}`,
+                type: "context.inject",
+                source: snapshot.source,
+                sourceId: snapshot.sourceId,
+                input: { content: feedback.content, role: feedback.role, injectIntoModel: true },
+              });
+            }
+            return snapshot;
+          },
+        });
         liveToolUpdates.set(runId, async (task, payload, status) => {
           const callId = String(payload.preview_tool_call_id || activeToolCallId);
           const current = liveCalls.find((call) => call.id === callId);
@@ -2061,19 +2159,40 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           emit("tool_call", next);
         });
         await persistProgress();
+        const firstRequestFinishedAt = Date.now();
+        await recordRunEvent("llm_round", {
+          round: 1,
+          model: upstreamModel,
+          channelType: channel.type,
+          stream: input.stream === true,
+          startedAt: new Date(firstRequestStartedAt).toISOString(),
+          finishedAt: new Date(firstRequestFinishedAt).toISOString(),
+          durationMs: Math.max(0, firstRequestFinishedAt - firstRequestStartedAt),
+          firstTokenMs: firstTokenMS,
+          inputTokens,
+          outputTokens,
+          cachedInputTokens,
+          finishReason,
+          messageCount: messages.length,
+          toolCount: toolPayload.length,
+          contentLength: content.length,
+          toolCallCount: Array.isArray(toolCalls) ? toolCalls.length : 0,
+          reasoningLength: parsed?.reasoning?.length ?? 0,
+          status: "ok",
+        });
         if (!streamedContent && content) emit("text", { delta: content, round: 1 });
-        let runEventSeq = 0;
         // How long a single turn may keep calling tools. The old 20/8 cut long tasks
         // off mid-way with no explanation, which reads as the assistant giving up.
         const maxToolRounds =
           mode === "assistant" || mode === "agent_group"
             ? Math.max(1, Number(pluginConfig.maxAssistantToolRounds) || 50)
             : Math.max(1, Number(pluginConfig.maxToolRounds) || 20);
-        const runtime = ctx.component["agent-runtime"] as AgentRuntimeService;
         const turn = await runtime.runTurn({
           initial: {
             content,
             toolCalls: Array.isArray(toolCalls) ? toolCalls : [],
+            reasoning: parsed?.reasoning,
+            operations: parsed?.operations,
             finishReason,
             inputTokens,
             outputTokens,
@@ -2146,7 +2265,17 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
               created_at: new Date().toISOString(),
             });
           },
+          onOperation: async (snapshot, phase) => {
+            if (snapshot.id.startsWith("ext-feedback-")) return;
+            await recordOperationEvent(snapshot, phase);
+            if (snapshot.type === "tool_call") return;
+            liveOperations = mergeConversationOperations(liveOperations, [snapshot]);
+            await persistProgress();
+            emit("operation", snapshot as unknown as Record<string, unknown>);
+          },
+          drainExternalOperations: () => pendingExternalOperations.splice(0),
           onNextModelRequest: async (round) => {
+            currentRound = round;
             emit("status", { message: "model_round" });
             await db.update("advanced_chat_runs", { id: runId, user_id: userId }, {
               current_round: round,
@@ -2158,7 +2287,8 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
             await persistProgress();
             if (roundContent) emit("text", { delta: roundContent, round });
           },
-          requestNext: async (conversation) => {
+          requestNext: async (conversation, nextRound) => {
+            const followupStartedAt = Date.now();
             const followup = adapters.build({
               channelType: channel.type,
               model: upstreamModel,
@@ -2193,6 +2323,19 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
                 await markCancelled();
                 return undefined;
               }
+              await recordRunEvent("llm_round", {
+                round: nextRound,
+                model: upstreamModel,
+                channelType: channel.type,
+                stream: false,
+                startedAt: new Date(followupStartedAt).toISOString(),
+                finishedAt: new Date().toISOString(),
+                durationMs: Math.max(0, Date.now() - followupStartedAt),
+                messageCount: conversation.length,
+                toolCount: toolPayload.length,
+                status: "error",
+                error: error instanceof Error ? error.message : String(error),
+              });
               throw error;
             }
             if (!followupResponse.ok) {
@@ -2200,23 +2343,58 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
               const attempts = mode === "assistant" || mode === "agent_group"
                 ? Math.max(1, Number(pluginConfig.assistantRetryAttempts) || 10)
                 : Math.max(1, Number(pluginConfig.retryAttempts) || 5);
-              throw new Error(
-                `upstream request failed (${followupResponse.status}) after ${attempts} attempts`,
-              );
+              const errMsg = `upstream request failed (${followupResponse.status}) after ${attempts} attempts`;
+              await recordRunEvent("llm_round", {
+                round: nextRound,
+                model: upstreamModel,
+                channelType: channel.type,
+                stream: false,
+                startedAt: new Date(followupStartedAt).toISOString(),
+                finishedAt: new Date().toISOString(),
+                durationMs: Math.max(0, Date.now() - followupStartedAt),
+                messageCount: conversation.length,
+                toolCount: toolPayload.length,
+                status: "error",
+                error: errMsg,
+              });
+              throw new Error(errMsg);
             }
             const followupData = await followupResponse.json().catch(() => ({}));
             const next = adapters.parse(channel.type, followupData);
             const nextUsage = extractTokenUsage(followupData);
-            return {
+            const followupFinishedAt = Date.now();
+            const stepResult: AgentModelStep = {
               content: next?.content ?? "",
               toolCalls: next?.toolCalls ?? [],
+              reasoning: next?.reasoning,
+              operations: next?.operations,
               finishReason: next?.finishReason || "stop",
               inputTokens: Number(next?.inputTokens || nextUsage.inputTokens || 0),
               outputTokens: Number(next?.outputTokens || nextUsage.outputTokens || 0),
               cachedInputTokens: Number(next?.cachedInputTokens || nextUsage.cachedInputTokens || 0),
               cacheWriteInputTokens: Number(nextUsage.cacheWriteInputTokens || 0),
               cacheWrite1hInputTokens: Number(nextUsage.cacheWrite1hInputTokens || 0),
-            } satisfies AgentModelStep;
+            };
+            await recordRunEvent("llm_round", {
+              round: nextRound,
+              model: upstreamModel,
+              channelType: channel.type,
+              stream: false,
+              startedAt: new Date(followupStartedAt).toISOString(),
+              finishedAt: new Date(followupFinishedAt).toISOString(),
+              durationMs: Math.max(0, followupFinishedAt - followupStartedAt),
+              inputTokens: stepResult.inputTokens,
+              outputTokens: stepResult.outputTokens,
+              cachedInputTokens: stepResult.cachedInputTokens,
+              finishReason: stepResult.finishReason,
+              messageCount: conversation.length,
+              toolCount: toolPayload.length,
+              contentLength: stepResult.content.length,
+              toolCallCount: stepResult.toolCalls.length,
+              reasoningLength: stepResult.reasoning?.length ?? 0,
+              status: "ok",
+            });
+            return stepResult;
           },
         });
         content = turn.content;
@@ -2242,7 +2420,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           content,
           content_parts: JSON.stringify(contentParts),
           tool_calls: JSON.stringify(toolCallDetails),
-          records: JSON.stringify(conversationRecords(contentParts, toolCallDetails)),
+          records: JSON.stringify(conversationRecords(contentParts, toolCallDetails, [], liveOperations)),
           input_tokens: inputTokens,
           output_tokens: outputTokens,
           cached_input_tokens: cachedInputTokens,
@@ -2300,7 +2478,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           // Carried so the client can say a turn paused at the round budget instead of
           // presenting an unfinished task as a finished one.
           finish_reason: finishReason,
-          message: { id: assistantMessageId, content, content_parts: contentParts, records: conversationRecords(contentParts, toolCallDetails) },
+          message: { id: assistantMessageId, content, content_parts: contentParts, records: conversationRecords(contentParts, toolCallDetails, [], liveOperations) },
           tool_call_details: toolCallDetails,
           input_tokens: inputTokens,
           output_tokens: outputTokens,

@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore, useState } from "react"
 import { createPortal } from "react-dom"
-import { PanelRightClose, PanelRightOpen, X } from "lucide-react"
+import { Maximize2, Minimize2, PanelRightClose, PanelRightOpen, X } from "lucide-react"
 import { api, Button, DashboardSlot, isDesktopTarget, ResizableSidebar, useI18n, type DashboardContext } from "@velocelab/dashboard/frontend"
 
 let open = false
@@ -41,6 +41,29 @@ function Sidebar(data: Record<string, unknown>) {
   const [activeTab, setActiveTab] = useState("home")
   const [tabs, setTabs] = useState<Tab[]>([])
   const [ready, setReady] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [fullscreenLeft, setFullscreenLeft] = useState(8)
+  useEffect(() => {
+    if (!visible || !fullscreen) return
+    const updateBounds = () => {
+      const inset = document.querySelector('[data-slot="sidebar-inset"]')
+      if (inset) {
+        const rect = inset.getBoundingClientRect()
+        setFullscreenLeft(Math.max(8, Math.round(rect.left)))
+      } else {
+        setFullscreenLeft(8)
+      }
+    }
+    updateBounds()
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateBounds) : null
+    const inset = document.querySelector('[data-slot="sidebar-inset"]')
+    if (inset && observer) observer.observe(inset)
+    window.addEventListener("resize", updateBounds)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener("resize", updateBounds)
+    }
+  }, [visible, fullscreen])
   useEffect(() => {
     let active = true
     setTabs([]); setActiveTab("home"); setReady(false)
@@ -74,11 +97,33 @@ function Sidebar(data: Record<string, unknown>) {
   const active = tabs.find((tab) => tab.id === activeTab)
   const tabData = { ...data, activeTab, tabs, activeTabState: active?.state ?? {}, onSelectTab: selectTab, onCreateTab: createTab, onUpdateTab: updateTab, onCloseTab: closeTab }
   const panel = <>
-    <ResizableSidebar storageKey="chat-workspace" side="right" defaultWidth={320} minWidth={288} maxWidth={400} className={`fixed ${topOffset} bottom-2 right-2 z-50 flex ${panelHeight} max-w-[calc(100vw-1rem)] origin-right rounded-2xl shadow-lg transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none ${visible ? "scale-100 opacity-100" : "pointer-events-none scale-[0.98] opacity-0"}`}>
+    <ResizableSidebar
+      storageKey="chat-workspace"
+      side="right"
+      defaultWidth={360}
+      minWidth={288}
+      maxWidth={Infinity}
+      resizable={!fullscreen}
+      style={fullscreen ? { left: fullscreenLeft, right: 8, width: "auto" } : undefined}
+      className={`fixed ${topOffset} bottom-2 right-2 z-50 flex ${panelHeight} max-w-[calc(100vw-1rem)] origin-right rounded-2xl shadow-lg transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none ${visible ? "scale-100 opacity-100" : "pointer-events-none scale-[0.98] opacity-0"}`}
+    >
     <aside id="chat-right-sidebar" aria-label={zh ? "工具" : "Tools"} aria-hidden={!visible} inert={!visible || undefined} className="flex h-full min-h-0 w-full flex-col overflow-y-auto overscroll-contain rounded-2xl border border-border bg-background p-3">
       <div className="mb-3 flex shrink-0 items-center justify-between border-b border-border pb-2">
         <span className="text-sm font-semibold">{zh ? "工具" : "Tools"}</span>
-        <Button type="button" variant="ghost" size="icon" className="size-8" aria-label={zh ? "关闭工具" : "Close tools"} onClick={() => { open = false; listeners.forEach((listener) => listener()) }}><X size={16} /></Button>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-8"
+            aria-label={fullscreen ? (zh ? "退出全屏" : "Exit fullscreen") : (zh ? "全屏显示" : "Fullscreen")}
+            title={fullscreen ? (zh ? "退出全屏" : "Exit fullscreen") : (zh ? "全屏显示" : "Fullscreen")}
+            onClick={() => setFullscreen((current) => !current)}
+          >
+            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </Button>
+          <Button type="button" variant="ghost" size="icon" className="size-8" aria-label={zh ? "关闭工具" : "Close tools"} onClick={() => { open = false; listeners.forEach((listener) => listener()) }}><X size={16} /></Button>
+        </div>
       </div>
       <div className="mb-3 flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border pb-2" role="tablist">
         <button type="button" role="tab" aria-selected={activeTab === "home"} className={`flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium ${activeTab === "home" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`} onClick={() => selectTab("home")}>{zh ? "主页" : "Home"}</button>

@@ -73,6 +73,39 @@ export interface DashboardNavSection {
   order?: number
   items: DashboardNavItem[]
 }
+export interface DashboardOperationSnapshot<TInput = unknown, TOutput = unknown> {
+  id: string
+  type: string
+  source: string
+  sourceId?: string
+  round?: number
+  status: string
+  title?: string
+  meta?: string[]
+  input?: TInput
+  output?: TOutput
+  error?: string
+  createdAt?: string
+  updatedAt?: string
+}
+export interface DashboardOperationDetailProps<TInput = unknown, TOutput = unknown> {
+  operation: DashboardOperationSnapshot<TInput, TOutput>
+  language: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+export interface DashboardOperationRenderer<TInput = unknown, TOutput = unknown> {
+  id: string
+  match: string | RegExp | ((operation: DashboardOperationSnapshot) => boolean)
+  priority?: number
+  icon?: DashboardIconComponent
+  categoryLabel: (operation: DashboardOperationSnapshot<TInput, TOutput>, language: string) => string
+  summaryText?: (operation: DashboardOperationSnapshot<TInput, TOutput>, language: string) => string
+  metaLabels?: (operation: DashboardOperationSnapshot<TInput, TOutput>, language: string) => string[]
+  groupLabel?: (operation: DashboardOperationSnapshot<TInput, TOutput>, language: string) => string
+  detailMode?: "inline" | "dialog"
+  DetailComponent?: ComponentType<DashboardOperationDetailProps<TInput, TOutput>>
+}
 export type DashboardSlotName = string
 export interface DashboardExtensionApi {
   route(route: DashboardRoute): () => void
@@ -83,6 +116,7 @@ export interface DashboardExtensionApi {
   nav(item: DashboardNavItem): () => void
   slot(name: DashboardSlotName, component: ComponentType<Record<string, unknown>>, id: string, order?: number, scope?: string): () => void
   composerCommand(command: DashboardComposerCommand): () => void
+  operationRenderer<TInput = unknown, TOutput = unknown>(renderer: DashboardOperationRenderer<TInput, TOutput>): () => void
 }
 export interface DashboardContext extends DashboardExtensionApi {
   readonly data: Record<string, unknown>

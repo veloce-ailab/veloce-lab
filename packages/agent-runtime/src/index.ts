@@ -1,8 +1,61 @@
 import { Context } from "yumeri";
+import {
+  ContextInjectOperation,
+  GenericOperation,
+  JobOutputOperation,
+  Operation,
+  ReasoningOperation,
+  ToolCallOperation,
+  createOperationRegistry,
+  type ContextInjectOperationInput,
+  type JobOutputOperationInput,
+  type ModelFeedback,
+  type OperationContext,
+  type OperationIntent,
+  type OperationRegistry,
+  type OperationSnapshot,
+  type OperationSource,
+  type OperationStatus,
+  type OperationToolDefinition,
+  type OperationTypeDefinition,
+  type ReasoningOperationInput,
+  type ToolCallOperationInput,
+  type ToolCallOperationOutput,
+} from "./operations.js";
+
+export {
+  ContextInjectOperation,
+  GenericOperation,
+  JobOutputOperation,
+  Operation,
+  ReasoningOperation,
+  ToolCallOperation,
+  createOperationRegistry,
+};
+export type {
+  ContextInjectOperationInput,
+  JobOutputOperationInput,
+  ModelFeedback,
+  OperationContext,
+  OperationIntent,
+  OperationRegistry,
+  OperationSnapshot,
+  OperationSource,
+  OperationStatus,
+  OperationToolDefinition,
+  OperationTypeDefinition,
+  ReasoningOperationInput,
+  ToolCallOperationInput,
+  ToolCallOperationOutput,
+};
 
 export interface AgentModelStep {
   content: string;
   toolCalls: unknown[];
+  /** Optional model reasoning/thinking text normalized by an adapter. */
+  reasoning?: string;
+  /** Optional generic operation intents emitted by an adapter (reasoning, server tools, custom ops). */
+  operations?: OperationIntent[];
   finishReason: string;
   inputTokens: number;
   outputTokens: number;
@@ -28,6 +81,11 @@ export interface AgentToolDefinition {
   execute?: (...args: any[]) => Promise<unknown> | unknown;
 }
 
+export interface OperationDispatchResult {
+  snapshot: OperationSnapshot;
+  feedback: ModelFeedback | null;
+}
+
 export interface AgentTurnInput {
   initial: AgentModelStep;
   messages: Array<Record<string, unknown>>;
@@ -48,6 +106,13 @@ export interface AgentTurnInput {
     round: number,
     calls: AgentToolCallResult[],
   ) => void | Promise<void>;
+  onOperation?: (
+    snapshot: OperationSnapshot,
+    phase: "running" | "settled",
+    round: number,
+  ) => void | Promise<void>;
+  /** Pull externally initiated operations (from plugins, jobs, webhooks, etc.) between rounds. */
+  drainExternalOperations?: () => Array<Operation | OperationIntent>;
   onNextModelRequest?: (round: number) => void | Promise<void>;
   onAssistantContent?: (content: string, round: number) => void | Promise<void>;
 }
@@ -56,6 +121,7 @@ export interface AgentTurnResult {
   content: string;
   finishReason: string;
   toolCallDetails: AgentToolCallResult[];
+  operations: OperationSnapshot[];
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
@@ -72,6 +138,15 @@ export interface AgentTurnResult {
 }
 
 export interface AgentRuntimeService {
+  readonly operations: OperationRegistry;
+  registerOperation<TInput = unknown, TOutput = unknown>(
+    definition: OperationTypeDefinition<TInput, TOutput>,
+  ): () => void;
+  dispatchOperation(
+    opOrIntent: Operation | OperationIntent,
+    ctx: OperationContext,
+    onUpdate?: (snapshot: OperationSnapshot, phase: "running" | "settled") => void | Promise<void>,
+  ): Promise<OperationDispatchResult>;
   runTurn(input: AgentTurnInput): Promise<AgentTurnResult>;
 }
 
@@ -84,11 +159,143 @@ declare module "yumeri" {
 export const depend: string[] = [];
 export const provide = ["agent-runtime"];
 
+function extractStepOperations(step: AgentModelStep, round: number): OperationIntent[] {
+  const intents: OperationIntent[] = [];
+  if (Array.isArray(step.operations)) {
+    for (const op of step.operations) {
+      if (op && typeof op.type === "string" && op.type) intents.push(op);
+    }
+  }
+  const hasReasoningOp = intents.some((op) => op.type === "reasoning");
+  if (!hasReasoningOp && typeof step.reasoning === "string" && step.reasoning.trim()) {
+    intents.unshift({
+      id: `reasoning-${round}`,
+      type: "reasoning",
+      source: "model",
+      input: { text: step.reasoning.trim() },
+    });
+  }
+  return intents;
+}
+
 export function apply(ctx: Context) {
+  const operations = createOperationRegistry();
+
+  const dispatchOperation: AgentRuntimeService["dispatchOperation"] = async (
+    opOrIntent,
+    opCtx,
+    onUpdate,
+  ) => {
+    const op = opOrIntent instanceof Operation ? opOrIntent : operations.create(opOrIntent);
+    const createdAt = new Date().toISOString();
+    let current = op.toSnapshot({
+      round: opCtx.round,
+      status: "running",
+      createdAt,
+    });
+    await onUpdate?.(current, "running");
+
+    const emitUpdate = async (patch: Partial<OperationSnapshot>) => {
+      current = op.toSnapshot({
+        ...current,
+        ...patch,
+        round: opCtx.round,
+        createdAt,
+        status: patch.status ?? current.status,
+      });
+      const phase = current.status === "running" || current.status === "queued" ? "running" : "settled";
+      await onUpdate?.(current, phase);
+    };
+
+    try {
+      if (opCtx.signal?.aborted) {
+        current = op.toSnapshot({
+          ...current,
+          round: opCtx.round,
+          createdAt,
+          status: "cancelled",
+          error: "operation aborted",
+        });
+        await onUpdate?.(current, "settled");
+        return { snapshot: current, feedback: null };
+      }
+      const output = await op.execute({ ...opCtx, emitUpdate });
+      const status = op.resolveStatus ? op.resolveStatus(output) : "completed";
+      current = op.toSnapshot({
+        ...current,
+        round: opCtx.round,
+        createdAt,
+        status,
+        output,
+      });
+      await onUpdate?.(current, "settled");
+      const feedback = op.toModelFeedback ? op.toModelFeedback(output) : null;
+      return { snapshot: current, feedback };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      current = op.toSnapshot({
+        ...current,
+        round: opCtx.round,
+        createdAt,
+        status: opCtx.signal?.aborted ? "cancelled" : "failed",
+        error: message,
+      });
+      await onUpdate?.(current, "settled");
+      const feedback = op.toModelFeedback ? op.toModelFeedback(undefined as never, message) : null;
+      return { snapshot: current, feedback };
+    }
+  };
+
   const service: AgentRuntimeService = {
+    operations,
+    registerOperation: (definition) => operations.register(definition),
+    dispatchOperation,
     async runTurn(input) {
       const conversation = [...input.messages];
       const toolCallDetails: AgentToolCallResult[] = [];
+      const operationSnapshots: OperationSnapshot[] = [];
+      const upsertOperation = (snapshot: OperationSnapshot) => {
+        const idx = operationSnapshots.findIndex((item) => item.id === snapshot.id);
+        if (idx < 0) operationSnapshots.push(snapshot);
+        else operationSnapshots[idx] = snapshot;
+      };
+      const emitOperation = async (snapshot: OperationSnapshot, phase: "running" | "settled", round: number) => {
+        upsertOperation(snapshot);
+        await input.onOperation?.(snapshot, phase, round);
+      };
+
+      const runNonToolStepOperations = async (currentStep: AgentModelStep, round: number) => {
+        const stepOps = extractStepOperations(currentStep, round);
+        for (const intent of stepOps) {
+          if (intent.type === "tool_call" || intent.type.startsWith("tool.")) continue;
+          const { feedback } = await dispatchOperation(
+            intent,
+            { round, signal: input.signal, tools: input.tools, executeTool: input.executeTool },
+            (snap, phase) => emitOperation(snap, phase, round),
+          );
+          if (feedback?.kind === "message") {
+            conversation.push({ role: feedback.role, content: feedback.content });
+          }
+        }
+      };
+
+      const runExternalOperations = async (round: number): Promise<boolean> => {
+        const externalOps = input.drainExternalOperations?.() ?? [];
+        let fedModel = false;
+        for (const extOp of externalOps) {
+          const { feedback } = await dispatchOperation(
+            extOp,
+            { round, signal: input.signal, tools: input.tools, executeTool: input.executeTool },
+            (snap, phase) => emitOperation(snap, phase, round),
+          );
+          if (feedback?.kind === "message") {
+            conversation.push({ role: feedback.role, content: feedback.content });
+            fedModel = true;
+          }
+        }
+        return fedModel;
+      };
+
       let step = input.initial;
       let content = step.content;
       let finishReason = step.finishReason;
@@ -99,13 +306,39 @@ export function apply(ctx: Context) {
       let cacheWrite1hInputTokens = step.cacheWrite1hInputTokens ?? 0;
       let rounds = 1;
 
+      await runNonToolStepOperations(step, 1);
+
       for (
         let index = 0;
-        step.toolCalls.length > 0 && index < Math.max(0, input.maxToolRounds);
+        index < Math.max(0, input.maxToolRounds);
         index += 1
       ) {
-        if (input.signal?.aborted) throw new Error("agent turn aborted");
         const round = index + 1;
+        const hasToolCalls = step.toolCalls.length > 0;
+        if (!hasToolCalls) {
+          const hadExternalFeedback = await runExternalOperations(round);
+          if (!hadExternalFeedback) break;
+          rounds = round + 1;
+          await input.onNextModelRequest?.(rounds);
+          const next = await input.requestNext(conversation, rounds);
+          if (!next) {
+            finishReason = "error";
+            break;
+          }
+          step = next;
+          content = step.content;
+          finishReason = step.finishReason;
+          inputTokens += step.inputTokens;
+          outputTokens += step.outputTokens;
+          cachedInputTokens += step.cachedInputTokens;
+          cacheWriteInputTokens += step.cacheWriteInputTokens ?? 0;
+          cacheWrite1hInputTokens += step.cacheWrite1hInputTokens ?? 0;
+          await runNonToolStepOperations(step, rounds);
+          await input.onAssistantContent?.(step.content, rounds);
+          continue;
+        }
+
+        if (input.signal?.aborted) throw new Error("agent turn aborted");
         const calls: AgentToolCallResult[] = [];
         for (const rawCall of step.toolCalls) {
           const call = rawCall as Record<string, any>;
@@ -118,6 +351,7 @@ export function apply(ctx: Context) {
           } catch {
             args = {};
           }
+
           const tool = input.tools.find((item) => item.name === name);
           if (!tool?.execute) {
             const result: AgentToolCallResult = {
@@ -130,34 +364,57 @@ export function apply(ctx: Context) {
             };
             calls.push(result);
             await input.onToolCall?.(result, "settled", round);
+            await emitOperation(
+              {
+                id,
+                type: "tool_call",
+                source: "model",
+                round,
+                status: "failed",
+                input: { name, arguments: args },
+                error: result.error,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+              "settled",
+              round,
+            );
             continue;
           }
 
+          const op = operations.create({
+            id,
+            type: "tool_call",
+            source: "model",
+            input: { name, arguments: args } satisfies ToolCallOperationInput,
+          });
           await input.onToolCall?.({ id, round, name, status: "ok", arguments: args }, "running", round);
-          try {
-            const value = await input.executeTool(tool, args);
-            const result: AgentToolCallResult = {
-              id,
-              round,
-              name,
-              status: "ok",
-              arguments: args,
-              result: JSON.stringify(value ?? null),
-            };
-            calls.push(result);
-            await input.onToolCall?.(result, "settled", round);
-          } catch (error) {
-            const result: AgentToolCallResult = {
-              id,
-              round,
-              name,
-              status: "error",
-              arguments: args,
-              error: error instanceof Error ? error.message : String(error),
-            };
-            calls.push(result);
-            await input.onToolCall?.(result, "settled", round);
-          }
+          const { snapshot } = await dispatchOperation(
+            op,
+            { round, signal: input.signal, tools: input.tools, executeTool: input.executeTool },
+            (snap, phase) => emitOperation(snap, phase, round),
+          );
+          const output = snapshot.output as ToolCallOperationOutput | undefined;
+          const result: AgentToolCallResult =
+            snapshot.status === "failed" || snapshot.status === "cancelled"
+              ? {
+                  id,
+                  round,
+                  name,
+                  status: "error",
+                  arguments: args,
+                  error: snapshot.error ?? "tool execution failed",
+                }
+              : {
+                  id,
+                  round,
+                  name,
+                  status: "ok",
+                  arguments: args,
+                  result: output?.result ?? JSON.stringify(output ?? null),
+                };
+          calls.push(result);
+          await input.onToolCall?.(result, "settled", round);
         }
 
         toolCallDetails.push(...calls);
@@ -168,7 +425,7 @@ export function apply(ctx: Context) {
           toolCalls: step.toolCalls.map((rawCall) => {
             const call = rawCall as Record<string, any>;
             return {
-                id: String(call.id || `call-${round}-${step.toolCalls.indexOf(rawCall) + 1}`),
+              id: String(call.id || `call-${round}-${step.toolCalls.indexOf(rawCall) + 1}`),
               name: String(call.function?.name ?? call.name ?? ""),
               arguments: typeof (call.function?.arguments ?? call.arguments ?? call.input ?? "{}") === "string"
                 ? String(call.function?.arguments ?? call.arguments ?? call.input ?? "{}")
@@ -183,6 +440,10 @@ export function apply(ctx: Context) {
             toolCallId: call.id,
           })),
         );
+
+        // Drain any external operations (e.g. context injections, background job completions)
+        // that arrived while tools were running so the model sees them on the next round.
+        await runExternalOperations(round);
 
         rounds = round + 1;
         await input.onNextModelRequest?.(rounds);
@@ -199,6 +460,7 @@ export function apply(ctx: Context) {
         cachedInputTokens += step.cachedInputTokens;
         cacheWriteInputTokens += step.cacheWriteInputTokens ?? 0;
         cacheWrite1hInputTokens += step.cacheWrite1hInputTokens ?? 0;
+        await runNonToolStepOperations(step, rounds);
         await input.onAssistantContent?.(step.content, rounds);
       }
 
@@ -213,6 +475,7 @@ export function apply(ctx: Context) {
         content,
         finishReason,
         toolCallDetails,
+        operations: operationSnapshots,
         inputTokens,
         outputTokens,
         cachedInputTokens,

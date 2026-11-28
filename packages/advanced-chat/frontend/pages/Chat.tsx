@@ -2,8 +2,17 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { channelIDForModel, groupModelsByChannel } from "../lib/model-groups"
 import { workspacePickerCanGoUp, workspacePickerIsDriveRoot, workspacePickerIsWindows, workspacePickerParentPath } from "../lib/workspace-picker"
 import { formatMessageClock, formatMessageMoment, messageTimeLocale } from "../lib/message-time"
-import { conversationRecords, mergeConversationTools, readConversationRecords, type ConversationComposerBlock, type ConversationRecord } from "../../src/conversation-records"
-import { ToolCallPreview } from "../components/chat/ToolCallPreview"
+import {
+  conversationRecords,
+  mergeConversationOperations,
+  mergeConversationTools,
+  readConversationRecords,
+  toolCallToOperation,
+  type ConversationComposerBlock,
+  type ConversationOperation,
+  type ConversationRecord,
+} from "../../src/conversation-records"
+import { OperationGroup } from "../components/chat/OperationTimeline"
 import { Collapse } from "../components/chat/Collapse"
 import { ConversationHistoryRail } from "../components/chat/ConversationHistoryRail"
 import { toolActivityKind, toolActivitySummary } from "../lib/tool-activity"
@@ -3269,9 +3278,10 @@ export default function Chat() {
           updateSession(session.id, (current) => {
             const existing = current.messages.find((message) => message.id === assistantMessageID)
             const updatedMessage = updater(existing || { ...assistantMessage, id: assistantMessageID })
+            const existingOperations = (updatedMessage.records || []).flatMap((record) => record.kind === "operation" ? [record.operation] : [])
             const nextMessage = {
               ...updatedMessage,
-              records: conversationRecords(updatedMessage.content_parts || [], updatedMessage.tool_calls || []),
+              records: conversationRecords(updatedMessage.content_parts || [], updatedMessage.tool_calls || [], [], existingOperations),
               updated_at: new Date().toISOString(),
             }
             return {
@@ -3425,6 +3435,20 @@ export default function Chat() {
                 return
               }
               upsertAssistantMessage((message) => ({ ...message, tool_calls: mergeToolCalls(message.tool_calls || [], nextToolCalls) }))
+            } else if (event.type === "operation") {
+              flushAssistantText()
+              const op = event.payload as unknown as ConversationOperation
+              if (!op || typeof op.id !== "string" || typeof op.type !== "string") {
+                return
+              }
+              upsertAssistantMessage((message) => {
+                const currentOps = (message.records || []).flatMap((record) => record.kind === "operation" ? [record.operation] : [])
+                const mergedOps = mergeConversationOperations(currentOps, [op])
+                return {
+                  ...message,
+                  records: conversationRecords(message.content_parts || [], message.tool_calls || [], [], mergedOps),
+                }
+              })
             } else if (event.type === "done") {
               // The final message carries the complete text and parts, so a
               // buffered delta would only add a redundant commit.
@@ -3437,20 +3461,27 @@ export default function Chat() {
               const finalContent = preferCompleteText(accumulatedText, reportedContent)
               const finalParts = normalizeContentParts(event.payload.message?.content_parts, finalContent)
               const finalToolCalls = normalizeToolCalls(event.payload.tool_call_details)
+              const finalRecords = readConversationRecords(event.payload.message?.records)
+              const finalOperations = finalRecords.flatMap((record) => record.kind === "operation" ? [record.operation] : [])
               // A turn that ran out of tool rounds is paused, not finished; saying so
               // is the difference between "done" and "gave up without a word".
               if (event.payload.finish_reason === "tool_round_limit") {
                 error(language === "zh" ? "本轮工具调用已达上限，回复“继续”可以让它接着做。" : "This turn hit its tool-call limit. Reply “continue” to let it carry on.")
               }
-              upsertAssistantMessage((message) => ({
-                ...message,
-                content: finalContent || copy.emptyResponse,
-                content_parts: finalParts,
-                tool_calls: finalToolCalls,
-                input_tokens: tokenCountFromPayload(event.payload.input_tokens),
-                output_tokens: tokenCountFromPayload(event.payload.output_tokens),
-                cached_input_tokens: tokenCountFromPayload(event.payload.cached_input_tokens),
-              }))
+              upsertAssistantMessage((message) => {
+                const currentOps = (message.records || []).flatMap((record) => record.kind === "operation" ? [record.operation] : [])
+                const mergedOps = finalOperations.length ? finalOperations : currentOps
+                return {
+                  ...message,
+                  content: finalContent || copy.emptyResponse,
+                  content_parts: finalParts,
+                  tool_calls: finalToolCalls,
+                  records: conversationRecords(finalParts, finalToolCalls, [], mergedOps),
+                  input_tokens: tokenCountFromPayload(event.payload.input_tokens),
+                  output_tokens: tokenCountFromPayload(event.payload.output_tokens),
+                  cached_input_tokens: tokenCountFromPayload(event.payload.cached_input_tokens),
+                }
+              })
               updateSession(session.id, (current) => current.latest_run?.assistant_message_id === assistantMessageID
                 ? { ...current, latest_run: { ...current.latest_run, status: "completed", finished_at: new Date().toISOString() } }
                 : current)
@@ -5817,6 +5848,7 @@ const AssistantMessageSequence = memo(function AssistantMessageSequence({
         <div key={block.id} className="flex justify-start">
           <div className="min-w-0 w-full">
             <ToolCallRounds
+              operations={block.operations}
               toolCalls={block.toolCalls}
               expanded={callIsRunning}
               copy={copy}
@@ -5885,6 +5917,7 @@ const MessageContent = memo(function MessageContent({
       ) : (
         <ToolCallRounds
           key={block.id}
+          operations={block.operations}
           toolCalls={block.toolCalls}
           expanded={callIsRunning}
           copy={copy}
@@ -5998,8 +6031,9 @@ const FileEditCard = memo(function FileEditCard({ summary }: { summary: NonNulla
 })
 
 const ToolCallRounds = memo(function ToolCallRounds({
-  toolCalls, copy, approvalTasks = EMPTY_APPROVAL_TASKS, decidingTaskID = "", onDecide, expanded = false,
+  operations = [], toolCalls, copy, approvalTasks = EMPTY_APPROVAL_TASKS, decidingTaskID = "", onDecide, expanded = false,
 }: {
+  operations?: ConversationOperation[]
   toolCalls: ChatToolCall[]
   copy: ChatCopy
   approvalTasks?: ConnectorApprovalTask[]
@@ -6007,105 +6041,40 @@ const ToolCallRounds = memo(function ToolCallRounds({
   onDecide?: (taskID: string, approved: boolean) => void
   expanded?: boolean
 }) {
-  const [open, setOpen] = useState(expanded)
-  useEffect(() => setOpen(expanded), [expanded])
   const { language } = useI18n()
-  // Above the early return: hooks must run on every render, and an empty first render
-  // followed by a populated one would otherwise change the hook count.
   const edits = useMemo(() => fileEditSummary(toolCalls), [toolCalls])
-  if (toolCalls.length === 0) return null
-  const busy = toolCalls.some((call) => ["running", "approval_required", "pending_approval", "queued"].includes(call.status))
-  const firstKind = builtinToolKind(toolCalls[0])
-  const Icon = busy ? Loader2 : toolActivityIcon(firstKind)
+  const toolCallById = useMemo(() => new Map(toolCalls.map((call) => [call.id, call])), [toolCalls])
+  const items = useMemo(
+    () => operations.length > 0 ? operations : toolCalls.map((call) => toolCallToOperation(call)),
+    [operations, toolCalls],
+  )
+  if (items.length === 0) return null
+  const matchingApprovals = approvalTasks.filter((task) => toolCalls.some((call) => connectorApprovalTaskMatchesToolCall(call, task)))
   return (
-    <div className="my-1 min-w-0 text-muted-foreground">
-      {edits && <FileEditCard summary={edits} />}
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
-        className="flex max-w-full items-center gap-2 rounded py-1.5 text-left text-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <Icon size={17} className={cn("shrink-0", busy && "animate-spin")} />
-        <span className="min-w-0 truncate">{toolActivitySummary(toolCalls, language)}</span>
-        <ChevronDown size={15} className={cn("shrink-0 transition-transform duration-200 motion-reduce:transition-none", !open && "-rotate-90")} />
-      </button>
-      <Collapse open={open} className="mt-1">
-        <div className={cn("space-y-0.5", toolCalls.length > 6 && "max-h-80 overflow-y-auto overscroll-contain pr-2")}>
-          {toolCalls.map((toolCall) => <ToolCallDetails key={toolCall.id} toolCall={toolCall} copy={copy}
-            approvalTask={findConnectorApprovalTask(toolCall, approvalTasks)} decidingTaskID={decidingTaskID} onDecide={onDecide} />)}
-        </div>
-      </Collapse>
-      {!open && approvalTasks.filter((task) => toolCalls.some((call) => connectorApprovalTaskMatchesToolCall(call, task))).map((task) => (
-        <div key={task.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-          <span>{copy.toolStatusApprovalRequired}</span>
-          <ConnectorApprovalControls task={task} copy={copy} decidingTaskID={decidingTaskID} onDecide={onDecide} />
-        </div>
-      ))}
-    </div>
+    <OperationGroup
+      operations={items}
+      language={language}
+      expanded={expanded}
+      headerSlot={edits ? <FileEditCard summary={edits} /> : undefined}
+      renderRowActions={(operation) => {
+        const call = toolCallById.get(operation.id)
+        const approvalTask = call ? findConnectorApprovalTask(call, approvalTasks) : undefined
+        if (!approvalTask) return null
+        return <ConnectorApprovalControls task={approvalTask} copy={copy} decidingTaskID={decidingTaskID} onDecide={onDecide} className="my-1 ml-6" />
+      }}
+      collapsedFooter={matchingApprovals.length > 0 ? (
+        <>
+          {matchingApprovals.map((task) => (
+            <div key={task.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+              <span>{copy.toolStatusApprovalRequired}</span>
+              <ConnectorApprovalControls task={task} copy={copy} decidingTaskID={decidingTaskID} onDecide={onDecide} />
+            </div>
+          ))}
+        </>
+      ) : undefined}
+    />
   )
 })
-
-function toolActivityIcon(kind: ReturnType<typeof builtinToolKind>) {
-  switch (kind) {
-    case "read": return BookOpen
-    case "list": return FolderOpen
-    case "write": case "replace": return FileDiff
-    case "command": return TerminalSquare
-    case "search": return Search
-    case "fetch": return Globe
-    default: return Wrench
-  }
-}
-
-function ToolCallDetails({ toolCall, copy, approvalTask, decidingTaskID = "", onDecide }: {
-  toolCall: ChatToolCall
-  copy: ChatCopy
-  approvalTask?: ConnectorApprovalTask
-  decidingTaskID?: string
-  onDecide?: (taskID: string, approved: boolean) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const { language } = useI18n()
-  const kind = builtinToolKind(toolCall)
-  const path = stringArgument(toolCall.arguments, "path")
-  const target = kind === "search" ? stringArgument(toolCall.arguments, "query") : kind === "fetch" ? stringArgument(toolCall.arguments, "url") : stringArgument(toolCall.arguments, "command")
-  const title = kind ? builtinToolTitle(kind, path, target, copy, booleanArgument(toolCall.arguments, "preview_old_content_available")) : toolLabel(toolCall)
-  const busy = ["running", "queued"].includes(toolCall.status)
-  const approval = Boolean(approvalTask) || ["approval_required", "pending_approval"].includes(toolCall.status)
-  const failed = ["error", "missing", "invalid_arguments", "cancelled"].includes(toolCall.status)
-  const Icon = busy ? Loader2 : toolActivityIcon(kind)
-  const filePreview = kind === "read" || kind === "write" || kind === "replace"
-  return (
-    <div className="min-w-0">
-      <button type="button" onClick={() => setOpen(!open)} title={title}
-        aria-expanded={filePreview ? undefined : open} aria-haspopup={filePreview ? "dialog" : undefined}
-        className="group flex min-h-8 w-full min-w-0 items-center gap-2 rounded py-1 text-left text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <Icon size={17} className={cn("shrink-0", busy && "animate-spin", failed && "text-destructive")} />
-        <span className={cn("min-w-0 flex-1 truncate", filePreview && "decoration-muted-foreground/40 underline-offset-4 group-hover:underline")}>{title}</span>
-        {(busy || approval || failed) && <span className={cn("shrink-0 text-[11px]", failed ? "text-destructive" : "text-muted-foreground")}>{toolStatusLabel(approval ? "approval_required" : toolCall.status, copy)}</span>}
-      </button>
-      <ConnectorApprovalControls task={approvalTask} copy={copy} decidingTaskID={decidingTaskID} onDecide={onDecide} className="my-1 ml-6" />
-      {kind === "command" || filePreview ? (
-        <ToolCallPreview toolCall={toolCall} kind={kind as "command" | "read" | "write" | "replace"} language={language} open={open} onOpenChange={setOpen} />
-      ) : <Collapse open={open} className="mb-2 ml-6">
-        {!kind && <><div className="mt-2 text-[11px] font-medium">{copy.toolArguments}</div><pre className="mt-1 max-h-48 overflow-auto rounded bg-muted p-2 text-xs">{formatToolArguments(toolCall.arguments)}</pre></>}
-        <ToolResultBlock result={toolCall.result} copy={copy} />
-      </Collapse>}
-    </div>
-  )
-}
-
-function ToolResultBlock({ result, copy }: { result?: string; copy: ChatCopy }) {
-  const text = typeof result === "string" ? result.trim() : ""
-  if (!text) {
-    return <div className="mt-2 rounded bg-muted px-3 py-2 text-xs text-muted-foreground">{copy.emptyResponse}</div>
-  }
-  return (
-    <div className="mt-2">
-      <div className="mb-1 text-[11px] font-medium text-muted-foreground">{copy.toolResult}</div>
-      <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 font-mono text-xs leading-relaxed">
-        {text}
-      </pre>
-    </div>
-  )
-}
 
 function TaskChangesDialog({
   open,
@@ -8490,7 +8459,7 @@ function preferCompleteText(streamed: string, reported: string) {
 
 type MessageRoundBlock =
   | { kind: "text"; id: string; parts: ChatContentPart[] }
-  | { kind: "tools"; id: string; toolCalls: ChatToolCall[] }
+  | { kind: "operations"; id: string; operations: ConversationOperation[]; toolCalls: ChatToolCall[] }
 
 function messageRoundBlocks(records: ConversationRecord[]): MessageRoundBlock[] {
   const blocks: MessageRoundBlock[] = []
@@ -8499,8 +8468,18 @@ function messageRoundBlocks(records: ConversationRecord[]): MessageRoundBlock[] 
     if (record.kind === "text") {
       if (previous?.kind === "text") previous.parts.push({ round: record.round, content: record.content })
       else blocks.push({ kind: "text", id: record.id, parts: [{ round: record.round, content: record.content }] })
-    } else if (previous?.kind === "tools") previous.toolCalls.push(record.tool_call)
-    else blocks.push({ kind: "tools", id: record.id, toolCalls: [record.tool_call] })
+    } else if (record.kind === "operation") {
+      if (previous?.kind === "operations") previous.operations.push(record.operation)
+      else blocks.push({ kind: "operations", id: record.id, operations: [record.operation], toolCalls: [] })
+    } else if (record.kind === "tool_call") {
+      const projected = toolCallToOperation(record.tool_call)
+      if (previous?.kind === "operations") {
+        previous.operations.push(projected)
+        previous.toolCalls.push(record.tool_call)
+      } else {
+        blocks.push({ kind: "operations", id: record.id, operations: [projected], toolCalls: [record.tool_call] })
+      }
+    }
   }
   return blocks
 }

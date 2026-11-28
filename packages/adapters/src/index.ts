@@ -260,6 +260,16 @@ export function extractGeneratedImages(body: unknown): GeneratedImages {
   };
 }
 
+export interface AdapterOperationIntent {
+  id?: string;
+  type: string;
+  source: string;
+  sourceId?: string;
+  title?: string;
+  meta?: string[];
+  input: unknown;
+}
+
 export interface AdapterDefinition {
   types: string[];
   configuration?: AdapterConfiguration;
@@ -267,6 +277,10 @@ export interface AdapterDefinition {
   parse?(body: unknown): {
     content: string;
     toolCalls?: unknown[];
+    /** Model thinking / reasoning trace when the provider exposes one. */
+    reasoning?: string;
+    /** Provider-normalized operation intents (reasoning, server tools, custom ops). */
+    operations?: AdapterOperationIntent[];
     inputTokens?: number;
     outputTokens?: number;
     cachedInputTokens?: number;

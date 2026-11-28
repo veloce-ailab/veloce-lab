@@ -8,6 +8,7 @@ export type ChatStreamEventType =
   | "status"
   | "text"
   | "tool_call"
+  | "operation"
   | "done"
   | "error";
 

@@ -32,9 +32,19 @@ function parse(body: unknown) {
   const value = (body ?? {}) as any;
   const choice = value.choices?.[0] ?? {};
   const message = choice.message ?? {};
+  const reasoning = typeof message.reasoning_content === "string"
+    ? message.reasoning_content
+    : typeof message.reasoning === "string"
+      ? message.reasoning
+      : "";
+  const operations = reasoning.trim()
+    ? [{ type: "reasoning", source: "model", sourceId: "openai", input: { text: reasoning.trim() } }]
+    : undefined;
   return {
     content: typeof message.content === "string" ? message.content : "",
     toolCalls: Array.isArray(message.tool_calls) ? message.tool_calls : [],
+    ...(reasoning.trim() ? { reasoning: reasoning.trim() } : {}),
+    ...(operations ? { operations } : {}),
     inputTokens: Number(value.usage?.prompt_tokens ?? 0),
     outputTokens: Number(value.usage?.completion_tokens ?? 0),
     finishReason:
