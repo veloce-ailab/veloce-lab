@@ -1,6 +1,6 @@
 {
   "name": "@velocelab/workspace",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "type": "module",
   "main": "dist/index.js",
   "dev": "src/index.ts",
@@ -9,7 +9,7 @@
     "build": "../../node_modules/.bin/tsc -p tsconfig.json && ../../node_modules/.bin/vite build"
   },
   "dependencies": {
-    "@velocelab/advanced-chat": "^0.1.3",
+    "@velocelab/advanced-chat": "^0.1.4",
     "@velocelab/connector": "^0.1.3",
     "@velocelab/file": "^0.1.2"
   },
