@@ -5,6 +5,7 @@ import "@velocelab/advanced-chat";
 import "@velocelab/workspace";
 
 export const depend = ["dashboard", "sidebar", "advanced-chat", "workspace"];
+export const optional = ["statusbar"];
 export const provide = ["chat-git"];
 
 export function apply(ctx: Context) {

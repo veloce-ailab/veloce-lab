@@ -3,6 +3,7 @@ import "@velocelab/dashboard";
 import "@velocelab/database-core";
 
 export const depend = ["database", "dashboard"];
+export const optional = ["statusbar"];
 export const provide = ["uptime"];
 interface StatusMonitor { id?: number; name: string; target_url: string; check_type: string; method: string; interval_seconds: number; retention_hours: number; enabled: boolean; last_status: string; last_latency_ms: number; last_status_code: number; last_message: string; last_checked_at?: string | null; created_at: string; updated_at: string }
 interface StatusCheck { monitor_id: number; status: string; latency_ms: number; status_code: number; message: string; checked_at: string; created_at: string }
@@ -32,6 +33,28 @@ declare module "yumeri" {
 
 export async function apply(ctx: Context) {
   ctx.i18n("uptime.settings", { zh: "统计信息", en: "Statistics", ja: "統計" });
+  const statusbar = (ctx.getComponent?.("statusbar") ?? (ctx.component as Record<string, unknown>)?.statusbar) as {
+    register(item: Record<string, unknown>): () => void;
+    update(id: string, patch: Record<string, unknown>): void;
+  } | undefined;
+  if (statusbar) {
+    const startedAt = Date.now();
+    const formatUptime = () => {
+      const mins = Math.max(0, Math.floor((Date.now() - startedAt) / 60_000));
+      if (mins < 60) return `运行 ${mins}m`;
+      return `运行 ${Math.floor(mins / 60)}h${mins % 60}m`;
+    };
+    const dispose = statusbar.register({
+      id: "uptime.runtime",
+      align: "right",
+      order: 40,
+      icon: "clock",
+      text: formatUptime(),
+      tooltip: "服务运行时长",
+    });
+    ctx.affect(dispose);
+    ctx.setInterval(() => statusbar.update("uptime.runtime", { text: formatUptime() }), 30_000);
+  }
   const db = ctx.component.database;
   await db.extend("status_monitors", {
     id: { type: "integer", autoIncrement: true },

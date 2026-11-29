@@ -36,12 +36,17 @@ import PluginConfigForm, { type PluginSchema } from "../lib/PluginConfigForm"
 
 interface ManagedPlugin {
   name: string
+  module?: string
+  legacy?: boolean
   title: string
   enabled: boolean
   status: "enabled" | "disabled" | "pending" | string
   depend: string[]
+  optional?: string[]
+  optionalStatus?: Record<string, boolean>
   provide: string[]
   dependents: string[]
+  optionalDependents?: string[]
   schema: PluginSchema | null
   config: Record<string, unknown>
 }
@@ -242,7 +247,12 @@ export default function PluginsSettings() {
                     {selected.title}
                     <Badge variant={status.variant}>{t(status.labelKey)}</Badge>
                   </h1>
-                  <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{selected.name}</p>
+                  <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
+                    {selected.name}
+                    {selected.module && selected.module !== selected.name && (
+                      <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[11px]">{t("settings.plugins.instanceModule")}: {selected.module}</span>
+                    )}
+                  </p>
                 </div>
                 <DashboardSlot name="settings.plugins.header" className="flex flex-wrap items-center gap-2" data={{ name: selected.name, title: selected.title, enabled: selected.enabled }} />
                 <div className="flex shrink-0 flex-wrap gap-2">
@@ -296,7 +306,7 @@ export default function PluginsSettings() {
                 </CardContent>
               </Card>
 
-              {(selected.depend.length > 0 || selected.provide.length > 0 || selected.dependents.length > 0) && (
+              {(selected.depend.length > 0 || (selected.optional?.length ?? 0) > 0 || selected.provide.length > 0 || selected.dependents.length > 0 || (selected.optionalDependents?.length ?? 0) > 0) && (
                 <Card>
                   <CardContent className="space-y-3 pt-6 text-sm">
                     {selected.depend.length > 0 && (
@@ -305,10 +315,30 @@ export default function PluginsSettings() {
                         {selected.depend.map((name) => <Badge key={name} variant="outline" className="font-mono text-xs">{name}</Badge>)}
                       </div>
                     )}
+                    {(selected.optional?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-muted-foreground">{t("settings.plugins.optionalDependsOn")}</span>
+                        {selected.optional!.map((name) => {
+                          const satisfied = selected.optionalStatus?.[name] === true
+                          return (
+                            <Badge key={name} variant="outline" className={cn("gap-1.5 border-dashed font-mono text-xs", !satisfied && "text-muted-foreground")}>
+                              <span className={cn("h-1.5 w-1.5 rounded-full", satisfied ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                              {name}
+                            </Badge>
+                          )
+                        })}
+                      </div>
+                    )}
                     {selected.provide.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-muted-foreground">{t("settings.plugins.provides")}</span>
                         {selected.provide.map((name) => <Badge key={name} variant="secondary" className="font-mono text-xs">{name}</Badge>)}
+                      </div>
+                    )}
+                    {(selected.optionalDependents?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-muted-foreground">{t("settings.plugins.optionalDependents")}</span>
+                        {selected.optionalDependents!.map((name) => <Badge key={name} variant="outline" className="border-dashed font-mono text-xs">{name}</Badge>)}
                       </div>
                     )}
                     {selected.dependents.length > 0 && (

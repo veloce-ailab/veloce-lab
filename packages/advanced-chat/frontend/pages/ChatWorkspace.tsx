@@ -197,7 +197,7 @@ export default function ChatWorkspace() {
   return (
     <SidebarProvider className={cn("overflow-hidden", isDesktop ? "desktop-acrylic-window" : "bg-background", viewportHeightClass)}>
       <ChatWorkspaceSidebar />
-      <SidebarInset className="min-w-0 overflow-hidden">
+      <SidebarInset className="h-full min-h-0 min-w-0 overflow-hidden">
       {/* The top bar is a contribution, not part of this frame: the frame hands
           over the control that drives its own sidebar and keeps the search. */}
       <DashboardSlot
@@ -216,11 +216,11 @@ export default function ChatWorkspace() {
         }}
       />
 
-      <div className={cn("flex min-h-0 flex-1", fullHeight && "bg-background")}>
+      <div className={cn("flex min-h-0 flex-1 overflow-hidden", fullHeight && "bg-background")}>
         <main className={cn("flex min-h-0 min-w-0 flex-1 flex-col", fullHeight ? "overflow-hidden" : "overflow-y-auto bg-muted/20")}>
-          <div className={cn("w-full flex-1", fullHeight ? "min-h-0" : "min-h-full p-4 sm:p-6 lg:p-8")}>
+          <div className={cn("w-full flex-1", fullHeight ? "h-full min-h-0 overflow-hidden" : "min-h-full p-4 sm:p-6 lg:p-8")}>
             <PageTransition transitionKey={transitionKey} className={cn("page-shell-transition", fullHeight && "h-full min-h-0")}>
-              <div className={cn(fullHeight ? "h-full" : "space-y-6")}>
+              <div className={cn(fullHeight ? "h-full min-h-0" : "space-y-6")}>
                 <DashboardFrameOutlet frame="chat" fallback={chatHomePath} />
               </div>
             </PageTransition>
@@ -232,6 +232,7 @@ export default function ChatWorkspace() {
           )}
         </main>
       </div>
+      <DashboardSlot name="frame.statusbar" className="shrink-0" data={{ pathname: location.pathname }} />
       </SidebarInset>
       <Dialog open={isGlobalSearchOpen} onOpenChange={(open) => { setIsGlobalSearchOpen(open); if (!open) setGlobalSearch("") }}>
         <DialogContent className="max-h-[75vh] max-w-lg overflow-hidden p-0">

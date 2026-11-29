@@ -6,6 +6,7 @@ import "@velocelab/database-core";
 import type { AgentRuntimeService, OperationSnapshot, OperationStatus } from "@velocelab/agent-runtime";
 
 export const depend = ["dashboard", "sidebar", "advanced-chat", "database", "agent-runtime"];
+export const optional = ["statusbar"];
 export const provide = ["chat-timeline"];
 
 interface FormatInspection {
@@ -155,6 +156,20 @@ export function apply(ctx: Context) {
     prod: new URL("./frontend/chat-timeline.js", import.meta.url).pathname,
     plugin: "chat-timeline",
   });
+
+  const statusbar = (ctx.getComponent?.("statusbar") ?? (ctx.component as Record<string, unknown>)?.statusbar) as { register(item: Record<string, unknown>): () => void } | undefined;
+  if (statusbar) {
+    const dispose = statusbar.register({
+      id: "chat-timeline.entry",
+      align: "right",
+      order: 20,
+      icon: "activity",
+      text: "时间线",
+      tooltip: "打开运行时间线标签页",
+      action: { kind: "sidebar-tab", tabType: "timeline", label: "时间线" },
+    });
+    ctx.affect(dispose);
+  }
 
   const requireUser = (session: Session): { id: number } | undefined => {
     const current = session.properties.user as { id?: number } | undefined;

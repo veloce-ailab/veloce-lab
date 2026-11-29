@@ -27,8 +27,18 @@ export interface PluginConfigSchema {
 interface PluginModuleMeta {
   config?: PluginConfigSchema;
   depend?: string[];
+  optional?: string[];
   provide?: string[];
   minimumPermissionLevel?: number;
+}
+
+interface PluginConfigEntry {
+  id: string;
+  moduleName: string;
+  config: Record<string, unknown>;
+  configKey: string;
+  enabled: boolean;
+  legacy: boolean;
 }
 
 /**
@@ -42,10 +52,48 @@ interface PluginLoader {
   config: { plugins?: Record<string, Record<string, unknown>>; [key: string]: unknown };
   pluginStatus: Record<string, string>;
   plugins: Record<string, PluginModuleMeta>;
+  getPluginEntry?(pluginId: string): PluginConfigEntry | undefined;
+  setPluginConfig?(pluginId: string, config: Record<string, unknown>): boolean;
   saveConfig(): Promise<void>;
   reloadPlugin(name: string): Promise<void>;
   unloadPlugin(name: string): Promise<void>;
-  loadSinglePlugin(name: string, triggerPendingCheck?: boolean): Promise<boolean>;
+  loadSinglePlugin(name: string, triggerPendingCheck?: boolean, onlypending?: boolean, requireOptionalDependencies?: boolean): Promise<boolean>;
+}
+
+function resolvePluginEntry(loader: PluginLoader, rawKey: string): PluginConfigEntry {
+  const disabled = rawKey.startsWith("~");
+  const id = disabled ? rawKey.slice(1) : rawKey;
+  const fromLoader = loader.getPluginEntry?.(id);
+  if (fromLoader) {
+    return {
+      ...fromLoader,
+      config: fromLoader.config && typeof fromLoader.config === "object" && !Array.isArray(fromLoader.config)
+        ? fromLoader.config
+        : {},
+    };
+  }
+  const value = loader.config.plugins?.[rawKey];
+  const isInstance = Boolean(value && typeof value === "object" && !Array.isArray(value) && typeof value.module === "string");
+  return {
+    id,
+    moduleName: isInstance ? String(value!.module) : id,
+    config: pluginEntryConfig(value),
+    configKey: rawKey,
+    enabled: !disabled,
+    legacy: !isInstance,
+  };
+}
+
+function setPluginEntryConfig(loader: PluginLoader, key: string, config: Record<string, unknown>) {
+  const id = key.startsWith("~") ? key.slice(1) : key;
+  if (loader.setPluginConfig?.(id, config)) return;
+  const plugins = loader.config.plugins!;
+  const current = plugins[key];
+  if (current && typeof current.module === "string") {
+    plugins[key] = { ...current, config };
+    return;
+  }
+  plugins[key] = config;
 }
 
 function pluginEntryConfig(value: Record<string, unknown> | undefined): Record<string, unknown> {
@@ -56,15 +104,6 @@ function pluginEntryConfig(value: Record<string, unknown> | undefined): Record<s
       : {};
   }
   return value;
-}
-
-function setPluginEntryConfig(plugins: Record<string, Record<string, unknown>>, key: string, config: Record<string, unknown>) {
-  const current = plugins[key];
-  if (current && typeof current.module === "string") {
-    plugins[key] = { ...current, config };
-    return;
-  }
-  plugins[key] = config;
 }
 
 function validPackageName(name: string): boolean {
@@ -135,6 +174,15 @@ function dependentsOf(target: string, entries: Array<{ name: string; enabled: bo
   return [...found];
 }
 
+function optionalDependentsOf(target: string, entries: Array<{ name: string; enabled: boolean; optional: string[]; provide: string[] }>): string[] {
+  const targetEntry = entries.find((entry) => entry.name === target);
+  if (!targetEntry || targetEntry.provide.length === 0) return [];
+  const provided = new Set(targetEntry.provide);
+  return entries
+    .filter((entry) => entry.name !== target && entry.optional.some((service) => provided.has(service)))
+    .map((entry) => entry.name);
+}
+
 function requestLanguages(session: Session): string[] {
   return session.languages;
 }
@@ -158,11 +206,12 @@ async function describePlugin(loader: PluginLoader, name: string, moduleName = n
     return {
       config: module.config ?? fallback.config,
       depend: module.depend ?? fallback.depend ?? [],
+      optional: module.optional ?? fallback.optional ?? [],
       provide: module.provide ?? fallback.provide ?? [],
       minimumPermissionLevel: module.minimumPermissionLevel ?? fallback.minimumPermissionLevel,
     };
   } catch {
-    return { depend: [], provide: [] };
+    return { depend: [], optional: [], provide: [] };
   }
 }
 
@@ -263,7 +312,10 @@ export function apply(ctx: Context) {
         addItem: { zh: "添加一项", en: "Add item", ja: "項目を追加" },
         removeItem: { zh: "移除", en: "Remove", ja: "削除" },
         dependsOn: { zh: "依赖", en: "Depends on", ja: "依存" },
+        optionalDependsOn: { zh: "可选依赖", en: "Optional", ja: "任意依存" },
+        optionalDependents: { zh: "可选依赖此插件（不会随其卸载）", en: "Optionally uses this (stays loaded)", ja: "任意依存元（解除されません）" },
         provides: { zh: "提供", en: "Provides", ja: "提供" },
+        instanceModule: { zh: "模块", en: "Module", ja: "モジュール" },
       },
       group: {
         general: { zh: "通用", en: "General", ja: "一般" },
@@ -314,29 +366,38 @@ export function apply(ctx: Context) {
     if (!current) return unavailable(session);
     const plugins = current.config.plugins ?? {};
     const listed = await Promise.all(Object.keys(plugins).map(async (key) => {
-      const disabled = key.startsWith("~");
-      const name = disabled ? key.slice(1) : key;
-      const entry = plugins[key] ?? {};
-      const moduleName = typeof entry.module === "string" ? entry.module : name;
+      const entry = resolvePluginEntry(current, key);
+      const name = entry.id;
+      const moduleName = entry.moduleName;
       const meta = await describePlugin(current, name, moduleName);
       return {
         name,
         module: moduleName,
+        legacy: entry.legacy,
         title: ctx.getCore().getShortPluginName(moduleName),
-        enabled: !disabled,
-        status: current.pluginStatus[name] ?? (disabled ? "disabled" : "pending"),
+        enabled: entry.enabled,
+        status: current.pluginStatus[name] ?? (entry.enabled ? "pending" : "disabled"),
         depend: meta.depend ?? [],
+        optional: meta.optional ?? [],
         provide: meta.provide ?? [],
         minimumPermissionLevel: Math.max(0, Number(meta.minimumPermissionLevel) || 0),
         schema: meta.config ? localizedSchema(meta.config, ctx.getCore(), requestLanguages(session)) : null,
-        config: pluginEntryConfig(plugins[key]),
+        config: entry.config,
       };
     }));
+    const activeServices = new Set(
+      listed.filter((entry) => entry.status === "enabled").flatMap((entry) => entry.provide),
+    );
     // Enabled plugins first, then alphabetically, so the ones actually running
     // are the ones in view.
     listed.sort((left, right) => Number(right.enabled) - Number(left.enabled) || left.name.localeCompare(right.name));
     session.respond({
-      plugins: listed.map((entry) => ({ ...entry, dependents: dependentsOf(entry.name, listed) })),
+      plugins: listed.map((entry) => ({
+        ...entry,
+        optionalStatus: Object.fromEntries(entry.optional.map((service) => [service, activeServices.has(service)])),
+        dependents: dependentsOf(entry.name, listed),
+        optionalDependents: optionalDependentsOf(entry.name, listed),
+      })),
     }, "json");
   });
 
@@ -418,7 +479,7 @@ export function apply(ctx: Context) {
       session.respond({ error: "config must be an object" }, "json");
       return;
     }
-    setPluginEntryConfig(current.config.plugins!, key, config as Record<string, unknown>);
+    setPluginEntryConfig(current, key, config as Record<string, unknown>);
     await current.saveConfig();
     session.respond({ ok: true, name, enabled: !key.startsWith("~") }, "json");
   });
@@ -446,7 +507,7 @@ export function apply(ctx: Context) {
     // loses what the form held.
     const config = body.config;
     if (config && typeof config === "object" && !Array.isArray(config)) {
-      setPluginEntryConfig(plugins, key, config as Record<string, unknown>);
+      setPluginEntryConfig(current, key, config as Record<string, unknown>);
     }
     const before = { ...current.pluginStatus };
 
@@ -469,9 +530,12 @@ export function apply(ctx: Context) {
       plugins[name] = plugins[key];
       delete plugins[key];
       await current.saveConfig();
-      // A dependency that is still disabled leaves the plugin pending rather
-      // than failing the request; the reported status says which happened.
-      await current.loadSinglePlugin(name, true);
+      // Try strict mode (including optional deps) first, then relaxed mode so
+      // missing optional dependencies never block enabling a plugin.
+      const loadedStrict = await current.loadSinglePlugin(name, true, false, true);
+      if (!loadedStrict) {
+        await current.loadSinglePlugin(name, true, false, false);
+      }
     } else if (action === "reload") {
       if (key.startsWith("~")) {
         session.status = 409;

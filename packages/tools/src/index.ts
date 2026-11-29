@@ -3,6 +3,7 @@ import "@velocelab/advanced-chat";
 import "@velocelab/dashboard";
 import type { AdvancedChatService } from "@velocelab/advanced-chat";
 export const depend = ["advanced-chat", "dashboard"];
+export const optional = ["statusbar"];
 export const provide = ["tools"];
 export const config = Schema.object({ disabledTools: Schema.array(Schema.string()).key("tools.config.disabledTools").default([]) });
 export interface ToolDefinition {
@@ -57,6 +58,32 @@ export function apply(ctx: Context, pluginConfig: { disabledTools?: string[] } =
     get: (name) => chat.tools().find((tool) => tool.name === name),
   };
   ctx.registerComponent("tools", service);
+
+  const statusbar = (ctx.getComponent?.("statusbar") ?? (ctx.component as Record<string, unknown>)?.statusbar) as {
+    register(item: Record<string, unknown>): () => void;
+    update(id: string, patch: Record<string, unknown>): void;
+  } | undefined;
+  const syncToolsStatusBar = () => {
+    if (!statusbar) return;
+    const enabledCount = service.list().length;
+    statusbar.update("tools.count", {
+      text: `工具 ${enabledCount}`,
+      tooltip: `已启用 ${enabledCount} 个聊天工具，点击管理`,
+    });
+  };
+  if (statusbar) {
+    const dispose = statusbar.register({
+      id: "tools.count",
+      align: "right",
+      order: 30,
+      icon: "wrench",
+      text: `工具 ${service.list().length}`,
+      tooltip: "管理已注册聊天工具",
+      action: { kind: "navigate", path: "/settings/tools" },
+    });
+    ctx.affect(dispose);
+    ctx.setInterval(syncToolsStatusBar, 10_000);
+  }
 
   const loader = () => (ctx.getCore() as unknown as { loader?: { config: { plugins?: Record<string, Record<string, unknown>> }; saveConfig(): Promise<void> } }).loader;
   ctx.route("/api/tools").methods("GET").action(async (session: Session) => {

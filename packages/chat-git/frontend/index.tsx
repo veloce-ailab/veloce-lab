@@ -837,9 +837,105 @@ function GitTabContent(props: Record<string, unknown>) {
   return <GitPanel key={`${data.session?.id}:${data.session?.connector_device_id || data.device?.id}:${data.session?.connector_workspace_path}`} {...data} />
 }
 
+function GitStatusBarItem(props: Record<string, unknown>) {
+  const { language } = useI18n()
+  const zh = language === "zh"
+  const pathname = typeof props.pathname === "string" ? props.pathname : (typeof window !== "undefined" ? window.location.pathname : "")
+  const sessionMatch = pathname.match(/\/chat\/session\/([^/?#]+)/)
+  const sessionId = sessionMatch ? decodeURIComponent(sessionMatch[1]) : ""
+
+  const sessionQuery = useQuery<{ connector_device_id?: string; connector_workspace_path?: string } | null>({
+    queryKey: ["chat-git-statusbar-session", sessionId],
+    enabled: Boolean(sessionId),
+    staleTime: 10_000,
+    queryFn: async () => {
+      try {
+        const res = await api.get(`/user/advanced-chat/sessions/${encodeURIComponent(sessionId)}`)
+        const data = res.data as Record<string, unknown>
+        const session = (data?.session && typeof data.session === "object" ? data.session : data) as Record<string, unknown>
+        return {
+          connector_device_id: stringFromUnknown(session?.connector_device_id) || "",
+          connector_workspace_path: stringFromUnknown(session?.connector_workspace_path) || "",
+        }
+      } catch {
+        return null
+      }
+    },
+  })
+
+  const deviceId = sessionQuery.data?.connector_device_id || ""
+  const workspacePath = sessionQuery.data?.connector_workspace_path || ""
+
+  const statusQuery = useQuery<WorkspaceGitStatus>({
+    queryKey: ["advanced-chat-workspace-git-status", deviceId, workspacePath],
+    enabled: Boolean(deviceId && workspacePath),
+    refetchInterval: 20_000,
+    queryFn: async () => {
+      const res = await api.get("/user/advanced-chat/workspace/git/status", {
+        params: {
+          connector_device_id: deviceId,
+          connector_workspace_path: workspacePath,
+        },
+      })
+      return normalizeWorkspaceGitStatus(res.data)
+    },
+  })
+
+  const openGitTab = () => {
+    window.dispatchEvent(new CustomEvent("veloce:sidebar-open-tab", {
+      detail: { type: "git", label: zh ? "源代码管理" : "Source Control" },
+    }))
+  }
+
+  const gitData = statusQuery.data
+  if (!gitData?.current_branch) {
+    return (
+      <button
+        type="button"
+        onClick={openGitTab}
+        title={zh ? "打开源代码管理" : "Open Source Control"}
+        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-white/15"
+      >
+        <GitBranch size={12} className="shrink-0" />
+        <span>{zh ? "源代码管理" : "Source Control"}</span>
+      </button>
+    )
+  }
+
+  const dirty = !gitData.clean || gitData.changed_files > 0
+  const tooltip = zh
+    ? `分支 ${gitData.current_branch}${dirty ? ` · ${gitData.changed_files} 个变更 (+${gitData.additions} -${gitData.deletions})` : " · 工作区干净"} · 待拉取 ${gitData.behind} · 待推送 ${gitData.ahead}`
+    : `Branch ${gitData.current_branch}${dirty ? ` · ${gitData.changed_files} changes (+${gitData.additions} -${gitData.deletions})` : " · Clean"} · Behind ${gitData.behind} · Ahead ${gitData.ahead}`
+
+  return (
+    <div className="inline-flex items-center">
+      <button
+        type="button"
+        onClick={openGitTab}
+        title={tooltip}
+        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-white/15"
+      >
+        <GitBranch size={12} className="shrink-0" />
+        <span>{gitData.current_branch}{dirty ? "*" : ""}</span>
+      </button>
+      <button
+        type="button"
+        onClick={openGitTab}
+        title={tooltip}
+        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-1.5 font-mono text-[11px] leading-normal tabular-nums transition-colors hover:bg-white/15"
+      >
+        <RefreshCw size={11} className={cn("shrink-0", statusQuery.isFetching && "animate-spin")} />
+        <span>{gitData.behind}↓ {gitData.ahead}↑</span>
+        {dirty && <span className="ml-0.5 opacity-90">({gitData.changed_files})</span>}
+      </button>
+    </div>
+  )
+}
+
 export default function apply(ctx: DashboardContext) {
   ctx.slot("chat.sidebar.tab-types", GitTabType, "chat-git.tab-type", 15, "/chat")
   ctx.slot("chat.sidebar.tab-content", GitTabContent, "chat-git.tab-content", 15, "/chat")
+  ctx.slot("statusbar.left", GitStatusBarItem, "chat-git.statusbar", 10)
   ctx.paletteCommand({
     id: "chat-git.open",
     category: (lang) => (lang === "zh" ? "源代码管理" : "Source Control"),

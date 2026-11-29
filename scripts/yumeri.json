@@ -19,6 +19,7 @@
     "@velocelab/message": {},
     "@velocelab/notification": {},
     "@velocelab/topbar": {},
+    "@velocelab/statusbar": {},
     "@velocelab/sidebar": {},
     "@velocelab/chat-environment": {},
     "@velocelab/chat-git": {},
