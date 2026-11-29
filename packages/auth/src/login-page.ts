@@ -103,7 +103,7 @@ export function renderLoginPage({ next }: LoginPageOptions) {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Veloce</title>
+<title>Veloce Lab</title>
 <style>
 :root{color-scheme:dark;--bg:oklch(0.145 0 0);--panel:oklch(0.205 0 0);--fg:oklch(0.985 0 0);--muted:oklch(0.708 0 0);--border:oklch(1 0 0 / 12%);--field:oklch(1 0 0 / 4%);--primary:oklch(0.922 0 0);--primary-fg:oklch(0.205 0 0);--danger:oklch(0.704 0.191 22.216)}
 @media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#fff;--panel:#fff;--fg:oklch(0.145 0 0);--muted:oklch(0.556 0 0);--border:oklch(0 0 0 / 10%);--field:oklch(0 0 0 / 2%);--primary:oklch(0.205 0 0);--primary-fg:oklch(0.985 0 0)}}
@@ -137,7 +137,7 @@ button.primary:disabled{opacity:.6;cursor:progress}
 </head>
 <body>
 <main class="card">
-  <div class="brand" id="site-name">Veloce</div>
+  <div class="brand" id="site-name">Veloce Lab</div>
   <p class="subtitle" data-label="title">${escapeHTML(fallback.title)}</p>
   <div class="tabs" id="tabs" hidden>
     <button type="button" class="tab is-active" id="tab-login" data-mode="login" data-label="login">${escapeHTML(fallback.login)}</button>

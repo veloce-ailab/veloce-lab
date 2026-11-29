@@ -107,7 +107,7 @@ export const defaultPublicSettings: PublicSettings = {
   edition: "community",
   system_mode: "operation",
   chat_page_mode: "basic",
-  site_name: "Veloce",
+  site_name: "Veloce Lab",
   base_url: "",
   icon_url: "",
   footer_text: "",

@@ -234,7 +234,7 @@ export function apply(ctx: Context, pluginConfig?: DashboardConfig) {
     session.respond(
       {
         backend_version: "0.1.0",
-        site_name: "Veloce",
+        site_name: "Veloce Lab",
         edition: "community",
         community_enabled: true,
       },

@@ -78,7 +78,7 @@ export default function TopBar({ leading, actions }: TopBarProps) {
         {leading}
         <DashboardSlot name="header.brand.after" />
         <Link to={brandPath} className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-semibold">{publicSettings.site_name || "Veloce"}</span>
+          <span className="truncate text-sm font-semibold">{publicSettings.site_name || "Veloce Lab"}</span>
         </Link>
       </div>
       <div className="pwa-titlebar-actions flex min-w-0 items-center gap-1.5 sm:gap-2">
