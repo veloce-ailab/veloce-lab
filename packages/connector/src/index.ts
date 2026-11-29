@@ -84,6 +84,8 @@ export interface ConnectorType {
   capabilities?: string[];
   /** Auto-connect hook: create or refresh this user's device row. */
   ensureDevice?(userId: number): Promise<ConnectorDeviceRecord>;
+  /** Optional cleanup hook called when a user removes a device of this type. */
+  onRemove?(userId: number, device: ConnectorDeviceRecord): Promise<void> | void;
   /** Action handlers, keyed by action name. */
   actions?: Record<
     string,
@@ -655,6 +657,15 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
           "json",
         );
         return;
+      }
+      if (type?.onRemove) {
+        try {
+          await type.onRemove(id, device as ConnectorDeviceRecord);
+        } catch (error) {
+          console.warn(
+            `[connector] type "${type.id}" onRemove failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
       await db.remove("advanced_chat_connector_devices", {
         id: deviceId,

@@ -1996,14 +1996,10 @@ export default function Chat() {
   }, [agents, pendingAgentID])
 
   useEffect(() => {
-    if (!pendingConnectorDeviceID && selectableConnectorDevices[0]) {
-      setPendingConnectorDeviceID(selectableConnectorDevices[0].id)
-      return
-    }
     if (pendingConnectorDeviceID && !selectableConnectorDevices.some((device) => device.id === pendingConnectorDeviceID)) {
-      setPendingConnectorDeviceID(selectableConnectorDevices[0]?.id || "")
+      setPendingConnectorDeviceID("")
     }
-  }, [selectableConnectorDevices, connectorDevices, pendingConnectorDeviceID])
+  }, [selectableConnectorDevices, pendingConnectorDeviceID])
 
   const createSessionInWorkspace = (workspace: ChatWorkspace) => {
     const defaultAgent = agents.find((agent) => agent.id === defaultAgentID) || agents[0]
@@ -2706,12 +2702,12 @@ export default function Chat() {
     }), { persist: true })
   }
 
-  const setSessionWorkspacePath = (workspacePath: string) => {
+  const setSessionWorkspacePath = (workspacePath: string, overrideDeviceID?: string) => {
     if (!currentSession) {
       return
     }
     const path = workspacePath.trim()
-    const deviceID = currentSession.connector_device_id || ""
+    const deviceID = (overrideDeviceID ?? currentSession.connector_device_id) || ""
     if (!deviceID) {
       return
     }
@@ -2721,22 +2717,20 @@ export default function Chat() {
       connectorApprovalModeFor(currentSession),
       currentSession.connector_command_prefixes || commandPrefixesFromText(pendingConnectorCommandPrefixes)
     )
+    setPendingConnectorDeviceID(deviceID)
     setPendingConnectorWorkspace(path)
   }
 
   const openWorkspacePicker = async (target: WorkspacePickerTarget = "session") => {
+    void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })
     const deviceID = target === "new_workspace"
       ? newWorkspaceDeviceID
       : target === "session" ? currentSession?.connector_device_id || "" : pendingConnectorDeviceID
     const device = connectorDevices.find((item) => item.id === deviceID)
-    if (!deviceID || !device) {
-      error(copy.noDeviceSelected)
-      return
-    }
     const currentPath = target === "new_workspace"
       ? newWorkspacePath
       : target === "session" ? currentSession?.connector_workspace_path || "" : pendingConnectorWorkspace.trim()
-    const isCurrentDesktopDevice = isDesktop && device.kind === "desktop" && Boolean(desktopInstanceID) && device.desktop_instance_id === desktopInstanceID
+    const isCurrentDesktopDevice = Boolean(device && isDesktop && device.kind === "desktop" && desktopInstanceID && device.desktop_instance_id === desktopInstanceID)
     if (isCurrentDesktopDevice && window.veloceDesktop?.chooseDesktopFolder) {
       try {
         const selectedPath = (await window.veloceDesktop.chooseDesktopFolder(currentPath)).trim()
@@ -2744,12 +2738,14 @@ export default function Chat() {
           return
         }
         if (target === "pending") {
+          setPendingConnectorDeviceID(deviceID)
           setPendingConnectorWorkspace(selectedPath)
         } else if (target === "new_workspace") {
+          setNewWorkspaceDeviceID(deviceID)
           setNewWorkspacePath(selectedPath)
           if (!newWorkspaceName.trim()) setNewWorkspaceName(workspaceFolderName(selectedPath))
         } else {
-          setSessionWorkspacePath(selectedPath)
+          setSessionWorkspacePath(selectedPath, deviceID)
         }
       } catch (err) {
         error(err instanceof Error ? err.message : workspacePickerCopy.title)
@@ -2757,22 +2753,24 @@ export default function Chat() {
       return
     }
     setWorkspacePickerTarget(target)
-    setWorkspacePickerDeviceID(deviceID)
-    setWorkspacePickerPath(currentPath || (device.os?.toLowerCase() === "windows" ? "" : "/"))
+    setWorkspacePickerDeviceID(device ? deviceID : "")
+    setWorkspacePickerPath(device ? (currentPath || (device.os?.toLowerCase() === "windows" ? "" : "/")) : "")
     setIsWorkspacePickerOpen(true)
   }
 
   const selectWorkspacePickerPath = () => {
-    if (!workspacePickerPath) {
+    if (!workspacePickerDeviceID || !workspacePickerPath) {
       return
     }
     if (workspacePickerTarget === "pending") {
+      setPendingConnectorDeviceID(workspacePickerDeviceID)
       setPendingConnectorWorkspace(workspacePickerPath)
     } else if (workspacePickerTarget === "new_workspace") {
+      setNewWorkspaceDeviceID(workspacePickerDeviceID)
       setNewWorkspacePath(workspacePickerPath)
       if (!newWorkspaceName.trim()) setNewWorkspaceName(workspaceFolderName(workspacePickerPath))
     } else {
-      setSessionWorkspacePath(workspacePickerPath)
+      setSessionWorkspacePath(workspacePickerPath, workspacePickerDeviceID)
     }
     setIsWorkspacePickerOpen(false)
   }
@@ -2857,7 +2855,8 @@ export default function Chat() {
       tab = "basic"
     }
     if (tab === "device") {
-      setPendingConnectorDeviceID(currentSession?.connector_device_id || connectorDevices[0]?.id || "")
+      void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })
+      setPendingConnectorDeviceID(currentSession?.connector_device_id || "")
       setPendingConnectorWorkspace(currentSession?.connector_workspace_path || "")
       setPendingConnectorApprovalMode(connectorApprovalModeFor(currentSession))
       setPendingConnectorCommandPrefixes((currentSession?.connector_command_prefixes || []).join("\n"))
@@ -4181,11 +4180,12 @@ export default function Chat() {
               </DropdownMenuItem>
             ))}
             <DropdownMenuItem onSelect={() => {
+              void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })
               setWorkspaceCreateForSessionID(currentSession?.id || "")
               setWorkspaceMoveSessionID("")
               setNewWorkspaceName("")
               setNewWorkspacePath("")
-              setNewWorkspaceDeviceID(connectorDevices[0]?.id || "")
+              setNewWorkspaceDeviceID("")
               setNewWorkspaceDialogOpen(true)
             }} className="mt-1 min-h-9 border-t border-border pt-2">
               <Plus size={14} />{language === "zh" ? "新建工作区" : "Create workspace"}
@@ -4905,7 +4905,7 @@ export default function Chat() {
             ))}
           </div>
           <DialogFooter className="border-t px-5 py-4">
-            <Button type="button" variant="outline" onClick={() => { setWorkspaceSelectionOpen(false); setNewWorkspaceName(""); setNewWorkspacePath(""); setNewWorkspaceDeviceID(connectorDevices[0]?.id || ""); setNewWorkspaceDialogOpen(true) }}><Plus size={15} />{language === "zh" ? "创建工作区" : "Create workspace"}</Button>
+            <Button type="button" variant="outline" onClick={() => { void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey }); setWorkspaceSelectionOpen(false); setNewWorkspaceName(""); setNewWorkspacePath(""); setNewWorkspaceDeviceID(""); setNewWorkspaceDialogOpen(true) }}><Plus size={15} />{language === "zh" ? "创建工作区" : "Create workspace"}</Button>
             <Button type="button" variant="ghost" onClick={() => setWorkspaceSelectionOpen(false)}>{language === "zh" ? "取消" : "Cancel"}</Button>
           </DialogFooter>
         </DialogContent>
@@ -4914,24 +4914,55 @@ export default function Chat() {
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>{language === "zh" ? "创建工作区" : "Create workspace"}</DialogTitle></DialogHeader>
           <div className="space-y-4">
-            <label className="block space-y-1.5 text-sm">
-              <span className="font-medium">{language === "zh" ? "名称" : "Name"}</span>
-              <Input autoFocus value={newWorkspaceName} onChange={(event) => setNewWorkspaceName(event.target.value)} placeholder={language === "zh" ? "工作区名称" : "Workspace name"} />
-            </label>
-            <label className="block space-y-1.5 text-sm">
-              <span className="font-medium">{language === "zh" ? "设备" : "Device"}</span>
-              <Select value={newWorkspaceDeviceID} onValueChange={setNewWorkspaceDeviceID}>
-                <SelectTrigger><SelectValue placeholder={language === "zh" ? "选择设备" : "Select device"} /></SelectTrigger>
-                <SelectContent>{selectableConnectorDevices.map((device) => <SelectItem key={device.id} value={device.id}>{device.name}{device.online ? "" : ` (${copy.deviceOffline})`}</SelectItem>)}</SelectContent>
-              </Select>
-            </label>
             <div className="space-y-1.5 text-sm">
-              <span className="font-medium">{language === "zh" ? "文件夹" : "Folder"}</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">{language === "zh" ? "1. 选择设备" : "1. Select device"}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs text-muted-foreground"
+                  onClick={() => void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })}
+                >
+                  <RefreshCw size={12} />
+                  {language === "zh" ? "刷新设备" : "Refresh"}
+                </Button>
+              </div>
+              <Select
+                value={newWorkspaceDeviceID}
+                onValueChange={(value) => {
+                  setNewWorkspaceDeviceID(value)
+                  if (value !== newWorkspaceDeviceID) {
+                    setNewWorkspacePath("")
+                  }
+                }}
+              >
+                <SelectTrigger><SelectValue placeholder={language === "zh" ? "请先选择设备（如本地设备或 SSH 主机）" : "Select a device first (local, SSH, etc.)"} /></SelectTrigger>
+                <SelectContent>
+                  {selectableConnectorDevices.map((device) => (
+                    <SelectItem key={device.id} value={device.id}>
+                      {`[${device.kind}] ${device.name}${device.online ? "" : ` (${copy.deviceOffline})`}`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5 text-sm">
+              <span className="font-medium">{language === "zh" ? "2. 选择文件夹" : "2. Select folder"}</span>
               <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1 truncate rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs">{newWorkspacePath || (language === "zh" ? "未选择" : "Not selected")}</div>
-                <Button type="button" variant="outline" disabled={!newWorkspaceDeviceID} onClick={() => void openWorkspacePicker("new_workspace")}><FolderOpen size={15} />{language === "zh" ? "选择" : "Browse"}</Button>
+                <div className="min-w-0 flex-1 truncate rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs">
+                  {newWorkspacePath || (newWorkspaceDeviceID ? (language === "zh" ? "未选择文件夹" : "No folder selected") : (language === "zh" ? "请先选择设备" : "Select a device first"))}
+                </div>
+                <Button type="button" variant="outline" onClick={() => void openWorkspacePicker("new_workspace")}>
+                  <FolderOpen size={15} />
+                  {language === "zh" ? "浏览" : "Browse"}
+                </Button>
               </div>
             </div>
+            <label className="block space-y-1.5 text-sm">
+              <span className="font-medium">{language === "zh" ? "3. 工作区名称" : "3. Workspace name"}</span>
+              <Input value={newWorkspaceName} onChange={(event) => setNewWorkspaceName(event.target.value)} placeholder={language === "zh" ? "选择文件夹后可自动填入" : "Workspace name (auto-filled from folder)"} />
+            </label>
           </div>
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => setNewWorkspaceDialogOpen(false)}>{language === "zh" ? "取消" : "Cancel"}</Button>
@@ -4957,12 +4988,47 @@ export default function Chat() {
             </DialogHeader>
             <div className="min-h-0 px-5 py-4">
               <div className="mb-3 flex items-center gap-2">
+                <span className="shrink-0 text-xs font-medium text-muted-foreground">{language === "zh" ? "设备" : "Device"}</span>
+                <div className="min-w-0 flex-1">
+                  <Select
+                    value={workspacePickerDeviceID}
+                    onValueChange={(value) => {
+                      const nextDevice = selectableConnectorDevices.find((item) => item.id === value)
+                      setWorkspacePickerDeviceID(value)
+                      setWorkspacePickerPath(nextDevice?.os?.toLowerCase() === "windows" ? "" : "/")
+                    }}
+                  >
+                    <SelectTrigger className="h-9">
+                      <SelectValue placeholder={language === "zh" ? "选择设备" : "Select device"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {selectableConnectorDevices.map((device) => (
+                        <SelectItem key={device.id} value={device.id}>
+                          {`[${device.kind}] ${device.name}${device.online ? "" : ` (${copy.deviceOffline})`}`}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
                 <Button
                   type="button"
                   variant="outline"
                   size="icon"
                   className="h-9 w-9 shrink-0"
-                  disabled={!workspacePickerCanGoUp(workspacePickerPath, workspacePickerDevice?.os)}
+                  onClick={() => void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })}
+                  aria-label={language === "zh" ? "刷新设备列表" : "Refresh devices"}
+                  title={language === "zh" ? "刷新设备列表" : "Refresh devices"}
+                >
+                  <RefreshCw size={15} />
+                </Button>
+              </div>
+              <div className="mb-3 flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-9 w-9 shrink-0"
+                  disabled={!workspacePickerDeviceID || !workspacePickerCanGoUp(workspacePickerPath, workspacePickerDevice?.os)}
                   onClick={() => setWorkspacePickerPath(workspacePickerParentPath(workspacePickerPath, workspacePickerDevice?.os))}
                   aria-label={workspacePickerCopy.up}
                   title={workspacePickerCopy.up}
@@ -4974,7 +5040,7 @@ export default function Chat() {
                   variant="outline"
                   size="icon"
                   className="h-9 w-9 shrink-0"
-                  disabled={!workspacePickerPath || !workspacePickerIsWindows(workspacePickerDevice?.os)}
+                  disabled={!workspacePickerDeviceID || !workspacePickerPath || !workspacePickerIsWindows(workspacePickerDevice?.os)}
                   onClick={() => setWorkspacePickerPath("")}
                   aria-label={workspacePickerCopy.computer}
                   title={workspacePickerCopy.computer}
@@ -4982,14 +5048,14 @@ export default function Chat() {
                   <Monitor size={16} />
                 </Button>
                 <div className="min-w-0 flex-1 truncate rounded-md border bg-muted/30 px-3 py-2 text-sm" title={workspacePickerPath || workspacePickerCopy.computer}>
-                  {workspacePickerPath || workspacePickerCopy.computer}
+                  {workspacePickerDeviceID ? (workspacePickerPath || workspacePickerCopy.computer) : (language === "zh" ? "请先在上方选择设备" : "Select a device above first")}
                 </div>
                 <Button
                   type="button"
                   variant="outline"
                   size="icon"
                   className="h-9 w-9 shrink-0"
-                  disabled={workspaceDirectoriesQuery.isFetching}
+                  disabled={!workspacePickerDeviceID || workspaceDirectoriesQuery.isFetching}
                   onClick={() => void workspaceDirectoriesQuery.refetch()}
                   aria-label={workspacePickerCopy.refresh}
                   title={workspacePickerCopy.refresh}
@@ -4999,7 +5065,11 @@ export default function Chat() {
               </div>
 
               <div className="max-h-[48vh] min-h-56 overflow-y-auto rounded-md border">
-                {workspaceDirectoriesQuery.isLoading ? (
+                {!workspacePickerDeviceID ? (
+                  <div className="flex min-h-56 items-center justify-center text-sm text-muted-foreground">
+                    {language === "zh" ? "请先在上方选择一个设备，再浏览文件夹" : "Select a device above to browse its folders"}
+                  </div>
+                ) : workspaceDirectoriesQuery.isLoading ? (
                   <div className="flex min-h-56 items-center justify-center text-sm text-muted-foreground">{workspacePickerCopy.loading}</div>
                 ) : workspaceDirectoriesQuery.isError ? (
                   <div className="p-4 text-sm text-destructive">{apiErrorMessage(workspaceDirectoriesQuery.error, workspacePickerCopy.loadFailed)}</div>
@@ -5037,7 +5107,7 @@ export default function Chat() {
                 </Button>
               )}
               <Button type="button" variant="ghost" onClick={() => setIsWorkspacePickerOpen(false)}>{workspacePickerCopy.cancel}</Button>
-              <Button type="button" disabled={!workspacePickerPath || workspaceDirectoriesQuery.isLoading} onClick={selectWorkspacePickerPath}>
+              <Button type="button" disabled={!workspacePickerDeviceID || !workspacePickerPath || workspaceDirectoriesQuery.isLoading} onClick={selectWorkspacePickerPath}>
                 <Folder size={16} />
                 {workspacePickerCopy.selectCurrent}
               </Button>
@@ -5192,7 +5262,8 @@ export default function Chat() {
                     type="button"
                     onClick={() => {
                       if (tab === "device") {
-                        setPendingConnectorDeviceID(currentSession?.connector_device_id || connectorDevices[0]?.id || "")
+                        void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })
+                        setPendingConnectorDeviceID(currentSession?.connector_device_id || "")
                         setPendingConnectorWorkspace(currentSession?.connector_workspace_path || "")
                         setPendingCloudSandboxID(currentSession?.cloud_sandbox_id || "")
                       }

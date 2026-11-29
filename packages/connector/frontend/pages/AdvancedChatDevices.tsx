@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { useToast } from "@/components/ui/toast"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
 import { cn } from "@/lib/utils"
+import { DashboardSlot } from "@/lib/slots"
 import { withPublicSettingsDefaults, type PublicSettings } from "@/lib/public-settings"
 
 interface ConnectorTypeInfo {
@@ -393,6 +394,16 @@ export default function AdvancedChatDevices() {
         </CardContent>
       </Card>
 
+      <DashboardSlot
+        name="connector.devices.add"
+        scope="/settings/devices"
+        data={{
+          devices,
+          connectorTypes,
+          refreshDevices: () => queryClient.invalidateQueries({ queryKey: devicesQueryKey }),
+        }}
+      />
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -432,7 +443,7 @@ export default function AdvancedChatDevices() {
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         <span>{copy.lastSeen}: {formatDateTime(device.last_seen_at) || "-"}</span>
-                        {connectorTypeAutoConnect(connectorTypes, device.kind) && (
+                        {connectorTypeAutoConnect(connectorTypes, device.kind) && !connectorTypeRemovable(connectorTypes, device.kind) && (
                           <span className="rounded-md bg-muted px-2 py-0.5">{copy.defaultConnector}</span>
                         )}
                       </div>
