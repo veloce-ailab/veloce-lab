@@ -1,11 +1,11 @@
 {
   "name": "@velocelab/tools",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "main": "dist/index.js",
   "dev": "src/index.ts",
   "dependencies": {
-    "@velocelab/advanced-chat": "^0.1.5",
+    "@velocelab/advanced-chat": "^0.1.6",
     "@velocelab/dashboard": "^0.1.7"
   },
   "types": "dist/index.d.ts",

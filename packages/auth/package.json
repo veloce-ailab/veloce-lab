@@ -1,6 +1,6 @@
 {
   "name": "@velocelab/auth",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "type": "module",
   "main": "dist/index.js",
   "dev": "src/index.ts",
@@ -11,7 +11,7 @@
   "dependencies": {
     "@velocelab/dashboard": "^0.1.7",
     "@velocelab/database-core": "^0.1.1",
-    "@velocelab/user": "^0.1.4",
+    "@velocelab/user": "^0.1.5",
     "bcryptjs": "^3.0.2"
   },
   "peerDependencies": {
