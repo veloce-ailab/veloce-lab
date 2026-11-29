@@ -27,6 +27,7 @@
     "@velocelab/chat-files": {},
     "@velocelab/chat-timeline": {},
     "@velocelab/chat-side-ask": {},
+    "@velocelab/ssh": {},
     "@velocelab/home-redirect": {},
     "@velocelab/settings": {},
     "@velocelab/guide": {},

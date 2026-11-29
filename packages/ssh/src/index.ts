@@ -1,0 +1,320 @@
+import { Context, Session } from "yumeri";
+import type { AdvancedChatService } from "@velocelab/advanced-chat";
+import "@velocelab/dashboard";
+import "@velocelab/sidebar";
+import { SSHConnectionManager, type SSHConnectionInfo } from "./manager.js";
+
+export type { SSHCommandLog, SSHConnectOptions, SSHConnectionInfo } from "./manager.js";
+export { SSHConnectionManager } from "./manager.js";
+
+export const depend = ["dashboard", "sidebar", "advanced-chat"];
+export const provide = ["ssh"];
+
+export interface SSHService {
+  manager: SSHConnectionManager;
+  list(userId: number): SSHConnectionInfo[];
+  disconnect(userId: number, connectionId: string): boolean;
+}
+
+declare module "yumeri" {
+  interface Components {
+    ssh: SSHService;
+  }
+}
+
+export function apply(ctx: Context) {
+  ctx.component.dashboard.addEntry({
+    id: "ssh",
+    dev: new URL("../frontend/index.tsx", import.meta.url).pathname,
+    prod: new URL("./frontend/ssh.js", import.meta.url).pathname,
+    plugin: "ssh",
+  });
+
+  const chat = ctx.component["advanced-chat"] as AdvancedChatService;
+  const manager = new SSHConnectionManager();
+  ctx.affect(() => manager.disposeAll());
+
+  ctx.registerComponent("ssh", {
+    manager,
+    list: (userId: number) => manager.list(userId),
+    disconnect: (userId: number, connectionId: string) => manager.disconnect(userId, connectionId),
+  });
+
+  // Automatically inform the AI about active SSH connections for the current user
+  const disposeContext = chat.registerContextProvider({
+    id: "ssh-active-connections",
+    provide({ userId }) {
+      const active = manager.list(userId).filter((c) => c.status === "connected");
+      if (!active.length) return undefined;
+      return [
+        "## Active SSH Connections",
+        "The following persistent SSH connections are currently open and ready for remote coding (`ssh_exec`, `ssh_read_file`, `ssh_write_file`, `ssh_replace_text`, `ssh_list_directory`, `ssh_disconnect`):",
+        ...active.map(
+          (c) =>
+            `- [${c.id}] ${c.label} (${c.username}@${c.host}:${c.port}, cwd: ${c.cwd || "~"}, commands: ${c.command_count})`,
+        ),
+      ].join("\n");
+    },
+  });
+  ctx.affect(disposeContext);
+
+  // Register AI tools for full remote SSH coding
+  const disposers = [
+    chat.registerTool({
+      name: "ssh_connect",
+      description:
+        "Establish a persistent SSH connection to a remote host and keep it open until disconnected. Supports password or private key authentication. Returns a connection_id for subsequent ssh_exec / ssh_read_file / ssh_write_file / ssh_replace_text / ssh_list_directory calls.",
+      parameters: {
+        type: "object",
+        properties: {
+          host: { type: "string", description: "Remote hostname or IP address" },
+          port: { type: "number", description: "SSH port (default: 22)" },
+          username: { type: "string", description: "SSH login username" },
+          password: { type: "string", description: "Password (if using password auth)" },
+          private_key: { type: "string", description: "PEM/OpenSSH private key content (if using key auth)" },
+          passphrase: { type: "string", description: "Optional passphrase for encrypted private key" },
+          label: { type: "string", description: "Optional friendly display name for this connection" },
+          cwd: { type: "string", description: "Optional initial working directory on the remote host" },
+        },
+        required: ["host", "username"],
+      },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        return manager.connect(context.userId, {
+          host: String(input.host ?? ""),
+          port: input.port !== undefined ? Number(input.port) : 22,
+          username: String(input.username ?? ""),
+          password: input.password !== undefined ? String(input.password) : undefined,
+          private_key: input.private_key !== undefined ? String(input.private_key) : undefined,
+          passphrase: input.passphrase !== undefined ? String(input.passphrase) : undefined,
+          label: input.label !== undefined ? String(input.label) : undefined,
+          cwd: input.cwd !== undefined ? String(input.cwd) : undefined,
+        });
+      },
+    }),
+
+    chat.registerTool({
+      name: "ssh_list_connections",
+      description: "List all active persistent SSH connections for the current user.",
+      parameters: { type: "object", properties: {} },
+      execute: async (_raw, context) => ({
+        connections: manager.list(context.userId),
+      }),
+    }),
+
+    chat.registerTool({
+      name: "ssh_exec",
+      description:
+        "Run a shell command on an active persistent SSH connection. The connection stays open after the command finishes.",
+      parameters: {
+        type: "object",
+        properties: {
+          connection_id: { type: "string", description: "Active SSH connection ID" },
+          command: { type: "string", description: "Shell command to execute on the remote host" },
+          cwd: { type: "string", description: "Optional working directory (updates default cwd if provided)" },
+          timeout_ms: { type: "number", description: "Optional command timeout in milliseconds (default: 60000)" },
+        },
+        required: ["connection_id", "command"],
+      },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        return manager.exec(
+          context.userId,
+          String(input.connection_id ?? ""),
+          String(input.command ?? ""),
+          {
+            cwd: input.cwd !== undefined ? String(input.cwd) : undefined,
+            timeout_ms: input.timeout_ms !== undefined ? Number(input.timeout_ms) : undefined,
+            source: "ai",
+          },
+        );
+      },
+    }),
+
+    chat.registerTool({
+      name: "ssh_read_file",
+      description: "Read a text file on the remote host over SFTP using an active SSH connection.",
+      parameters: {
+        type: "object",
+        properties: {
+          connection_id: { type: "string", description: "Active SSH connection ID" },
+          path: { type: "string", description: "Absolute or cwd-relative path on the remote host" },
+          start_line: { type: "number", description: "Optional 1-based start line" },
+          end_line: { type: "number", description: "Optional 1-based end line (inclusive)" },
+        },
+        required: ["connection_id", "path"],
+      },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        return manager.readFile(
+          context.userId,
+          String(input.connection_id ?? ""),
+          String(input.path ?? ""),
+          {
+            start_line: input.start_line !== undefined ? Number(input.start_line) : undefined,
+            end_line: input.end_line !== undefined ? Number(input.end_line) : undefined,
+          },
+        );
+      },
+    }),
+
+    chat.registerTool({
+      name: "ssh_write_file",
+      description: "Write or create a text file on the remote host over SFTP (creates parent directories automatically).",
+      parameters: {
+        type: "object",
+        properties: {
+          connection_id: { type: "string", description: "Active SSH connection ID" },
+          path: { type: "string", description: "Absolute or cwd-relative path on the remote host" },
+          content: { type: "string", description: "Full UTF-8 file content to write" },
+        },
+        required: ["connection_id", "path", "content"],
+      },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        return manager.writeFile(
+          context.userId,
+          String(input.connection_id ?? ""),
+          String(input.path ?? ""),
+          String(input.content ?? ""),
+        );
+      },
+    }),
+
+    chat.registerTool({
+      name: "ssh_replace_text",
+      description: "Edit a remote file by replacing exact text over SFTP.",
+      parameters: {
+        type: "object",
+        properties: {
+          connection_id: { type: "string", description: "Active SSH connection ID" },
+          path: { type: "string", description: "Absolute or cwd-relative path on the remote host" },
+          old_text: { type: "string", description: "Exact text to find" },
+          new_text: { type: "string", description: "Replacement text" },
+          replace_all: { type: "boolean", description: "Replace all occurrences instead of only the first" },
+        },
+        required: ["connection_id", "path", "old_text", "new_text"],
+      },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        return manager.replaceText(
+          context.userId,
+          String(input.connection_id ?? ""),
+          String(input.path ?? ""),
+          String(input.old_text ?? ""),
+          String(input.new_text ?? ""),
+          input.replace_all === true,
+        );
+      },
+    }),
+
+    chat.registerTool({
+      name: "ssh_list_directory",
+      description: "List files and directories on the remote host over SFTP.",
+      parameters: {
+        type: "object",
+        properties: {
+          connection_id: { type: "string", description: "Active SSH connection ID" },
+          path: { type: "string", description: "Remote directory path (defaults to connection cwd)" },
+        },
+        required: ["connection_id"],
+      },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        return manager.listDirectory(
+          context.userId,
+          String(input.connection_id ?? ""),
+          input.path !== undefined ? String(input.path) : "",
+        );
+      },
+    }),
+
+    chat.registerTool({
+      name: "ssh_disconnect",
+      description: "Disconnect and close a persistent SSH connection.",
+      parameters: {
+        type: "object",
+        properties: {
+          connection_id: { type: "string", description: "Active SSH connection ID to close" },
+        },
+        required: ["connection_id"],
+      },
+      execute: async (raw, context) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        const id = String(input.connection_id ?? "");
+        const closed = manager.disconnect(context.userId, id);
+        return { connection_id: id, disconnected: closed };
+      },
+    }),
+  ];
+  for (const dispose of disposers) ctx.affect(dispose);
+
+  // HTTP API routes for the sidebar UI (strictly per-user, uid=0 safe)
+  const requireUser = (session: Session): { id: number } | undefined => {
+    const current = session.properties.user as { id?: number } | undefined;
+    if (current?.id === undefined) {
+      session.status = 401;
+      session.respond({ error: "unauthorized" }, "json");
+      return undefined;
+    }
+    return { id: Number(current.id) };
+  };
+
+  ctx.route("/api/user/ssh/connections").methods("GET").action(async (session: Session) => {
+    const user = requireUser(session);
+    if (!user) return;
+    session.respond({ connections: manager.list(user.id) }, "json");
+  });
+
+  ctx.route("/api/user/ssh/connect").methods("POST").action(async (session: Session) => {
+    const user = requireUser(session);
+    if (!user) return;
+    try {
+      const body = (await session.parseRequestBody().catch(() => ({}))) as Record<string, unknown>;
+      const info = await manager.connect(user.id, {
+        host: String(body.host ?? ""),
+        port: body.port !== undefined ? Number(body.port) : 22,
+        username: String(body.username ?? ""),
+        password: body.password !== undefined ? String(body.password) : undefined,
+        private_key: body.private_key !== undefined ? String(body.private_key) : undefined,
+        passphrase: body.passphrase !== undefined ? String(body.passphrase) : undefined,
+        label: body.label !== undefined ? String(body.label) : undefined,
+        cwd: body.cwd !== undefined ? String(body.cwd) : undefined,
+      });
+      session.status = 201;
+      session.respond({ connection: info }, "json");
+    } catch (error) {
+      session.status = 400;
+      session.respond({ error: error instanceof Error ? error.message : String(error) }, "json");
+    }
+  });
+
+  ctx.route("/api/user/ssh/connections/:id/exec").methods("POST").action(async (session: Session, _query, id: string) => {
+    const user = requireUser(session);
+    if (!user) return;
+    try {
+      const body = (await session.parseRequestBody().catch(() => ({}))) as Record<string, unknown>;
+      const result = await manager.exec(user.id, id, String(body.command ?? ""), {
+        cwd: body.cwd !== undefined ? String(body.cwd) : undefined,
+        timeout_ms: body.timeout_ms !== undefined ? Number(body.timeout_ms) : undefined,
+        source: "user",
+      });
+      session.respond(result, "json");
+    } catch (error) {
+      session.status = 400;
+      session.respond({ error: error instanceof Error ? error.message : String(error) }, "json");
+    }
+  });
+
+  ctx.route("/api/user/ssh/connections/:id/disconnect").methods("POST").action(async (session: Session, _query, id: string) => {
+    const user = requireUser(session);
+    if (!user) return;
+    const closed = manager.disconnect(user.id, id);
+    if (!closed) {
+      session.status = 404;
+      session.respond({ error: "connection not found" }, "json");
+      return;
+    }
+    session.respond({ disconnected: true, id }, "json");
+  });
+}
