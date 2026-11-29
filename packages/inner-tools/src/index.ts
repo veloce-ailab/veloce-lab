@@ -94,7 +94,7 @@ export async function executeFileMutation(
 export function apply(ctx: Context) {
   const chat = ctx.component["advanced-chat"] as AdvancedChatService;
   const connector = ctx.component.connector as ConnectorService;
-  const register = (tool: ChatToolDefinition) => chat.registerTool(tool);
+  const register = (tool: ChatToolDefinition) => ctx.affect(chat.registerTool(tool));
   register({
     name: "connector_read_file",
     description: "Read a text file through the connected workspace.",

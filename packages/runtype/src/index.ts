@@ -495,7 +495,15 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
       },
     },
   ];
-  for (const tool of tools) chat.registerTool(tool);
+  const PLAN_RESTRICTED_TOOLS = [
+    "connector_write_file",
+    "replace_text",
+    "run_command",
+    "ssh_exec",
+    "ssh_write_file",
+    "ssh_replace_text",
+  ];
+  for (const tool of tools) ctx.affect(chat.registerTool(tool));
 
   const owner = (session: Session) =>
     (session.properties.user as { id?: number } | undefined)?.id;
@@ -558,6 +566,19 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
         input: { mode },
         output: { mode },
       });
+      if (mode === "plan") {
+        await chat.unmountTools({ sessionId }, PLAN_RESTRICTED_TOOLS, {
+          source: "plugin",
+          sourceId: "runtype",
+          reason: "计划模式：暂卸载写入与命令执行工具",
+        });
+      } else {
+        await chat.mountTools({ sessionId }, PLAN_RESTRICTED_TOOLS.slice(0, 3), {
+          source: "plugin",
+          sourceId: "runtype",
+          reason: "退出计划模式：恢复写入与命令执行工具",
+        });
+      }
       session.respond(await stateOf(userId, sessionId), "json");
     });
 
@@ -658,6 +679,11 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
           title: "approved",
           input: { decision: "approved", summary: state.pendingSummary },
           output: { decision: "approved", summary: state.pendingSummary, plan: state.pendingPlan },
+        });
+        await chat.mountTools({ sessionId }, PLAN_RESTRICTED_TOOLS.slice(0, 3), {
+          source: "plugin",
+          sourceId: "runtype",
+          reason: "计划已批准：恢复写入与命令执行工具",
         });
         if (deferRun) {
           await answer(PLAN_APPROVED);

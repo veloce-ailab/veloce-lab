@@ -103,11 +103,43 @@ export interface AdvancedChatConfig {
   requestTimeoutMs: number;
 }
 
+export interface ToolMountTarget {
+  sessionId?: string;
+  runId?: string;
+}
+
+export interface ToolMountOptions {
+  source?: string;
+  sourceId?: string;
+  reason?: string;
+}
+
 export interface AdvancedChatService {
   registerTool(tool: ChatToolDefinition): () => void;
   tools(): ChatToolDefinition[];
   registeredTools(): ChatToolDefinition[];
   setToolEnabled(name: string, enabled: boolean): void;
+  /**
+   * Dynamically mount tools (existing registered tool names or newly created
+   * ephemeral `ChatToolDefinition` instances) into a session/run and emit a
+   * `tools.mount` Operation. Takes effect immediately on the next LLM round.
+   */
+  mountTools(
+    target: ToolMountTarget,
+    tools: Array<string | ChatToolDefinition>,
+    options?: ToolMountOptions,
+  ): Promise<string[]>;
+  /**
+   * Dynamically unmount tools from a session/run and emit a `tools.unmount`
+   * Operation. Takes effect immediately on the next LLM round.
+   */
+  unmountTools(
+    target: ToolMountTarget,
+    names: string[],
+    options?: ToolMountOptions,
+  ): Promise<string[]>;
+  /** Resolve the live effective tool list for a session. */
+  sessionTools(sessionId?: string): ChatToolDefinition[];
   registerContextProvider(provider: ChatContextProvider): () => void;
   /** Register a decoupled operation type so plugins can define custom operations. */
   registerOperation<TInput = unknown, TOutput = unknown>(
@@ -261,6 +293,12 @@ export interface ChatToolDefinition {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /**
+   * When true, the tool is registered globally as a lazy template and is NOT
+   * advertised to models until dynamically mounted into a session via
+   * `mountTools(...)`.
+   */
+  deferred?: boolean;
   execute?(
     input: unknown,
     context: {
@@ -723,6 +761,70 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
       user_id: userId,
       $or: [{ stable_id: id }, { id }],
     });
+  interface SessionToolMountState {
+    dynamic: Map<string, ChatToolDefinition>;
+    mounted: Set<string>;
+    unmounted: Set<string>;
+  }
+  const sessionToolMounts = new Map<string, SessionToolMountState>();
+  const getSessionMountState = (sessionId: string): SessionToolMountState => {
+    let state = sessionToolMounts.get(sessionId);
+    if (!state) {
+      state = { dynamic: new Map(), mounted: new Set(), unmounted: new Set() };
+      sessionToolMounts.set(sessionId, state);
+    }
+    return state;
+  };
+  const resolveMountSessionId = (target: ToolMountTarget): string => {
+    if (target.sessionId?.trim()) return target.sessionId.trim();
+    if (target.runId?.trim()) return liveOperationDispatchers.get(target.runId.trim())?.sessionId ?? "";
+    return "";
+  };
+  const persistSessionOperation = async (
+    sessionId: string,
+    op: { type: string; source: string; sourceId?: string; title: string; input: Record<string, unknown>; output: Record<string, unknown> },
+  ) => {
+    const row = (await db.selectOne("advanced_chat_sessions", { id: sessionId })) as ModelTypes.HarnessSession | undefined;
+    if (!row) return;
+    const now = new Date().toISOString();
+    const operation: ConversationOperation = {
+      id: newID("op"),
+      type: op.type,
+      source: op.source,
+      sourceId: op.sourceId,
+      round: 1,
+      status: "completed",
+      title: op.title,
+      input: op.input,
+      output: op.output,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const prior = (await db.select("advanced_chat_messages", {
+      session_id: sessionId,
+      user_id: row.user_id,
+    })) as Array<{ sort_order?: number }>;
+    const nextOrder = prior.reduce((max, item) => Math.max(max, Number(item.sort_order ?? 0) + 1), 0);
+    const records = [{ id: newID("rec"), kind: "operation", round: 1, operation }];
+    await db.create("advanced_chat_messages", {
+      id: newID("acm"),
+      session_id: sessionId,
+      user_id: row.user_id,
+      role: "assistant",
+      content: "",
+      content_parts: "[]",
+      records: JSON.stringify(records),
+      tool_calls: "[]",
+      input_tokens: 0,
+      output_tokens: 0,
+      cached_input_tokens: 0,
+      sort_order: nextOrder,
+      created_at: now,
+      updated_at: now,
+    }).catch(() => undefined);
+    await db.update("advanced_chat_sessions", { id: sessionId, user_id: row.user_id }, { updated_at: now }).catch(() => undefined);
+  };
+
   const service: AdvancedChatService = {
     registerTool(tool) {
       tools.push(tool);
@@ -731,13 +833,127 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         if (i >= 0) tools.splice(i, 1);
       };
     },
-    tools: () => uniqueToolsByName(tools).filter((tool) => !disabledTools.has(tool.name)),
+    tools: () => uniqueToolsByName(tools).filter((tool) => !tool.deferred && !disabledTools.has(tool.name)),
     registeredTools: () => uniqueToolsByName(tools),
     setToolEnabled(name, enabled) {
       const trimmed = String(name ?? "").trim();
       if (!trimmed) return;
       if (enabled) disabledTools.delete(trimmed);
       else disabledTools.add(trimmed);
+    },
+    sessionTools(sessionId) {
+      const allRegistered = uniqueToolsByName(tools).filter((tool) => !disabledTools.has(tool.name));
+      const mountState = sessionId ? sessionToolMounts.get(sessionId) : undefined;
+      if (!mountState) {
+        return allRegistered.filter((tool) => !tool.deferred);
+      }
+      const byName = new Map<string, ChatToolDefinition>();
+      for (const tool of allRegistered) {
+        if (mountState.unmounted.has(tool.name)) continue;
+        if (tool.deferred && !mountState.mounted.has(tool.name)) continue;
+        byName.set(tool.name, tool);
+      }
+      for (const [name, dyn] of mountState.dynamic) {
+        if (!mountState.unmounted.has(name)) {
+          byName.set(name, dyn);
+        }
+      }
+      return [...byName.values()];
+    },
+    async mountTools(target, items, options = {}) {
+      const sessionId = resolveMountSessionId(target);
+      if (!sessionId || !items.length) return [];
+      const mountState = getSessionMountState(sessionId);
+      const mounted: string[] = [];
+      const dynamicCreated: string[] = [];
+      for (const item of items) {
+        if (typeof item === "string") {
+          const name = item.trim();
+          if (!name) continue;
+          mountState.unmounted.delete(name);
+          mountState.mounted.add(name);
+          mounted.push(name);
+        } else if (item && typeof item === "object" && item.name) {
+          const name = String(item.name).trim();
+          if (!name) continue;
+          mountState.unmounted.delete(name);
+          mountState.mounted.add(name);
+          mountState.dynamic.set(name, { ...item, name });
+          mounted.push(name);
+          dynamicCreated.push(name);
+        }
+      }
+      if (!mounted.length) return [];
+      const uniqueMounted = [...new Set(mounted)];
+      const activeCount = service.sessionTools(sessionId).length;
+      const opPayload = {
+        type: "tools.mount",
+        source: options.source || "plugin",
+        sourceId: options.sourceId || "tools",
+        title: `${uniqueMounted.length} tools`,
+        input: {
+          tools: uniqueMounted,
+          ...(dynamicCreated.length ? { dynamic_tools: [...new Set(dynamicCreated)] } : {}),
+          ...(options.reason ? { reason: options.reason } : {}),
+        },
+        output: {
+          mounted: uniqueMounted,
+          active_count: activeCount,
+        },
+      };
+      const dispatched = await service.dispatchOperation(target, {
+        type: opPayload.type,
+        source: opPayload.source,
+        sourceId: opPayload.sourceId,
+        title: opPayload.title,
+        input: { ...opPayload.input, ...opPayload.output },
+      });
+      if (!dispatched) {
+        await persistSessionOperation(sessionId, opPayload);
+      }
+      return uniqueMounted;
+    },
+    async unmountTools(target, names, options = {}) {
+      const sessionId = resolveMountSessionId(target);
+      if (!sessionId || !names.length) return [];
+      const mountState = getSessionMountState(sessionId);
+      const unmounted: string[] = [];
+      for (const raw of names) {
+        const name = String(raw ?? "").trim();
+        if (!name) continue;
+        mountState.dynamic.delete(name);
+        mountState.mounted.delete(name);
+        mountState.unmounted.add(name);
+        unmounted.push(name);
+      }
+      if (!unmounted.length) return [];
+      const uniqueUnmounted = [...new Set(unmounted)];
+      const activeCount = service.sessionTools(sessionId).length;
+      const opPayload = {
+        type: "tools.unmount",
+        source: options.source || "plugin",
+        sourceId: options.sourceId || "tools",
+        title: `${uniqueUnmounted.length} tools`,
+        input: {
+          tools: uniqueUnmounted,
+          ...(options.reason ? { reason: options.reason } : {}),
+        },
+        output: {
+          unmounted: uniqueUnmounted,
+          active_count: activeCount,
+        },
+      };
+      const dispatched = await service.dispatchOperation(target, {
+        type: opPayload.type,
+        source: opPayload.source,
+        sourceId: opPayload.sourceId,
+        title: opPayload.title,
+        input: { ...opPayload.input, ...opPayload.output },
+      });
+      if (!dispatched) {
+        await persistSessionOperation(sessionId, opPayload);
+      }
+      return uniqueUnmounted;
     },
     async saveGeneratedFile(userId, input) {
       const row = await storeChatFile(
@@ -2201,10 +2417,19 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
                 .join("\n\n");
         // Disabling every group is not enough: an ungrouped tool keeps group ""
         // and survives that filter, so the opt-out short-circuits instead.
-        const availableTools =
+        const resolveAvailableTools = (): ChatToolDefinition[] =>
           input.noTools === true
             ? []
-            : filterToolsByDisabledGroups(service.tools(), disabledToolGroups);
+            : filterToolsByDisabledGroups(service.sessionTools(sessionId), disabledToolGroups);
+        const buildToolPayload = (list: ChatToolDefinition[]) =>
+          list
+            .filter((tool) => tool?.name)
+            .map((tool) => ({
+              name: String(tool.name),
+              description: String(tool.description ?? ""),
+              parameters: tool.parameters ?? {},
+            }));
+        const availableTools = resolveAvailableTools();
         emit("status", { message: "loading_tools" });
         const systemPrompt =
           [
@@ -2214,13 +2439,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           ]
             .filter(Boolean)
             .join("\n\n") || undefined;
-        const toolPayload = availableTools
-          .filter((tool) => tool?.name)
-          .map((tool) => ({
-            name: String(tool.name),
-            description: String(tool.description ?? ""),
-            parameters: tool.parameters ?? {},
-          }));
+        const toolPayload = buildToolPayload(availableTools);
         const context = compactContextMessages(
           messages,
           maxContextTokens,
@@ -2589,6 +2808,12 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
             if (roundContent) emit("text", { delta: roundContent, round });
           },
           requestNext: async (conversation, nextRound) => {
+            // Re-resolve session tools before every follow-up round so any
+            // `tools.mount` / `tools.unmount` operations emitted mid-run take
+            // effect immediately on this round (including dynamic tools).
+            const refreshedTools = resolveAvailableTools();
+            availableTools.splice(0, availableTools.length, ...refreshedTools);
+            const roundToolPayload = buildToolPayload(refreshedTools);
             const followupStartedAt = Date.now();
             const followup = adapters.build({
               channelType: channel.type,
@@ -2600,7 +2825,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
               temperature,
               reasoningEffort,
               system: systemPrompt,
-              tools: toolPayload,
+              tools: roundToolPayload,
             });
             if (!followup) return undefined;
             let followupResponse: Response;

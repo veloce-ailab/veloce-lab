@@ -58,12 +58,22 @@ export function apply(ctx: Context) {
   });
   ctx.affect(disposeContext);
 
+  // Tools dynamically mounted once an SSH connection is established
+  const SSH_REMOTE_TOOLS = [
+    "ssh_exec",
+    "ssh_read_file",
+    "ssh_write_file",
+    "ssh_replace_text",
+    "ssh_list_directory",
+    "ssh_disconnect",
+  ];
+
   // Register AI tools for full remote SSH coding
   const disposers = [
     chat.registerTool({
       name: "ssh_connect",
       description:
-        "Establish a persistent SSH connection to a remote host and keep it open until disconnected. Supports password or private key authentication. Returns a connection_id for subsequent ssh_exec / ssh_read_file / ssh_write_file / ssh_replace_text / ssh_list_directory calls.",
+        "Establish a persistent SSH connection to a remote host and keep it open until disconnected. Supports password or private key authentication. Automatically mounts ssh_exec / ssh_read_file / ssh_write_file / ssh_replace_text / ssh_list_directory / ssh_disconnect into the current session.",
       parameters: {
         type: "object",
         properties: {
@@ -80,7 +90,7 @@ export function apply(ctx: Context) {
       },
       execute: async (raw, context) => {
         const input = (raw ?? {}) as Record<string, unknown>;
-        return manager.connect(context.userId, {
+        const info = await manager.connect(context.userId, {
           host: String(input.host ?? ""),
           port: input.port !== undefined ? Number(input.port) : 22,
           username: String(input.username ?? ""),
@@ -90,6 +100,14 @@ export function apply(ctx: Context) {
           label: input.label !== undefined ? String(input.label) : undefined,
           cwd: input.cwd !== undefined ? String(input.cwd) : undefined,
         });
+        if (context.sessionId || context.runId) {
+          await chat.mountTools(
+            { sessionId: context.sessionId, runId: context.runId },
+            SSH_REMOTE_TOOLS,
+            { source: "plugin", sourceId: "ssh", reason: `已连接 ${info.label}` },
+          );
+        }
+        return info;
       },
     }),
 
@@ -97,13 +115,22 @@ export function apply(ctx: Context) {
       name: "ssh_list_connections",
       description: "List all active persistent SSH connections for the current user.",
       parameters: { type: "object", properties: {} },
-      execute: async (_raw, context) => ({
-        connections: manager.list(context.userId),
-      }),
+      execute: async (_raw, context) => {
+        const connections = manager.list(context.userId);
+        if (connections.some((c) => c.status === "connected") && (context.sessionId || context.runId)) {
+          await chat.mountTools(
+            { sessionId: context.sessionId, runId: context.runId },
+            SSH_REMOTE_TOOLS,
+            { source: "plugin", sourceId: "ssh", reason: "检测到活跃 SSH 连接" },
+          );
+        }
+        return { connections };
+      },
     }),
 
     chat.registerTool({
       name: "ssh_exec",
+      deferred: true,
       description:
         "Run a shell command on an active persistent SSH connection. The connection stays open after the command finishes.",
       parameters: {
@@ -133,6 +160,7 @@ export function apply(ctx: Context) {
 
     chat.registerTool({
       name: "ssh_read_file",
+      deferred: true,
       description: "Read a text file on the remote host over SFTP using an active SSH connection.",
       parameters: {
         type: "object",
@@ -160,6 +188,7 @@ export function apply(ctx: Context) {
 
     chat.registerTool({
       name: "ssh_write_file",
+      deferred: true,
       description: "Write or create a text file on the remote host over SFTP (creates parent directories automatically).",
       parameters: {
         type: "object",
@@ -183,6 +212,7 @@ export function apply(ctx: Context) {
 
     chat.registerTool({
       name: "ssh_replace_text",
+      deferred: true,
       description: "Edit a remote file by replacing exact text over SFTP.",
       parameters: {
         type: "object",
@@ -210,6 +240,7 @@ export function apply(ctx: Context) {
 
     chat.registerTool({
       name: "ssh_list_directory",
+      deferred: true,
       description: "List files and directories on the remote host over SFTP.",
       parameters: {
         type: "object",
@@ -231,6 +262,7 @@ export function apply(ctx: Context) {
 
     chat.registerTool({
       name: "ssh_disconnect",
+      deferred: true,
       description: "Disconnect and close a persistent SSH connection.",
       parameters: {
         type: "object",
@@ -243,6 +275,14 @@ export function apply(ctx: Context) {
         const input = (raw ?? {}) as Record<string, unknown>;
         const id = String(input.connection_id ?? "");
         const closed = manager.disconnect(context.userId, id);
+        const remaining = manager.list(context.userId).filter((c) => c.status === "connected");
+        if (closed && remaining.length === 0 && (context.sessionId || context.runId)) {
+          await chat.unmountTools(
+            { sessionId: context.sessionId, runId: context.runId },
+            SSH_REMOTE_TOOLS,
+            { source: "plugin", sourceId: "ssh", reason: "已断开全部 SSH 连接" },
+          );
+        }
         return { connection_id: id, disconnected: closed };
       },
     }),

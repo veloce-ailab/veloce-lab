@@ -50,11 +50,8 @@ export function apply(ctx: Context, pluginConfig: { disabledTools?: string[] } =
   dashboard.addEntry({ id: "tools", dev: new URL("../frontend/index.tsx", import.meta.url).pathname, prod: new URL("./frontend/tools.js", import.meta.url).pathname, plugin: "tools" });
   const service: ToolsService = {
     list: () => chat.tools(),
-    listRegistered: () => chat.registeredTools().map((tool) => ({ ...tool, enabled: !disabled.has(tool.name) })),
-    register: (tool) => {
-      if (disabled.has(tool.name)) chat.setToolEnabled(tool.name, false);
-      return chat.registerTool(tool);
-    },
+    listRegistered: () => chat.registeredTools().map((tool) => ({ ...tool, enabled: true, deferred: Boolean(tool.deferred) })),
+    register: (tool) => chat.registerTool(tool),
     get: (name) => chat.tools().find((tool) => tool.name === name),
   };
   ctx.registerComponent("tools", service);
@@ -65,10 +62,10 @@ export function apply(ctx: Context, pluginConfig: { disabledTools?: string[] } =
   } | undefined;
   const syncToolsStatusBar = () => {
     if (!statusbar) return;
-    const enabledCount = service.list().length;
+    const totalCount = service.listRegistered().length;
     statusbar.update("tools.count", {
-      text: `工具 ${enabledCount}`,
-      tooltip: `已启用 ${enabledCount} 个聊天工具，点击管理`,
+      text: `工具 ${totalCount}`,
+      tooltip: `已注册 ${totalCount} 个聊天工具（支持会话级动态插拔）`,
     });
   };
   if (statusbar) {
@@ -77,40 +74,15 @@ export function apply(ctx: Context, pluginConfig: { disabledTools?: string[] } =
       align: "right",
       order: 30,
       icon: "wrench",
-      text: `工具 ${service.list().length}`,
-      tooltip: "管理已注册聊天工具",
+      text: `工具 ${service.listRegistered().length}`,
+      tooltip: "查看已注册聊天工具",
       action: { kind: "navigate", path: "/settings/tools" },
     });
     ctx.affect(dispose);
     ctx.setInterval(syncToolsStatusBar, 10_000);
   }
 
-  const loader = () => (ctx.getCore() as unknown as { loader?: { config: { plugins?: Record<string, Record<string, unknown>> }; saveConfig(): Promise<void> } }).loader;
   ctx.route("/api/tools").methods("GET").action(async (session: Session) => {
     session.respond({ tools: service.listRegistered() }, "json");
-  });
-  ctx.route("/api/tools/:name").methods("POST").action(async (session: Session, _query: URLSearchParams, name: string) => {
-    let body: Record<string, unknown> = {};
-    try { body = await session.parseRequestBody() as Record<string, unknown> ?? {}; } catch { /* rejected below */ }
-    const enabled = body.enabled;
-    if (typeof enabled !== "boolean" || !name) {
-      session.status = 400;
-      session.respond({ error: "name and boolean enabled are required" }, "json");
-      return;
-    }
-    const definition = chat.registeredTools().find((tool) => tool.name === name);
-    if (!definition) {
-      session.status = 404;
-      session.respond({ error: "Tool is not registered" }, "json");
-      return;
-    }
-    if (enabled) disabled.delete(name);
-    else disabled.add(name);
-    chat.setToolEnabled(name, enabled);
-    const current = loader();
-    const config = current?.config.plugins?.["@velocelab/tools"];
-    if (config) config.disabledTools = [...disabled];
-    await current?.saveConfig();
-    session.respond({ ok: true, name, enabled, disabledTools: [...disabled] }, "json");
   });
 }

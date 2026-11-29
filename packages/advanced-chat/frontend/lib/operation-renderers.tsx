@@ -7,9 +7,11 @@ import {
   Globe,
   Layers,
   ListChecks,
+  Plug,
   Search,
   Sparkles,
   TerminalSquare,
+  Unplug,
   Wrench,
 } from "lucide-react"
 import type {
@@ -208,6 +210,49 @@ function ContextCompactDetail({ operation, language, open }: DashboardOperationD
   )
 }
 
+function ToolMountDetail({ operation, language, open }: DashboardOperationDetailProps) {
+  const zh = language === "zh"
+  const input = isRecord(operation.input) ? operation.input : {}
+  const output = isRecord(operation.output) ? operation.output : {}
+  const isMount = operation.type === "tools.mount"
+  const names = (Array.isArray(output.mounted)
+    ? output.mounted
+    : Array.isArray(output.unmounted)
+      ? output.unmounted
+      : Array.isArray(input.tools)
+        ? input.tools
+        : []
+  ).map(String)
+  const reason = typeof input.reason === "string" ? input.reason.trim() : ""
+  const activeCount = Number(output.active_count ?? input.active_count ?? 0)
+  return (
+    <Collapse open={open} className="mb-2 ml-6">
+      <div className="mt-1.5 space-y-2 rounded-md border border-border/60 bg-muted/40 p-2.5 text-xs">
+        {reason && <div className="text-muted-foreground">{reason}</div>}
+        <div className="flex flex-wrap gap-1.5">
+          {names.map((name) => (
+            <span
+              key={name}
+              className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${
+                isMount
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              }`}
+            >
+              {isMount ? "+" : "-"} {name}
+            </span>
+          ))}
+        </div>
+        {activeCount > 0 && (
+          <div className="font-mono text-[10px] text-muted-foreground">
+            {zh ? `当前会话可用工具总数: ${activeCount}` : `Active session tools: ${activeCount}`}
+          </div>
+        )}
+      </div>
+    </Collapse>
+  )
+}
+
 export function registerBuiltinOperationRenderers(ctx: DashboardContext) {
   ctx.operationRenderer({
     id: "builtin.reasoning",
@@ -378,6 +423,38 @@ export function registerBuiltinOperationRenderers(ctx: DashboardContext) {
       return `Replaced ${count} messages${saved > 0 ? ` · saved ~${saved} tokens` : ""}`
     },
     DetailComponent: ContextCompactDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "builtin.tools.mount",
+    match: (op) => op.type === "tools.mount",
+    priority: 25,
+    icon: Plug,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "挂载工具" : "Tools mounted"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const names = Array.isArray(input.tools) ? input.tools.map(String) : []
+      const reason = typeof input.reason === "string" ? input.reason.trim() : ""
+      if (lang === "zh") return [`+${names.length} 个工具`, reason || names.slice(0, 3).join(", ")].filter(Boolean).join(" · ")
+      return [`+${names.length} tools`, reason || names.slice(0, 3).join(", ")].filter(Boolean).join(" · ")
+    },
+    DetailComponent: ToolMountDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "builtin.tools.unmount",
+    match: (op) => op.type === "tools.unmount",
+    priority: 25,
+    icon: Unplug,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "卸载工具" : "Tools unmounted"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const names = Array.isArray(input.tools) ? input.tools.map(String) : []
+      const reason = typeof input.reason === "string" ? input.reason.trim() : ""
+      if (lang === "zh") return [`-${names.length} 个工具`, reason || names.slice(0, 3).join(", ")].filter(Boolean).join(" · ")
+      return [`-${names.length} tools`, reason || names.slice(0, 3).join(", ")].filter(Boolean).join(" · ")
+    },
+    DetailComponent: ToolMountDetail,
   })
 
   ctx.operationRenderer({
