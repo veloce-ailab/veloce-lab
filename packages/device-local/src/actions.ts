@@ -12,6 +12,7 @@
 //   session never takes.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { arch, homedir, hostname, platform, release } from "node:os";
 import path from "node:path";
@@ -52,6 +53,22 @@ export function defaultRoot(): string {
  * when the caller supplied one. A relative path starts inside the workspace, so
  * callers never have to know how the process was launched.
  */
+function resolveRealPath(target: string): string {
+  const tail: string[] = [];
+  let current = path.resolve(target);
+  while (true) {
+    try {
+      const real = realpathSync(current);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(target);
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function resolveInsideWorkspace(
   requested: string,
   workspacePath: string,
@@ -60,10 +77,16 @@ export function resolveInsideWorkspace(
   const target = path.resolve(root, requested);
   if (!workspacePath) return target;
   const relative = path.relative(root, target);
-  if (relative === "") return target;
-  if (relative.startsWith("..") || path.isAbsolute(relative))
+  if (relative !== "" && (relative.startsWith("..") || path.isAbsolute(relative)))
     throw Error(
       `Path "${requested}" is outside the workspace "${workspacePath}"`,
+    );
+  const realRoot = resolveRealPath(root);
+  const realTarget = resolveRealPath(target);
+  const realRelative = path.relative(realRoot, realTarget);
+  if (realRelative !== "" && (realRelative.startsWith("..") || path.isAbsolute(realRelative)))
+    throw Error(
+      `Path "${requested}" resolves outside the workspace "${workspacePath}"`,
     );
   return target;
 }
@@ -504,9 +527,9 @@ export async function gitStatus(input: Record<string, unknown>): Promise<{
     if (Number.isFinite(a)) ahead = a;
     if (Number.isFinite(b)) behind = b;
   }
-  const base = compareBranch || "HEAD";
+  const base = compareBranch ? assertSafeGitRef(compareBranch, "branch name") : "HEAD";
   const counts = new Map<string, { additions: number; deletions: number }>();
-  for (const line of (await git(cwd, ["-c", "core.quotepath=false", "diff", "--numstat", base])).split("\n")) {
+  for (const line of (await git(cwd, ["-c", "core.quotepath=false", "diff", "--numstat", base, "--"])).split("\n")) {
     if (!line.trim()) continue;
     const [added, removed, ...rest] = line.split("\t");
     const file = rest.join("\t").trim();
@@ -521,7 +544,7 @@ export async function gitStatus(input: Record<string, unknown>): Promise<{
     // The compare view lists what differs from the picked branch, so the file
     // set comes from name-status rather than the worktree-only porcelain.
     for (const line of (
-      await git(cwd, ["-c", "core.quotepath=false", "diff", "--name-status", compareBranch])
+      await git(cwd, ["-c", "core.quotepath=false", "diff", "--name-status", base, "--"])
     ).split("\n")) {
       if (!line.trim()) continue;
       const [status, ...rest] = line.split("\t");
@@ -634,6 +657,31 @@ function renameTarget(file: string): string {
   return file.includes(" => ") ? file.split(" => ").pop()!.trim() : file;
 }
 
+function assertSafeGitRef(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) throw Error(`A ${label} is required`);
+  if (
+    trimmed.startsWith("-") ||
+    trimmed.startsWith("/") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith(".") ||
+    trimmed.includes("..") ||
+    trimmed.includes("@{") ||
+    /[\x00-\x1f\x7f\s~^:?*\[\\]/.test(trimmed)
+  ) {
+    throw Error(`Invalid ${label}: "${trimmed}"`);
+  }
+  return trimmed;
+}
+
+function assertSafeCommitHash(value: string): string {
+  const trimmed = value.trim();
+  if (!/^[0-9a-f]{4,64}$/i.test(trimmed)) {
+    throw Error(`Invalid commit hash: "${trimmed}"`);
+  }
+  return trimmed;
+}
+
 /**
  * Runs one git action in a workspace. Supports VS Code Source Control operations:
  * stage, unstage, discard, commit (staged if any, else all), push, pull, rollback.
@@ -701,14 +749,14 @@ export async function gitAction(
       return { success: true, result: output.trim() || "fetched" };
     }
     case "checkout": {
-      if (!target) throw Error("A branch name is required");
-      const output = await git(cwd, ["checkout", target]);
-      return { success: true, result: output.trim() || `switched to ${target}` };
+      const branch = assertSafeGitRef(target, "branch name");
+      const output = await git(cwd, ["checkout", branch]);
+      return { success: true, result: output.trim() || `switched to ${branch}` };
     }
     case "create_branch": {
-      if (!target) throw Error("A branch name is required");
-      const output = await git(cwd, ["checkout", "-b", target]);
-      return { success: true, result: output.trim() || `created ${target}` };
+      const branch = assertSafeGitRef(target, "branch name");
+      const output = await git(cwd, ["checkout", "-b", branch]);
+      return { success: true, result: output.trim() || `created ${branch}` };
     }
     case "stash": {
       const args = message.trim() ? ["stash", "push", "-m", message.trim()] : ["stash", "push"];
@@ -720,18 +768,18 @@ export async function gitAction(
       return { success: true, result: output.trim() || "popped stash" };
     }
     case "commit_files": {
-      if (!target) throw Error("A commit hash is required");
-      const raw = await git(cwd, ["-c", "core.quotepath=false", "show", "--name-status", "--format=", target]);
+      const commitHash = assertSafeCommitHash(target);
+      const raw = await git(cwd, ["-c", "core.quotepath=false", "show", "--name-status", "--format=", commitHash, "--"]);
       const files: Array<{ path: string; status: string; diff?: string }> = [];
       for (const line of raw.split("\n")) {
         if (!line.trim()) continue;
         const [status = "M", ...rest] = line.split("\t");
         const filePath = renameTarget(rest.join("\t").trim());
         if (!filePath) continue;
-        const diff = await git(cwd, ["-c", "core.quotepath=false", "show", "--format=", target, "--", filePath]).catch(() => "");
+        const diff = await git(cwd, ["-c", "core.quotepath=false", "show", "--format=", commitHash, "--", filePath]).catch(() => "");
         files.push({ path: filePath, status: status.trim(), ...(diff.trim() ? { diff: diff.trim() } : {}) });
       }
-      return { success: true, result: JSON.stringify({ hash: target, files }) };
+      return { success: true, result: JSON.stringify({ hash: commitHash, files }) };
     }
     case "pull": {
       const output = await git(cwd, ["pull"]);

@@ -78,12 +78,13 @@ async function openLocalPath(input: Record<string, unknown>, kind: "file-manager
 // `advanced-chat` owns the device and task tables, so it has to have run first.
 export const depend = ["database", "advanced-chat", "connector", "sandbox"];
 export const provide = ["device-local"];
-export interface LocalDeviceConfig { commandWaitMs: string; allowCommandExecution: boolean; allowFileWrite: boolean; allowMcpProcesses: boolean; }
+export interface LocalDeviceConfig { commandWaitMs: string; allowCommandExecution: boolean; allowFileWrite: boolean; allowMcpProcesses: boolean; adminOnly: boolean; }
 export const config: Schema<LocalDeviceConfig> = Schema.object({
   commandWaitMs: Schema.string("Maximum time waiting for a local command").key("device-local.config.commandWaitMs").default("60000"),
   allowCommandExecution: Schema.boolean("Allow local command execution").key("device-local.config.allowCommandExecution").default(true),
   allowFileWrite: Schema.boolean("Allow local file writes").key("device-local.config.allowFileWrite").default(true),
   allowMcpProcesses: Schema.boolean("Allow local MCP processes").key("device-local.config.allowMcpProcesses").default(true),
+  adminOnly: Schema.boolean("Restrict local host connector to administrators").key("device-local.config.adminOnly").default(true),
 });
 /** The connector type id, which is also the device's `kind`. */
 export const LOCAL_TYPE = "local";
@@ -174,7 +175,15 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
   ctx.affect(() => mcp.dispose());
   const terminals = new LocalTerminalManager();
   ctx.affect(() => terminals.dispose());
-  const terminalAction = (userId: number, deviceId: string, action: string, input: Record<string, unknown>) => {
+  const assertLocalAccess = async (userId: number) => {
+    if (cfg.adminOnly === false || userId === 0) return;
+    const account = await db.selectOne("users" as any, { id: userId } as any) as { is_admin?: boolean | number } | undefined;
+    if (!account || !account.is_admin) {
+      throw Error("Permission denied: local host connector requires administrator access");
+    }
+  };
+  const terminalAction = async (userId: number, deviceId: string, action: string, input: Record<string, unknown>) => {
+    await assertLocalAccess(userId);
     if (!cfg.allowCommandExecution) throw Error("Local command execution is disabled");
     return terminals.execute(`${userId}:${deviceId}`, action, input);
   };
@@ -245,6 +254,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
         "",
     );
     try {
+      await assertLocalAccess(Number(task.user_id));
       if (terminals.supports(String(task.action))) {
         const result = await terminalAction(Number(task.user_id), String(task.device_id), String(task.action), { ...payload, workspace_path: workspacePath });
         return { success: true, result: JSON.stringify(result) };
@@ -403,7 +413,8 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
     removable: false,
     capabilities: CAPABILITIES,
     ensureDevice,
-    pickDirectory: async (_userId, input) => {
+    pickDirectory: async (userId, input) => {
+      await assertLocalAccess(userId);
       const result = await pickFolder({
         title:
           String(input.title ?? "").trim() ||
@@ -418,63 +429,59 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
       // the rest of the system can resolve, so normalise it here.
       return { path: normalize(result.path), cancelled: false };
     },
-    actions: {
-      ...Object.fromEntries(CAPABILITIES.filter((action) => terminals.supports(action)).map((action) => [action,
-        (userId: number, input: Record<string, unknown>, device: ConnectorDeviceRecord) => terminalAction(userId, String(device.id), action, input),
-      ])),
-      list_directories: (_userId, input) => listDirectories(input),
-      list_windows_drives: () => listWindowsDrives(),
-      list_directory: (_userId, input) => listDirectory(input),
-      list_files: (_userId, input) => listDirectory(input),
-      read_file: (_userId, input) => readTextFile(input),
-      write_file: (_userId, input) => { if (!cfg.allowFileWrite) throw Error("Local file writes are disabled"); return writeTextFile(input); },
-       replace_text: (_userId, input) => { if (!cfg.allowFileWrite) throw Error("Local file writes are disabled"); return replaceText(input); },
-      file_sha256: (_userId, input) => fileSha256(input),
-      git_status: (_userId, input) => gitStatus(input),
-      // A git action is queued rather than answered inline: the client polls the
-      // task, exactly as it would for an external connector, and the approval
-      // mode decides whether it waits for the user.
-      git_action: async (userId, input, device) => {
-        return connector.createTask(userId, {
-          device_id: String(device.id),
-          action: "git_action",
-          workspace_path: String(input.connector_workspace_path ?? ""),
-          run_id: String(input.run_id ?? ""),
-          payload: input,
-          // Git work is workspace-scoped by construction, so sandbox mode runs
-          // it directly and only an approving assistant asks anyone.
-          requiresApproval: needsApproval(input),
-        });
-      },
-      mcp_list_tools: (_userId, input) => { if (!cfg.allowMcpProcesses) throw Error("Local MCP processes are disabled"); return mcp.listTools(input); },
-       mcp_call_tool: (_userId, input) => { if (!cfg.allowMcpProcesses) throw Error("Local MCP processes are disabled"); return mcp.callTool(input); },
-      list_mcp_processes: () => mcp.listProcesses(),
-      stop_mcp_process: (_userId, input) => mcp.stop(String(input.key ?? "")),
-      open_file_manager: (_userId, input) => openLocalPath(input, "file-manager"),
-      open_terminal: (_userId, input) => openLocalPath(input, "terminal"),
-      open_vscode: (_userId, input) => openLocalPath(input, "vscode"),
-      // `run_command` is queued and then waited for, so the model sees the
-      // output of what it asked to run. In sandbox mode the task runs right away
-      // under the kernel sandbox; in `assistant` mode it waits for a decision,
-      // and this wait covers the decision plus the run.
-      run_command: async (userId, input, device) => {
-        // A sandbox-mode call may ask for this one command to run outside the
-        // workspace. Asking only turns the task into a prompt: the user decides,
-        // and `runTask` reads that decision from the task row.
-        const escalation = sandboxEscalationRequest(input);
-        const requiresApproval = needsApproval(input) || Boolean(escalation);
-        const task = await connector.createTask(userId, {
-          device_id: String(device.id),
-          action: "run_command",
-          workspace_path: String(input.connector_workspace_path ?? ""),
-          run_id: String(input.run_id ?? ""),
-          payload: input,
-          requiresApproval,
-          ...(escalation ? { escalation } : {}),
-        });
-        return await waitForTask(userId, String(task.id));
-      },
-    },
+    actions: Object.fromEntries(
+      Object.entries({
+        ...Object.fromEntries(CAPABILITIES.filter((action) => terminals.supports(action)).map((action) => [action,
+          (userId: number, input: Record<string, unknown>, device: ConnectorDeviceRecord) => terminalAction(userId, String(device.id), action, input),
+        ])),
+        list_directories: (_userId: number, input: Record<string, unknown>) => listDirectories(input),
+        list_windows_drives: () => listWindowsDrives(),
+        list_directory: (_userId: number, input: Record<string, unknown>) => listDirectory(input),
+        list_files: (_userId: number, input: Record<string, unknown>) => listDirectory(input),
+        read_file: (_userId: number, input: Record<string, unknown>) => readTextFile(input),
+        write_file: (_userId: number, input: Record<string, unknown>) => { if (!cfg.allowFileWrite) throw Error("Local file writes are disabled"); return writeTextFile(input); },
+        replace_text: (_userId: number, input: Record<string, unknown>) => { if (!cfg.allowFileWrite) throw Error("Local file writes are disabled"); return replaceText(input); },
+        file_sha256: (_userId: number, input: Record<string, unknown>) => fileSha256(input),
+        git_status: (_userId: number, input: Record<string, unknown>) => gitStatus(input),
+        git_action: async (userId: number, input: Record<string, unknown>, device: ConnectorDeviceRecord) => {
+          return connector.createTask(userId, {
+            device_id: String(device.id),
+            action: "git_action",
+            workspace_path: String(input.connector_workspace_path ?? ""),
+            run_id: String(input.run_id ?? ""),
+            payload: input,
+            requiresApproval: needsApproval(input),
+          });
+        },
+        mcp_list_tools: (_userId: number, input: Record<string, unknown>) => { if (!cfg.allowMcpProcesses) throw Error("Local MCP processes are disabled"); return mcp.listTools(input); },
+        mcp_call_tool: (_userId: number, input: Record<string, unknown>) => { if (!cfg.allowMcpProcesses) throw Error("Local MCP processes are disabled"); return mcp.callTool(input); },
+        list_mcp_processes: () => mcp.listProcesses(),
+        stop_mcp_process: (_userId: number, input: Record<string, unknown>) => mcp.stop(String(input.key ?? "")),
+        open_file_manager: (_userId: number, input: Record<string, unknown>) => openLocalPath(input, "file-manager"),
+        open_terminal: (_userId: number, input: Record<string, unknown>) => openLocalPath(input, "terminal"),
+        open_vscode: (_userId: number, input: Record<string, unknown>) => openLocalPath(input, "vscode"),
+        run_command: async (userId: number, input: Record<string, unknown>, device: ConnectorDeviceRecord) => {
+          const escalation = sandboxEscalationRequest(input);
+          const requiresApproval = needsApproval(input) || Boolean(escalation);
+          const task = await connector.createTask(userId, {
+            device_id: String(device.id),
+            action: "run_command",
+            workspace_path: String(input.connector_workspace_path ?? ""),
+            run_id: String(input.run_id ?? ""),
+            payload: input,
+            requiresApproval,
+            ...(escalation ? { escalation } : {}),
+          });
+          return await waitForTask(userId, String(task.id));
+        },
+      }).map(([actionName, handler]) => [
+        actionName,
+        async (userId: number, input: Record<string, unknown>, device: ConnectorDeviceRecord) => {
+          await assertLocalAccess(userId);
+          return handler(userId, input, device);
+        },
+      ]),
+    ),
     runTask,
   };
   connector.registerType(type);

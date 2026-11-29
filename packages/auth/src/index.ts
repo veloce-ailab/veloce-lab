@@ -21,6 +21,7 @@ declare module "@yumerijs/types" {
   }
 }
 export const depend = ["user", "database", "dashboard"];
+export const optional = ["ratelimit"];
 export const provide = ["auth"];
 
 /**
@@ -550,6 +551,40 @@ export async function apply(ctx: Context, config: AuthConfig) {
     session.respond({ providers: listProviders().filter((provider) => provider.loginEnabled) }, "json");
   });
 
+  const fallbackBuckets = new Map<string, { count: number; resetAt: number }>();
+  const clientIp = (session: Session) => {
+    const raw = (session as unknown as { ip?: string }).ip
+      || String(session.client.req?.headers?.["x-forwarded-for"] ?? "").split(",")[0]?.trim()
+      || session.client.req?.socket?.remoteAddress
+      || "unknown";
+    return raw.trim() || "unknown";
+  };
+  const enforceAuthRateLimit = (session: Session, key: string, limit: number, windowMs: number): boolean => {
+    const rl = (
+      (ctx.getCore() as unknown as { getComponent?: (name: string) => unknown }).getComponent?.("ratelimit")
+      ?? (ctx.component as unknown as Record<string, unknown>)?.ratelimit
+    ) as { enforce?: (s: Session, k: string, opts?: { limit?: number; windowMs?: number }) => boolean } | undefined;
+    if (rl?.enforce) return rl.enforce(session, key, { limit, windowMs });
+    const now = Date.now();
+    if (fallbackBuckets.size > 4096) {
+      for (const [k, v] of fallbackBuckets) if (v.resetAt <= now) fallbackBuckets.delete(k);
+    }
+    const existing = fallbackBuckets.get(key);
+    const bucket = !existing || existing.resetAt <= now
+      ? { count: 0, resetAt: now + windowMs }
+      : existing;
+    bucket.count += 1;
+    fallbackBuckets.set(key, bucket);
+    if (bucket.count > limit) {
+      const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      session.status = 429;
+      session.head["Retry-After"] = String(retryAfter);
+      session.respond({ error: "Too many attempts, please try again later", retry_after: retryAfter }, "json");
+      return false;
+    }
+    return true;
+  };
+
   ctx
     .route("/auth/password/login")
     .methods("POST")
@@ -557,8 +592,11 @@ export async function apply(ctx: Context, config: AuthConfig) {
       try {
         if (!passwordLoginEnabled || !allowedLoginMethods.has("password"))
           throw Error("password login is disabled");
+        const ip = clientIp(session);
+        if (!enforceAuthRateLimit(session, `auth:login:ip:${ip}`, 10, 60_000)) return;
         const body = (await session.parseRequestBody()) as any;
         const identifier = String(body.identifier ?? "").trim();
+        if (identifier && !enforceAuthRateLimit(session, `auth:login:id:${identifier.toLowerCase()}`, 6, 60_000)) return;
         const suppliedPassword = String(body.password ?? "");
         const user = await userService.findByIdentifier(identifier);
         if (!user || !user.password_hash || !bcrypt.compareSync(suppliedPassword, user.password_hash))
@@ -579,6 +617,8 @@ export async function apply(ctx: Context, config: AuthConfig) {
       try {
         if (!passwordRegistrationEnabled || !["password", "any"].includes(registrationMode))
           throw Error("password registration is disabled");
+        const ip = clientIp(session);
+        if (!enforceAuthRateLimit(session, `auth:register:ip:${ip}`, 5, 10 * 60_000)) return;
         const body = (await session.parseRequestBody()) as any;
         const name = String(body.username ?? "").trim();
         const address = String(body.email ?? "")

@@ -111,7 +111,7 @@ export async function apply(ctx: Context) {
   const statisticsUser = (session: Session) => session.properties.user as { id?: number } | undefined;
   ctx.route("/api/user/usage/statistics").methods("GET").action(async (session, query) => {
     const current = statisticsUser(session);
-    if (!current?.id) { session.status = 401; session.respond({ error: "unauthorized" }, "json"); return; }
+    if (current?.id === undefined) { session.status = 401; session.respond({ error: "unauthorized" }, "json"); return; }
     const from = String(query.get("from") ?? "").slice(0, 10);
     const to = String(query.get("to") ?? "").slice(0, 10);
     session.respond(await statistics.collect(current.id, from, to), "json");
@@ -123,8 +123,27 @@ export async function apply(ctx: Context) {
   };
   ctx.registerComponent("uptime", service);
 
-  const admin = (session: Session) =>
-    session.properties.user as { id?: number; is_admin?: boolean } | undefined;
+  const requireAdmin = (session: Session) => {
+    const user = session.properties.user as { id?: number; is_admin?: boolean } | undefined;
+    if (!user) {
+      session.status = 401;
+      session.respond({ error: "Authorization is required" }, "json");
+      return false;
+    }
+    if (!user.is_admin) {
+      session.status = 403;
+      session.respond({ error: "Forbidden" }, "json");
+      return false;
+    }
+    return true;
+  };
+  const assertHttpUrl = (raw: string) => {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw Error("Only http and https URLs are allowed");
+    }
+    return parsed.toString();
+  };
   const readBody = async (session: Session) =>
     (await session.parseRequestBody()) as Record<string, unknown>;
 
@@ -152,7 +171,7 @@ export async function apply(ctx: Context) {
   });
 
   ctx.route("/api/admin/status-monitors").methods("GET").action(async (session) => {
-    if (!admin(session)?.is_admin) return;
+    if (!requireAdmin(session)) return;
     const monitors = await service.list();
     const result = await Promise.all(monitors.map(async (monitor: any) => ({
       ...monitor,
@@ -161,7 +180,7 @@ export async function apply(ctx: Context) {
     session.respond(result, "json");
   });
   ctx.route("/api/admin/status-monitors").methods("POST").action(async (session) => {
-    if (!admin(session)?.is_admin) return;
+    if (!requireAdmin(session)) return;
     const input = await readBody(session);
     const now = new Date().toISOString();
     const monitor = await db.create("status_monitors", {
@@ -183,7 +202,7 @@ export async function apply(ctx: Context) {
     session.respond(monitor, "json");
   });
   ctx.route("/api/admin/status-monitors/:id").methods("PUT").action(async (session, _params, id) => {
-    if (!admin(session)?.is_admin) return;
+    if (!requireAdmin(session)) return;
     const input = await readBody(session);
     const updates = Object.fromEntries(
       ["name", "target_url", "check_type", "method", "interval_seconds", "retention_hours", "enabled"]
@@ -194,13 +213,13 @@ export async function apply(ctx: Context) {
     session.respond(await db.selectOne("status_monitors", { id: Number(id) } as any), "json");
   });
   ctx.route("/api/admin/status-monitors/:id").methods("DELETE").action(async (session, _params, id) => {
-    if (!admin(session)?.is_admin) return;
+    if (!requireAdmin(session)) return;
     await db.remove("status_checks", { monitor_id: Number(id) } as any);
     await db.remove("status_monitors", { id: Number(id) } as any);
     session.respond({ success: true }, "json");
   });
   ctx.route("/api/admin/status-monitors/:id/check").methods("POST").action(async (session, _params, id) => {
-    if (!admin(session)?.is_admin) return;
+    if (!requireAdmin(session)) return;
     const monitor = await db.selectOne("status_monitors", { id: Number(id) } as any) as any;
     if (!monitor) {
       session.status = 404;
@@ -212,7 +231,8 @@ export async function apply(ctx: Context) {
     let statusCode = 0;
     let message = "Request failed";
     try {
-      const response = await fetch(String(monitor.target_url), {
+      const targetUrl = assertHttpUrl(String(monitor.target_url));
+      const response = await fetch(targetUrl, {
         method: String(monitor.method || "GET").toUpperCase() === "HEAD" ? "HEAD" : "GET",
         signal: AbortSignal.timeout(15_000),
       });

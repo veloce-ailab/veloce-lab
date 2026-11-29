@@ -185,11 +185,16 @@ export async function apply(ctx: Context) {
     return [...new Set([bearer, cookie].filter(Boolean))];
   };
   const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
+  const isHttps = (session: Session) => {
+    if (session.protocol === "https") return true;
+    const forwarded = String(session.client.req?.headers?.["x-forwarded-proto"] ?? "").split(",")[0]?.trim().toLowerCase();
+    return forwarded === "https";
+  };
   const setSessionCookie = (session: Session, token: string, expires: Date) => session.setCookie(sessionCookieName, token, {
     httpOnly: true,
     sameSite: "Lax",
     path: "/",
-    secure: session.protocol === "https",
+    secure: isHttps(session),
     expires,
   });
   const authEnabled = () => Boolean((ctx.getCore() as unknown as { getComponent(name: string): unknown }).getComponent("auth"));
@@ -289,10 +294,35 @@ export async function apply(ctx: Context) {
       }
       const input = (await session.parseRequestBody()) as Record<string, unknown>;
       const updates: Partial<User> = {};
-      if (typeof input.username === "string" && input.username.trim())
-        updates.username = input.username.trim().slice(0, 80);
-      if (typeof input.email === "string" && input.email.includes("@"))
-        updates.email = input.email.trim().toLowerCase();
+      if (typeof input.username === "string" && input.username.trim()) {
+        const nextName = input.username.trim().slice(0, 80);
+        if (nextName.length < 3) {
+          session.status = 400;
+          session.respond({ error: "invalid" }, "json");
+          return;
+        }
+        if (nextName !== current.username) {
+          const conflict = await service.findByIdentifier(nextName);
+          if (conflict && conflict.id !== current.id) {
+            session.status = 409;
+            session.respond({ error: "duplicate" }, "json");
+            return;
+          }
+          updates.username = nextName;
+        }
+      }
+      if (typeof input.email === "string" && input.email.includes("@")) {
+        const nextEmail = input.email.trim().toLowerCase().slice(0, 254);
+        if (nextEmail !== current.email) {
+          const conflict = await service.findByIdentifier(nextEmail);
+          if (conflict && conflict.id !== current.id) {
+            session.status = 409;
+            session.respond({ error: "duplicate" }, "json");
+            return;
+          }
+          updates.email = nextEmail;
+        }
+      }
       if (typeof input.phone === "string")
         updates.phone = input.phone.trim().slice(0, 40) || null;
       if (typeof input.avatar_url === "string")

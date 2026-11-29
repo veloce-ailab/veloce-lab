@@ -219,3 +219,36 @@ test("uid=0 built-in superuser with auth: visible, non-deletable, non-demotable,
 
   await db.close();
 });
+
+test("login endpoint enforces rate limiting (429 with Retry-After) against brute force", async () => {
+  const db = createMemoryDatabase();
+  const { ctx, invoke } = createMockContext(db);
+  await applyUser(ctx);
+  await applyAuth(ctx, {
+    username: "admin",
+    password: "admin-password-123",
+    email: "admin@localhost",
+    passwordLoginEnabled: true,
+    passwordRegistrationEnabled: false,
+    registrationMode: "disabled",
+    allowedLoginMethods: ["password"],
+    allowedRegistrationProviders: [],
+  });
+
+  // First 6 wrong attempts for the same identifier return 401; 7th must be 429
+  for (let i = 0; i < 6; i++) {
+    const res = await invoke("POST", "/auth/password/login", {
+      headers: { "x-forwarded-for": "198.51.100.42" },
+      body: { identifier: "admin", password: `wrong-pass-${i}` },
+    });
+    assert.equal(res.status, 401);
+  }
+  const blocked = await invoke("POST", "/auth/password/login", {
+    headers: { "x-forwarded-for": "198.51.100.42" },
+    body: { identifier: "admin", password: "wrong-pass-final" },
+  });
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.head["Retry-After"]) >= 1);
+
+  await db.close();
+});

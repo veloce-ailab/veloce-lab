@@ -29,8 +29,27 @@ export async function apply(ctx: Context) {
     delete: (id: number) => db.remove("channels", { id }),
   };
   const models = { list: () => db.select("models", {}) };
-  const admin = (session: Session) =>
-    (session.properties.user as { is_admin?: boolean } | undefined)?.is_admin;
+  const admin = (session: Session) => {
+    const user = session.properties.user as { id?: number; is_admin?: boolean } | undefined;
+    if (!user) {
+      session.status = 401;
+      session.respond({ error: "Authorization is required" }, "json");
+      return false;
+    }
+    if (!user.is_admin) {
+      session.status = 403;
+      session.respond({ error: "Forbidden" }, "json");
+      return false;
+    }
+    return true;
+  };
+  const assertHttpUrl = (raw: string) => {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw Error("Only http and https URLs are allowed");
+    }
+    return parsed.toString();
+  };
   const userID = (session: Session) =>
     (session.properties.user as { id?: number } | undefined)?.id;
   const body = async (session: Session) =>
@@ -64,7 +83,8 @@ export async function apply(ctx: Context) {
     if (!channel) { session.status = 404; session.respond({ error: "Channel not found" }, "json"); return; }
     const checkedAt = new Date().toISOString();
     try {
-      const response = await fetch(channel.base_url.replace(/\/$/, ""), {
+      const targetUrl = assertHttpUrl(channel.base_url.replace(/\/$/, ""));
+      const response = await fetch(targetUrl, {
         headers: channel.api_key ? { Authorization: `Bearer ${channel.api_key}` } : {},
         signal: AbortSignal.timeout(10_000),
       });
@@ -213,7 +233,11 @@ export async function apply(ctx: Context) {
   // `GET /api/user/catalog`; without it the picker had nothing to offer even
   // though the channels had models.
   ctx.route("/api/user/catalog").methods("GET").action(async (session) => {
-    if (userID(session) === undefined) return;
+    if (userID(session) === undefined) {
+      session.status = 401;
+      session.respond({ error: "Authorization is required" }, "json");
+      return;
+    }
     const [channelRows, configs, catalogModels] = await Promise.all([
       channels.list(),
       db.select("model_configs", {}),
