@@ -93,6 +93,29 @@ function Sidebar(data: Record<string, unknown>) {
     setTabs((current) => current.filter((tab) => tab.id !== id))
     if (activeTab === id) selectTab(tabs[index - 1]?.id ?? tabs[index + 1]?.id ?? "home")
   }
+  useEffect(() => {
+    const onOpenTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string; label?: string }>).detail
+      if (!detail?.type) return
+      open = true
+      listeners.forEach((listener) => listener())
+      if (!sessionID) return
+      const existing = tabs.find((tab) => tab.type === detail.type)
+      if (existing) selectTab(existing.id)
+      else void createTab(detail.type, detail.label || detail.type)
+    }
+    const onToggleFullscreen = () => {
+      open = true
+      listeners.forEach((listener) => listener())
+      setFullscreen((current) => !current)
+    }
+    window.addEventListener("veloce:sidebar-open-tab", onOpenTab)
+    window.addEventListener("veloce:sidebar-toggle-fullscreen", onToggleFullscreen)
+    return () => {
+      window.removeEventListener("veloce:sidebar-open-tab", onOpenTab)
+      window.removeEventListener("veloce:sidebar-toggle-fullscreen", onToggleFullscreen)
+    }
+  }, [sessionID, tabs])
   if (!sessionID) return null
   const active = tabs.find((tab) => tab.id === activeTab)
   const tabData = { ...data, activeTab, tabs, activeTabState: active?.state ?? {}, onSelectTab: selectTab, onCreateTab: createTab, onUpdateTab: updateTab, onCloseTab: closeTab }
@@ -142,4 +165,27 @@ function Sidebar(data: Record<string, unknown>) {
 export default function apply(ctx: DashboardContext) {
   ctx.slot("frame.right-sidebar", Sidebar, "sidebar.chat", 0, "/chat")
   ctx.slot("chat.toolbar.sidebar", SidebarToggle, "sidebar.toggle", 0, "/chat")
+  ctx.paletteCommand({
+    id: "sidebar.toggle",
+    category: (lang) => (lang === "zh" ? "工具栏" : "Sidebar"),
+    title: (lang) => (lang === "zh" ? "打开/收起右侧工具栏" : "Toggle right tools sidebar"),
+    keywords: ["sidebar", "tools", "panel", "工具栏", "侧边栏"],
+    icon: PanelRightOpen,
+    run: () => {
+      open = !open
+      listeners.forEach((listener) => listener())
+    },
+    order: 30,
+  })
+  ctx.paletteCommand({
+    id: "sidebar.fullscreen",
+    category: (lang) => (lang === "zh" ? "工具栏" : "Sidebar"),
+    title: (lang) => (lang === "zh" ? "切换右侧工具栏全屏" : "Toggle right sidebar fullscreen"),
+    keywords: ["sidebar", "fullscreen", "maximize", "全屏", "工具栏"],
+    icon: Maximize2,
+    run: () => {
+      window.dispatchEvent(new CustomEvent("veloce:sidebar-toggle-fullscreen"))
+    },
+    order: 31,
+  })
 }

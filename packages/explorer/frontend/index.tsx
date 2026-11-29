@@ -8,4 +8,17 @@ export default function apply(ctx: DashboardContext) {
     return <button type="button" className="flex w-full items-center gap-2 rounded-md border border-border bg-card p-3 text-left text-sm font-medium hover:bg-muted" onClick={() => data.onCreateTab?.("explorer", "文件浏览")}><FolderOpen size={16} />文件浏览</button>
   }, "explorer.tab-type", 20, "/chat")
   ctx.slot("chat.sidebar.tab-content", Explorer, "explorer.tab-content", 20, "/chat")
+  ctx.paletteCommand({
+    id: "explorer.open",
+    category: (lang) => (lang === "zh" ? "文件" : "Files"),
+    title: (lang) => (lang === "zh" ? "打开文件浏览标签页" : "Open File Explorer tab"),
+    keywords: ["explorer", "files", "workspace", "文件浏览", "目录"],
+    icon: FolderOpen,
+    run: ({ language }) => {
+      window.dispatchEvent(new CustomEvent("veloce:sidebar-open-tab", {
+        detail: { type: "explorer", label: language === "zh" ? "文件浏览" : "Explorer" },
+      }))
+    },
+    order: 37,
+  })
 }

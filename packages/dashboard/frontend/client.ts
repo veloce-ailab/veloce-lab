@@ -5,6 +5,8 @@ export { composerCommands, subscribeComposerCommands } from "./lib/composer-comm
 export type { DashboardComposerBlock, DashboardComposerCommand, DashboardComposerCommandContext } from "./lib/composer-commands"
 export { operationRenderers, operationRenderersRevision, registerOperationRenderer, resolveOperationRenderer, subscribeOperationRenderers } from "./lib/operation-renderers"
 export type { DashboardOperationDetailProps, DashboardOperationRenderer, DashboardOperationSnapshot } from "./lib/operation-renderers"
+export { paletteCommands, paletteCommandsRevision, registerPaletteCommand, subscribePaletteCommands } from "./lib/palette-commands"
+export type { DashboardPaletteCommand, DashboardPaletteCommandContext } from "./lib/palette-commands"
 // `export *` intentionally excludes `default`. Plugin bundles compiled from
 // JSX can still request React's default import, so expose it explicitly from
 // the shared runtime.

@@ -37,4 +37,17 @@ function TimelineTabContent(props: Record<string, unknown>) {
 export default function apply(ctx: DashboardContext) {
   ctx.slot("chat.sidebar.tab-types", TimelineTabType, "chat-timeline.tab-type", 25, "/chat")
   ctx.slot("chat.sidebar.tab-content", TimelineTabContent, "chat-timeline.tab-content", 25, "/chat")
+  ctx.paletteCommand({
+    id: "chat-timeline.open",
+    category: (lang) => (lang === "zh" ? "时间线" : "Timeline"),
+    title: (lang) => (lang === "zh" ? "打开运行时间线标签页" : "Open Run Timeline tab"),
+    keywords: ["timeline", "network", "waterfall", "operation", "llm", "时间线", "瀑布流"],
+    icon: Activity,
+    run: ({ language }) => {
+      window.dispatchEvent(new CustomEvent("veloce:sidebar-open-tab", {
+        detail: { type: "timeline", label: language === "zh" ? "时间线" : "Timeline" },
+      }))
+    },
+    order: 36,
+  })
 }

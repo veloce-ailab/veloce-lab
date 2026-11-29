@@ -1,8 +1,8 @@
-import { Bot, ChevronRight, Home, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon } from "lucide-react"
+import { ArrowRight, Bot, ChevronRight, Home, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Terminal } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { Link, useLocation, useNavigate } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -16,13 +16,18 @@ import { DashboardSlot } from "@/lib/slots"
 import {
   DashboardFrameOutlet,
   frameHome,
+  nav,
   navItemForPath,
   navItemLabel,
   navSections,
   pageForPath,
+  paletteCommands,
+  paletteCommandsRevision,
   subscribeExtensions,
+  subscribePaletteCommands,
   type DashboardNavItem,
   type DashboardNavSection,
+  type DashboardPaletteCommand,
 } from "@velocelab/dashboard/frontend"
 
 interface GlobalChatSession {
@@ -61,22 +66,102 @@ export default function ChatWorkspace() {
   const { language, t } = useI18n()
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false)
   const [globalSearch, setGlobalSearch] = useState("")
+  const [selectedPaletteIndex, setSelectedPaletteIndex] = useState(0)
+  const paletteRevision = useSyncExternalStore(subscribePaletteCommands, paletteCommandsRevision, paletteCommandsRevision)
+  const isCommandMode = globalSearch.trimStart().startsWith(">")
+  const commandQuery = isCommandMode ? globalSearch.trimStart().slice(1).trim().toLowerCase() : ""
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey
+      if (mod && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        setIsGlobalSearchOpen(true)
+      } else if (mod && event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault()
+        setGlobalSearch(">")
+        setIsGlobalSearchOpen(true)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [])
+
   const { data: globalSessions = EMPTY_GLOBAL_SESSIONS } = useQuery<GlobalChatSession[]>({
     queryKey: ["advanced-chat-global-session-search"],
-    enabled: isGlobalSearchOpen,
+    enabled: isGlobalSearchOpen && !isCommandMode,
     queryFn: async () => {
       const res = await api.get("/user/advanced-chat/sessions")
       return Array.isArray(res.data) ? res.data : []
     },
   })
   const filteredGlobalSessions = useMemo(() => {
+    if (isCommandMode) return []
     const query = globalSearch.trim().toLowerCase()
     return globalSessions.slice()
       .filter((session) => session.archived !== true && Number(session.archived) !== 1)
       .filter((session) => !query || (session.title || "").toLowerCase().includes(query))
       .sort((a, b) => Date.parse(b.updated_at || b.created_at || "") - Date.parse(a.updated_at || a.created_at || ""))
       .slice(0, 50)
-  }, [globalSearch, globalSessions])
+  }, [globalSearch, globalSessions, isCommandMode])
+
+  const resolvedCommands = useMemo(() => {
+    const resolveText = (value: string | ((lang: string) => string) | undefined) =>
+      typeof value === "function" ? value(language) : (value || "")
+    const registered = paletteCommands().filter((cmd) => !cmd.when || cmd.when({ pathname: location.pathname }))
+    const registeredPaths = new Set(registered.map((cmd) => cmd.path).filter(Boolean))
+    // Automatically expose every registered nav page as a navigation command too.
+    const navItems = [...nav("chat"), ...nav("settings")]
+    const autoNavCommands: DashboardPaletteCommand[] = []
+    for (const item of navItems) {
+      if (!item.path || registeredPaths.has(item.path)) continue
+      registeredPaths.add(item.path)
+      autoNavCommands.push({
+        id: `nav.${item.id}`,
+        category: language === "zh" ? "页面跳转" : "Navigate",
+        title: navItemLabel(item, t),
+        description: item.path,
+        icon: item.icon,
+        path: item.path,
+        order: 200,
+      })
+    }
+    const all = [...registered, ...autoNavCommands].map((cmd) => ({
+      command: cmd,
+      title: resolveText(cmd.title),
+      category: resolveText(cmd.category),
+      description: resolveText(cmd.description),
+    }))
+    if (!commandQuery) return all
+    return all.filter(({ command, title, category, description }) => {
+      const haystack = `${category} ${title} ${description} ${command.id} ${command.path || ""} ${(command.keywords || []).join(" ")}`.toLowerCase()
+      return haystack.includes(commandQuery)
+    })
+  }, [paletteRevision, language, location.pathname, t, commandQuery])
+
+  useEffect(() => {
+    setSelectedPaletteIndex(0)
+  }, [globalSearch, isGlobalSearchOpen])
+
+  const closeGlobalSearch = () => {
+    setIsGlobalSearchOpen(false)
+    setGlobalSearch("")
+  }
+
+  const executePaletteCommand = (cmd: DashboardPaletteCommand) => {
+    closeGlobalSearch()
+    if (cmd.run) {
+      void cmd.run({
+        language,
+        pathname: location.pathname,
+        navigate: (path) => navigate(path),
+        close: closeGlobalSearch,
+      })
+    }
+    if (cmd.path) {
+      navigate(cmd.path)
+    }
+  }
   const { data: settings, isLoading: isSettingsLoading } = useQuery<PublicSettings>({
     queryKey: ["public-settings"],
     queryFn: async () => {
@@ -150,27 +235,97 @@ export default function ChatWorkspace() {
       </SidebarInset>
       <Dialog open={isGlobalSearchOpen} onOpenChange={(open) => { setIsGlobalSearchOpen(open); if (!open) setGlobalSearch("") }}>
         <DialogContent className="max-h-[75vh] max-w-lg overflow-hidden p-0">
-          <DialogHeader className="border-b px-5 py-4 pr-12">
-            <DialogTitle>{language === "zh" ? "搜索会话" : "Search sessions"}</DialogTitle>
+          <DialogHeader className="border-b px-5 py-3.5 pr-12">
+            <DialogTitle className="flex items-center gap-2 text-sm">
+              {isCommandMode ? <Terminal size={15} className="text-primary" /> : <Search size={15} className="text-muted-foreground" />}
+              <span>
+                {isCommandMode
+                  ? (language === "zh" ? "命令面板" : "Command Palette")
+                  : (language === "zh" ? "搜索会话与命令" : "Search sessions & commands")}
+              </span>
+              <span className="ml-auto font-mono text-[11px] font-normal text-muted-foreground">
+                {isCommandMode ? "Enter" : "Ctrl+K · >"}
+              </span>
+            </DialogTitle>
           </DialogHeader>
           <div className="p-4">
             <Input
               autoFocus
               value={globalSearch}
               onChange={(event) => setGlobalSearch(event.target.value)}
-              placeholder={language === "zh" ? "搜索会话标题" : "Search session titles"}
-              aria-label={language === "zh" ? "搜索会话标题" : "Search session titles"}
-              className="h-10"
+              onKeyDown={(event) => {
+                const count = isCommandMode ? resolvedCommands.length : filteredGlobalSessions.length
+                if (count === 0) return
+                if (event.key === "ArrowDown") {
+                  event.preventDefault()
+                  setSelectedPaletteIndex((prev) => (prev + 1) % count)
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault()
+                  setSelectedPaletteIndex((prev) => (prev - 1 + count) % count)
+                } else if (event.key === "Enter") {
+                  event.preventDefault()
+                  if (isCommandMode) {
+                    const item = resolvedCommands[selectedPaletteIndex]
+                    if (item) executePaletteCommand(item.command)
+                  } else {
+                    const session = filteredGlobalSessions[selectedPaletteIndex]
+                    if (session) {
+                      navigate(`/chat/session/${encodeURIComponent(session.id)}`)
+                      closeGlobalSearch()
+                    }
+                  }
+                }
+              }}
+              placeholder={language === "zh" ? "搜索会话标题，或输入 > 执行命令" : "Search sessions, or type > for commands"}
+              aria-label={language === "zh" ? "搜索会话标题，或输入 > 执行命令" : "Search sessions, or type > for commands"}
+              className="h-10 font-mono text-sm"
             />
             <div className="mt-3 max-h-[48vh] overflow-y-auto rounded-md border p-1">
-              {filteredGlobalSessions.length === 0 ? (
+              {isCommandMode ? (
+                resolvedCommands.length === 0 ? (
+                  <div className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    {language === "zh" ? "没有匹配的命令" : "No matching commands"}
+                  </div>
+                ) : resolvedCommands.map(({ command, title, category, description }, idx) => {
+                  const Icon = command.icon || (command.path && !command.run ? ArrowRight : Terminal)
+                  const active = idx === selectedPaletteIndex
+                  return (
+                    <button
+                      key={command.id}
+                      type="button"
+                      onMouseEnter={() => setSelectedPaletteIndex(idx)}
+                      className={cn(
+                        "flex min-h-10 w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left transition-colors",
+                        active ? "bg-muted text-foreground" : "hover:bg-muted/60",
+                      )}
+                      onClick={() => executePaletteCommand(command)}
+                    >
+                      <Icon size={15} className="shrink-0 text-muted-foreground" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 truncate text-sm font-medium">
+                          {category && <span className="text-muted-foreground">{category}:</span>}
+                          <span className="truncate">{title}</span>
+                        </div>
+                        {description && <div className="truncate text-xs text-muted-foreground">{description}</div>}
+                      </div>
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {command.shortcut || (command.run ? (language === "zh" ? "执行" : "Run") : (language === "zh" ? "页面" : "Go"))}
+                      </span>
+                    </button>
+                  )
+                })
+              ) : filteredGlobalSessions.length === 0 ? (
                 <div className="px-3 py-10 text-center text-sm text-muted-foreground">{language === "zh" ? "没有找到会话" : "No sessions found"}</div>
-              ) : filteredGlobalSessions.map((session) => (
+              ) : filteredGlobalSessions.map((session, idx) => (
                 <button
                   key={session.id}
                   type="button"
-                  className="flex min-h-10 w-full items-center rounded px-2 text-left hover:bg-muted"
-                  onClick={() => { navigate(`/chat/session/${encodeURIComponent(session.id)}`); setIsGlobalSearchOpen(false); setGlobalSearch("") }}
+                  onMouseEnter={() => setSelectedPaletteIndex(idx)}
+                  className={cn(
+                    "flex min-h-10 w-full items-center rounded px-2 text-left transition-colors",
+                    idx === selectedPaletteIndex ? "bg-muted text-foreground" : "hover:bg-muted/60",
+                  )}
+                  onClick={() => { navigate(`/chat/session/${encodeURIComponent(session.id)}`); closeGlobalSearch() }}
                 >
                   <span className="truncate text-sm font-medium">{session.title || (language === "zh" ? "未命名会话" : "Untitled session")}</span>
                 </button>

@@ -1,12 +1,13 @@
 import { createElement, useSyncExternalStore, type ComponentType } from "react"
 import { Navigate, Route, Routes } from "react-router-dom"
 import { dashboardSlots, type DashboardSlotName } from "@/lib/slots"
-import type { DashboardContext as DashboardContextType, DashboardPlugin, DashboardRoute, DashboardFrame, DashboardPage, DashboardNavItem, DashboardNavGroup, DashboardNavSection, DashboardComposerCommand, DashboardOperationRenderer } from "./runtime"
+import type { DashboardContext as DashboardContextType, DashboardPlugin, DashboardRoute, DashboardFrame, DashboardPage, DashboardNavItem, DashboardNavGroup, DashboardNavSection, DashboardComposerCommand, DashboardOperationRenderer, DashboardPaletteCommand } from "./runtime"
 import { registerComposerCommand } from "./lib/composer-commands"
 import { registerOperationRenderer } from "./lib/operation-renderers"
+import { registerPaletteCommand } from "./lib/palette-commands"
 
 export type { DashboardRoute, DashboardFrame, DashboardPage, DashboardNavItem, DashboardNavGroup, DashboardNavSection }
-export interface DashboardExtensionApi { route(route: DashboardRoute): () => void; frame(frame: DashboardFrame): () => void; page(page: DashboardPage): () => void; nav(item: DashboardNavItem): () => void; slot(name: DashboardSlotName, component: ComponentType<Record<string, unknown>>, id: string, order?: number, scope?: string): () => void; composerCommand(command: DashboardComposerCommand): () => void; operationRenderer<TInput = unknown, TOutput = unknown>(renderer: DashboardOperationRenderer<TInput, TOutput>): () => void }
+export interface DashboardExtensionApi { route(route: DashboardRoute): () => void; frame(frame: DashboardFrame): () => void; page(page: DashboardPage): () => void; nav(item: DashboardNavItem): () => void; slot(name: DashboardSlotName, component: ComponentType<Record<string, unknown>>, id: string, order?: number, scope?: string): () => void; composerCommand(command: DashboardComposerCommand): () => void; operationRenderer<TInput = unknown, TOutput = unknown>(renderer: DashboardOperationRenderer<TInput, TOutput>): () => void; paletteCommand(command: DashboardPaletteCommand): () => void }
 
 interface DashboardExtensionStore {
   routes: DashboardRoute[]
@@ -50,6 +51,7 @@ export const dashboardExtension: DashboardExtensionApi = {
   slot(name, component, id, order = 0, scope) { return dashboardSlots.register({ id, slot: name, component, order, scope }) },
   composerCommand(command) { return registerComposerCommand(command) },
   operationRenderer(renderer) { return registerOperationRenderer(renderer) },
+  paletteCommand(command) { return registerPaletteCommand(command) },
 }
 export class DashboardContext implements DashboardContextType {
   private readonly effects: Array<() => void | Promise<void>> = []
@@ -63,6 +65,11 @@ export class DashboardContext implements DashboardContextType {
   composerCommand(command: DashboardComposerCommand) { this.track(this.api.composerCommand(command)) }
   operationRenderer<TInput = unknown, TOutput = unknown>(renderer: DashboardOperationRenderer<TInput, TOutput>) {
     const dispose = this.api.operationRenderer(renderer)
+    this.track(dispose)
+    return dispose
+  }
+  paletteCommand(command: DashboardPaletteCommand) {
+    const dispose = this.api.paletteCommand(command)
     this.track(dispose)
     return dispose
   }

@@ -106,6 +106,27 @@ export interface DashboardOperationRenderer<TInput = unknown, TOutput = unknown>
   detailMode?: "inline" | "dialog"
   DetailComponent?: ComponentType<DashboardOperationDetailProps<TInput, TOutput>>
 }
+export interface DashboardPaletteCommandContext {
+  language: string
+  pathname: string
+  navigate: (path: string) => void
+  close: () => void
+}
+export interface DashboardPaletteCommand {
+  id: string
+  title: string | ((language: string) => string)
+  category?: string | ((language: string) => string)
+  description?: string | ((language: string) => string)
+  keywords?: string[]
+  shortcut?: string
+  icon?: DashboardIconComponent
+  /** Navigate to this route when executed. */
+  path?: string
+  /** Execute custom code when selected. */
+  run?: (context: DashboardPaletteCommandContext) => void | Promise<void>
+  when?: (context: { pathname: string }) => boolean
+  order?: number
+}
 export type DashboardSlotName = string
 export interface DashboardExtensionApi {
   route(route: DashboardRoute): () => void
@@ -117,6 +138,7 @@ export interface DashboardExtensionApi {
   slot(name: DashboardSlotName, component: ComponentType<Record<string, unknown>>, id: string, order?: number, scope?: string): () => void
   composerCommand(command: DashboardComposerCommand): () => void
   operationRenderer<TInput = unknown, TOutput = unknown>(renderer: DashboardOperationRenderer<TInput, TOutput>): () => void
+  paletteCommand(command: DashboardPaletteCommand): () => void
 }
 export interface DashboardContext extends DashboardExtensionApi {
   readonly data: Record<string, unknown>

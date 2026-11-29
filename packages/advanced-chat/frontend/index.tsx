@@ -8,7 +8,7 @@ import AdvancedChatManagement from "./pages/AdvancedChatManagement";
 import AssistantSettings from "./pages/AssistantSettings";
 import ConnectorCredentials from "./pages/ConnectorCredentials";
 import { Navigate, type DashboardContext } from "@velocelab/dashboard/frontend";
-import { Bot, KeyRound, LayoutGrid, MessageSquare, MessagesSquare } from "lucide-react";
+import { Bot, KeyRound, LayoutGrid, MessageSquare, MessagesSquare, Plus, RefreshCw, Settings } from "lucide-react";
 import { registerBuiltinOperationRenderers } from "./lib/operation-renderers";
 
 const AdvancedChatRedirect = () => <Navigate to="/settings/chat" replace />;
@@ -16,6 +16,35 @@ const DevicesRedirect = () => <Navigate to="/settings/devices" replace />;
 
 export function apply(ctx: DashboardContext) {
   registerBuiltinOperationRenderers(ctx);
+
+  // Built-in palette commands (both page navigation and executable actions).
+  ctx.paletteCommand({
+    id: "chat.new-session",
+    category: (lang) => (lang === "zh" ? "聊天" : "Chat"),
+    title: (lang) => (lang === "zh" ? "新建会话" : "New chat session"),
+    keywords: ["new", "chat", "session", "新建", "对话"],
+    icon: Plus,
+    path: "/chat",
+    order: 10,
+  });
+  ctx.paletteCommand({
+    id: "chat.open-settings",
+    category: (lang) => (lang === "zh" ? "导航" : "Navigate"),
+    title: (lang) => (lang === "zh" ? "打开设置" : "Open settings"),
+    keywords: ["settings", "config", "设置"],
+    icon: Settings,
+    path: "/settings/chat",
+    order: 20,
+  });
+  ctx.paletteCommand({
+    id: "app.reload",
+    category: (lang) => (lang === "zh" ? "系统" : "System"),
+    title: (lang) => (lang === "zh" ? "重新加载页面" : "Reload window"),
+    keywords: ["reload", "refresh", "刷新"],
+    icon: RefreshCw,
+    run: () => window.location.reload(),
+    order: 90,
+  });
   // This plugin owns the chat frame: the chrome around every `/chat/*` page.
   // Everything inside it, the chat page included, is a contributed page, so a
   // package that adds a chat capability only registers a page and a menu entry.

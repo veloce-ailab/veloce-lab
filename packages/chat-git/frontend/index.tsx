@@ -840,6 +840,19 @@ function GitTabContent(props: Record<string, unknown>) {
 export default function apply(ctx: DashboardContext) {
   ctx.slot("chat.sidebar.tab-types", GitTabType, "chat-git.tab-type", 15, "/chat")
   ctx.slot("chat.sidebar.tab-content", GitTabContent, "chat-git.tab-content", 15, "/chat")
+  ctx.paletteCommand({
+    id: "chat-git.open",
+    category: (lang) => (lang === "zh" ? "源代码管理" : "Source Control"),
+    title: (lang) => (lang === "zh" ? "打开源代码管理标签页" : "Open Source Control tab"),
+    keywords: ["git", "source control", "commit", "diff", "源代码管理", "提交", "分支"],
+    icon: GitBranch,
+    run: ({ language }) => {
+      window.dispatchEvent(new CustomEvent("veloce:sidebar-open-tab", {
+        detail: { type: "git", label: language === "zh" ? "源代码管理" : "Source Control" },
+      }))
+    },
+    order: 35,
+  })
 }
 
 function normalizeConnectorTaskStatus(value: unknown): ConnectorTaskStatus {

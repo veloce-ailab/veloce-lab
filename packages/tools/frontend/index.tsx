@@ -9,4 +9,13 @@ export default function apply(ctx: DashboardContext) {
     component: ToolsSettings,
     nav: { id: "settings-tools", labelKey: "tools.title", icon: Wrench, order: 55, scope: "settings", group: { id: "general", labelKey: "settings.group.general", order: 10 } },
   })
+  ctx.paletteCommand({
+    id: "tools.manage",
+    category: (lang) => (lang === "zh" ? "工具" : "Tools"),
+    title: (lang) => (lang === "zh" ? "管理已注册聊天工具" : "Manage registered chat tools"),
+    keywords: ["tools", "plugins", "enable", "disable", "工具管理"],
+    icon: Wrench,
+    path: "/settings/tools",
+    order: 45,
+  })
 }
