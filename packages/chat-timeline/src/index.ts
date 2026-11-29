@@ -173,7 +173,7 @@ export function apply(ctx: Context) {
 
   const requireUser = (session: Session): { id: number } | undefined => {
     const current = session.properties.user as { id?: number } | undefined;
-    if (!current?.id) {
+    if (current?.id === undefined) {
       session.status = 401;
       session.respond({ error: "unauthorized" }, "json");
       return undefined;

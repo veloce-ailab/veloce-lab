@@ -62,7 +62,7 @@ export function apply(ctx: Context, pluginConfig: CacheConfig) {
       store.delete(key);
     },
     async acquireUserBillingLock(userId) {
-      if (!userId) return () => {};
+      if (userId === undefined || userId === null) return () => {};
       const previous = billingLocks.get(userId);
       if (previous) await previous;
       let release!: () => void;
@@ -78,7 +78,7 @@ export function apply(ctx: Context, pluginConfig: CacheConfig) {
       };
     },
     storeUserBillingBalance(userId, balance) {
-      if (userId) {
+      if (userId !== undefined && userId !== null) {
         store.set(`veloce:billing:user:${userId}:balance`, {
           value: balance,
           expiresAt: billingBalanceTtlMs > 0 ? Date.now() + billingBalanceTtlMs : undefined,
@@ -86,7 +86,7 @@ export function apply(ctx: Context, pluginConfig: CacheConfig) {
       }
     },
     invalidateUserBillingBalance(userId) {
-      if (userId) {
+      if (userId !== undefined && userId !== null) {
         store.delete(`veloce:billing:user:${userId}:balance`);
       }
     },

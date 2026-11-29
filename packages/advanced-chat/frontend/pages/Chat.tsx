@@ -7929,7 +7929,7 @@ function normalizeMessage(value: unknown): ChatMessage | null {
   const calls = records.length ? records.flatMap((record) => record.kind === "tool_call" ? [record.tool_call] : []) : normalizeToolCalls(value.tool_calls)
   return {
     id: typeof value.id === "string" && value.id ? value.id : createID(),
-    user_id: Number(value.user_id || 0) || undefined,
+    user_id: value.user_id !== undefined && value.user_id !== null && value.user_id !== "" && Number.isFinite(Number(value.user_id)) ? Number(value.user_id) : undefined,
     role: value.role,
     content: value.content,
     content_parts: parts,

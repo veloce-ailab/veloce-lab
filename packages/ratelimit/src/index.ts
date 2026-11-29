@@ -175,7 +175,8 @@ export function apply(ctx: Context, pluginConfig: RateLimitConfig) {
     },
     allowUserChannel(userId, channel) {
       if (
-        !userId ||
+        userId === undefined ||
+        userId === null ||
         !channel?.id ||
         !channel.rate_limit_enabled ||
         channel.rate_limit_requests_per_minute <= 0

@@ -24,6 +24,7 @@ export const depend = ["database", "dashboard"];
 export const provide = ["user"];
 export const sessionCookieName = "veloce_session";
 const sessionLifetimeSeconds = 7 * 24 * 60 * 60;
+export const ROOT_USER_ID = 0;
 export const USER_PERMISSION_LEVEL = 10;
 export const ADMIN_PERMISSION_LEVEL = 100;
 
@@ -43,13 +44,32 @@ export interface UserService {
 }
 
 /**
- * The session user when `@velocelab/auth` is not enabled: the deployment has no
- * accounts to resolve, so every request runs as this built-in default user. It
- * keeps `id: 0` — outside the range of any real row, so its data stays separate
- * — and it administers the deployment, because otherwise nothing that requires
- * an administrator (channels, models, providers) could be configured at all.
+ * Fallback representation of the built-in superuser (`uid = 0`).
+ *
+ * Like Unix `root`, `uid = 0` is a real account row in `users` with
+ * `is_admin: true`, `permission_level: 100`, and an empty `password_hash` by
+ * default (so it cannot sign in with a password until an administrator sets
+ * one). When `@velocelab/auth` is not enabled, every request automatically
+ * runs as `uid = 0`.
  */
-const defaultUser = { id: 0, is_admin: true } as User;
+const defaultUser: User = {
+  id: ROOT_USER_ID,
+  username: "root",
+  email: "root@localhost",
+  phone: null,
+  oidc_sub: null,
+  password_hash: "",
+  email_verified: true,
+  avatar_url: "",
+  balance: "0",
+  group_id: 0,
+  referral_code: null,
+  referrer_id: null,
+  is_admin: true,
+  permission_level: ADMIN_PERMISSION_LEVEL,
+  created_at: "",
+  updated_at: "",
+};
 declare module "yumeri" {
   interface Components {
     user: UserService;
@@ -129,6 +149,35 @@ export async function apply(ctx: Context) {
       return db.selectOne("users", { id });
     },
   };
+  const ensureRootUser = async () => {
+    const existing = await users.findById(ROOT_USER_ID);
+    if (existing) {
+      if (!existing.is_admin || Number(existing.permission_level ?? 0) < ADMIN_PERMISSION_LEVEL) {
+        return (await users.update(ROOT_USER_ID, {
+          is_admin: true,
+          permission_level: ADMIN_PERMISSION_LEVEL,
+        })) ?? existing;
+      }
+      return existing;
+    }
+    const now = new Date().toISOString();
+    const rootUsernameTaken = await db.selectOne("users", { username: "root" });
+    const rootEmailTaken = await db.selectOne("users", { email: "root@localhost" });
+    const username = rootUsernameTaken ? "root-0" : "root";
+    const email = rootEmailTaken ? "root-0@localhost" : "root@localhost";
+    try {
+      return await db.create("users", {
+        ...defaultUser,
+        username,
+        email,
+        created_at: now,
+        updated_at: now,
+      });
+    } catch {
+      return (await users.findById(ROOT_USER_ID)) ?? defaultUser;
+    }
+  };
+  await ensureRootUser();
   const sessionTokens = (session: Session) => {
     const parts = String(session.client.req?.headers.authorization ?? "").trim().split(/\s+/);
     const bearer = parts.length === 2 && parts[0].toLowerCase() === "bearer" ? parts[1] : "";
@@ -200,7 +249,7 @@ export async function apply(ctx: Context) {
           }
         }
       }
-      return authEnabled() ? undefined : defaultUser;
+      return authEnabled() ? undefined : ((await users.findById(ROOT_USER_ID)) ?? defaultUser);
     },
   };
   ctx.registerComponent("user", service);
@@ -218,6 +267,10 @@ export async function apply(ctx: Context) {
       await next();
     },
   );
+  const sanitizeUser = (user: User) => {
+    const { password_hash, ...rest } = user;
+    return { ...rest, has_password: Boolean(password_hash) };
+  };
   ctx
     .route("/api/user/me")
     .methods("GET", "PUT")
@@ -225,13 +278,13 @@ export async function apply(ctx: Context) {
       const current =
         (session.properties.user as User | undefined) ??
         (await service.current(session));
-      if (!current && ctx.component.auth) {
+      if (!current) {
         session.status = 401;
         session.respond({ error: "Authorization is required" }, "json");
         return;
       }
       if ((session.client.req?.method ?? "GET").toUpperCase() === "GET") {
-        session.respond(current, "json");
+        session.respond(sanitizeUser(current), "json");
         return;
       }
       const input = (await session.parseRequestBody()) as Record<string, unknown>;
@@ -244,8 +297,8 @@ export async function apply(ctx: Context) {
         updates.phone = input.phone.trim().slice(0, 40) || null;
       if (typeof input.avatar_url === "string")
         updates.avatar_url = input.avatar_url.trim().slice(0, 500);
-      const updated = await users.update(current.id, updates);
-      session.respond(updated ?? current, "json");
+      const updated = Object.keys(updates).length ? await users.update(current.id, updates) : current;
+      session.respond(sanitizeUser(updated ?? current), "json");
   });
   await db.extend("check_in_records", {
     id: { type: "integer", autoIncrement: true },

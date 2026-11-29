@@ -37,6 +37,7 @@ interface Account {
   email: string
   is_admin: boolean
   permission_level: number
+  has_password?: boolean
   avatar_url?: string
   created_at?: string
   providers?: string[]
@@ -47,6 +48,8 @@ interface AccountsResponse {
   total: number
   /** Id of the account named in the plugin configuration; it is re-promoted on every start. */
   configured: number
+  /** Id of the built-in superuser (`uid = 0`). */
+  builtin?: number
 }
 
 interface Draft {
@@ -56,6 +59,7 @@ interface Draft {
   password: string
   is_admin: boolean
   permission_level: number
+  has_password?: boolean
 }
 
 const emptyDraft: Draft = { username: "", email: "", password: "", is_admin: false, permission_level: 10 }
@@ -65,6 +69,7 @@ const errorKeys: Record<string, string> = {
   invalid: "auth.users.errorInvalid",
   duplicate: "auth.users.errorDuplicate",
   configured: "auth.users.errorConfigured",
+  builtin: "auth.users.errorBuiltin",
   self: "auth.users.errorSelf",
   not_found: "auth.users.errorNotFound",
   forbidden: "auth.users.errorForbidden",
@@ -88,7 +93,8 @@ export default function UsersSettings() {
     queryFn: async () => (await api.get("/auth/users")).data,
   })
   const accounts = query.data?.users ?? []
-  const configured = query.data?.configured ?? 0
+  const configured = query.data?.configured ?? -1
+  const builtin = query.data?.builtin ?? 0
 
   const visible = useMemo(() => {
     const needle = search.trim().toLowerCase()
@@ -109,7 +115,7 @@ export default function UsersSettings() {
     if (!draft) return
     setSaving(true)
     try {
-      if (draft.id) {
+      if (draft.id !== undefined) {
         await api.post("/auth/users/update", {
           id: draft.id,
           username: draft.username,
@@ -161,7 +167,7 @@ export default function UsersSettings() {
       draft.email.includes("@") &&
       Number.isInteger(draft.permission_level) && draft.permission_level >= 10 && draft.permission_level <= 100 &&
       (draft.is_admin ? draft.permission_level === 100 : draft.permission_level < 100) &&
-      (draft.id ? draft.password.length === 0 || draft.password.length >= 8 : draft.password.length >= 8),
+      (draft.id !== undefined ? draft.password.length === 0 || draft.password.length >= 8 : draft.password.length >= 8),
   )
 
   return (
@@ -215,7 +221,16 @@ export default function UsersSettings() {
                   {visible.map((account) => (
                     <TableRow key={account.id}>
                       <TableCell>
-                        <div className="font-medium">{account.username}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                          <span>{account.username}</span>
+                          <span className="font-mono text-[11px] font-normal text-muted-foreground">#{account.id}</span>
+                          {account.id === builtin && (
+                            <Badge variant="outline" className="text-[11px]">{t("auth.users.builtinSuperuser")}</Badge>
+                          )}
+                          {account.has_password === false && (
+                            <Badge variant="secondary" className="text-[11px]">{t("auth.users.noPassword")}</Badge>
+                          )}
+                        </div>
                         <div className="text-xs text-muted-foreground">{account.email}</div>
                       </TableCell>
                       <TableCell>
@@ -245,6 +260,7 @@ export default function UsersSettings() {
                                 password: "",
                                 is_admin: account.is_admin,
                                 permission_level: account.permission_level ?? (account.is_admin ? 100 : 10),
+                                has_password: account.has_password,
                               })
                             }
                           >
@@ -254,7 +270,7 @@ export default function UsersSettings() {
                             variant="ghost"
                             size="icon"
                             title={t("auth.users.remove")}
-                            disabled={account.id === configured}
+                            disabled={account.id === builtin || account.id === configured}
                             onClick={() => void remove(account)}
                           >
                             <Trash2 size={16} />
@@ -273,7 +289,7 @@ export default function UsersSettings() {
       <Dialog open={Boolean(draft)} onOpenChange={(open) => { if (!open) setDraft(null) }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{draft?.id ? t("auth.users.edit") : t("auth.users.create")}</DialogTitle>
+            <DialogTitle>{draft?.id !== undefined ? t("auth.users.edit") : t("auth.users.create")}</DialogTitle>
             <DialogDescription>{t("auth.users.adminHint")}</DialogDescription>
           </DialogHeader>
           {draft && (
@@ -300,7 +316,7 @@ export default function UsersSettings() {
                 <Input
                   id="account-password"
                   type="password"
-                  placeholder={draft.id ? t("auth.users.passwordKeep") : ""}
+                  placeholder={draft.id !== undefined ? (draft.has_password === false ? t("auth.users.passwordEnableLogin") : t("auth.users.passwordKeep")) : ""}
                   value={draft.password}
                   onChange={(event) => setDraft({ ...draft, password: event.target.value })}
                 />
@@ -312,6 +328,7 @@ export default function UsersSettings() {
                 </div>
                 <Switch
                   checked={draft.is_admin}
+                  disabled={draft.id === builtin || draft.id === configured}
                   onCheckedChange={(checked) => setDraft({ ...draft, is_admin: checked, permission_level: checked ? 100 : Math.min(draft.permission_level, 99) })}
                 />
               </div>
@@ -325,7 +342,7 @@ export default function UsersSettings() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setDraft(null)}>{t("auth.users.cancel")}</Button>
             <Button disabled={!canSubmit || saving} onClick={() => void submit()}>
-              {draft?.id ? t("auth.users.save") : t("auth.users.createAction")}
+              {draft?.id !== undefined ? t("auth.users.save") : t("auth.users.createAction")}
             </Button>
           </DialogFooter>
         </DialogContent>

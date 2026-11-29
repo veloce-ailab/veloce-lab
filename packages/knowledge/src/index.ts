@@ -584,7 +584,7 @@ export async function apply(ctx: Context, cfg: KnowledgeConfig) {
             user_id: userId,
           })
         : undefined;
-      if (!row || !userId) {
+      if (!row || userId === undefined) {
         s.status = 404;
         s.respond({ error: "Document not found" }, "json");
         return;
@@ -644,7 +644,7 @@ export async function apply(ctx: Context, cfg: KnowledgeConfig) {
             user_id: userId,
           })
         : undefined;
-      if (!row || !userId) {
+      if (!row || userId === undefined) {
         s.status = 404;
         s.respond({ error: "Document not found" }, "json");
         return;

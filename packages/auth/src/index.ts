@@ -136,11 +136,11 @@ export function sanitizeNext(value: string | null | undefined) {
 }
 
 /** A user as the management API may show one: never the password hash. */
-export type PublicUser = Omit<User, "password_hash">;
+export type PublicUser = Omit<User, "password_hash"> & { has_password: boolean };
 
 function publicUser(user: User): PublicUser {
   const { password_hash, ...rest } = user;
-  return rest;
+  return { ...rest, has_password: Boolean(password_hash) };
 }
 
 function normalizePermissionLevel(value: unknown, fallback: number): number {
@@ -225,8 +225,11 @@ export async function apply(ctx: Context, config: AuthConfig) {
         email: { zh: "邮箱", en: "Email", ja: "メールアドレス" },
         password: { zh: "密码", en: "Password", ja: "パスワード" },
         passwordKeep: { zh: "留空表示不修改", en: "Leave blank to keep the current one", ja: "空欄のままにすると変更しません" },
+        passwordEnableLogin: { zh: "留空保持无密码（不可登录），设置密码后可登录", en: "Leave blank to keep login disabled, or set a password to enable login", ja: "空欄のままにするとログイン不可を維持します" },
         admin: { zh: "管理员", en: "Administrator", ja: "管理者" },
         member: { zh: "普通用户", en: "Member", ja: "一般ユーザー" },
+        builtinSuperuser: { zh: "内置超级用户", en: "Built-in superuser", ja: "組み込みスーパーユーザー" },
+        noPassword: { zh: "未设密码 · 不可登录", en: "No password · login disabled", ja: "パスワード未設定・ログイン不可" },
         adminHint: { zh: "管理员可以看到并修改实例的每一项配置。", en: "Administrators can see and change every setting on the instance.", ja: "管理者はインスタンスのすべての設定を閲覧・変更できます。" },
         permission: { zh: "权限等级数字", en: "Permission level", ja: "権限レベル" },
         permissionHint: { zh: "普通用户请输入 10 到 99 的整数；管理员固定为 100。数值越大，可访问的功能越多。", en: "Enter an integer from 10 to 99 for a regular user. Administrators are fixed at 100. Higher values unlock more features.", ja: "一般ユーザーは 10 から 99 の整数を入力してください。管理者は 100 固定です。値が大きいほど多くの機能を利用できます。" },
@@ -238,6 +241,7 @@ export async function apply(ctx: Context, config: AuthConfig) {
         errorInvalid: { zh: "请检查用户名、邮箱、密码和权限等级。密码至少 8 位，普通用户等级为 10 到 99 的整数，管理员固定为 100。", en: "Check the username, email, password and permission level. Passwords need at least 8 characters; regular users use integer levels 10–99 and administrators are fixed at 100.", ja: "ユーザー名、メール、パスワード、権限レベルを確認してください。パスワードは8文字以上、一般ユーザーは10から99の整数、管理者は100固定です。" },
         errorDuplicate: { zh: "用户名或邮箱已被占用。", en: "That username or email is already taken.", ja: "そのユーザー名またはメールは既に使われています。" },
         errorConfigured: { zh: "这是配置里指定的管理员账号,不能删除或降级。", en: "This is the administrator named in the configuration; it cannot be deleted or demoted.", ja: "設定で指定された管理者アカウントのため、削除も降格もできません。" },
+        errorBuiltin: { zh: "内置超级用户 (uid=0) 不能删除或降级。", en: "The built-in superuser (uid=0) cannot be deleted or demoted.", ja: "組み込みスーパーユーザー (uid=0) は削除も降格もできません。" },
         errorSelf: { zh: "不能删除当前登录的账号。", en: "You cannot delete the account you are signed in as.", ja: "ログイン中のアカウントは削除できません。" },
         errorNotFound: { zh: "账号不存在。", en: "That account does not exist.", ja: "そのアカウントは存在しません。" },
         errorForbidden: { zh: "需要管理员权限。", en: "Administrator access is required.", ja: "管理者権限が必要です。" },
@@ -472,7 +476,7 @@ export async function apply(ctx: Context, config: AuthConfig) {
     .methods("GET")
     .action(async (session: Session, query: URLSearchParams) => {
       const caller = session.properties.user as User | undefined;
-      if (!caller?.id) {
+      if (caller?.id === undefined) {
         session.status = 401;
         session.respond({ error: "unauthorized" }, "json");
         return;
@@ -490,7 +494,7 @@ export async function apply(ctx: Context, config: AuthConfig) {
     .methods("GET")
     .action((session: Session) => {
       const caller = session.properties.user as User | undefined;
-      if (!caller?.id) {
+      if (caller?.id === undefined) {
         session.status = 401;
         session.respond({ error: "unauthorized" }, "json");
         return;
@@ -505,7 +509,7 @@ export async function apply(ctx: Context, config: AuthConfig) {
       const body = await readBody(session);
       const userId = Number(body?.userId ?? caller?.id ?? 0);
       const identityId = Number(body?.identityId ?? 0);
-      if (!caller?.id) {
+      if (caller?.id === undefined) {
         session.status = 401;
         session.respond({ error: "unauthorized" }, "json");
         return;
@@ -557,7 +561,7 @@ export async function apply(ctx: Context, config: AuthConfig) {
         const identifier = String(body.identifier ?? "").trim();
         const suppliedPassword = String(body.password ?? "");
         const user = await userService.findByIdentifier(identifier);
-        if (!user || !bcrypt.compareSync(suppliedPassword, user.password_hash))
+        if (!user || !user.password_hash || !bcrypt.compareSync(suppliedPassword, user.password_hash))
           throw Error("invalid username/email or password");
         await establishSession(session, user, { responseMode: "json" });
       } catch (error) {
@@ -671,7 +675,8 @@ export async function apply(ctx: Context, config: AuthConfig) {
         {
           users: matched.sort((left, right) => Number(right.is_admin) - Number(left.is_admin) || left.id - right.id),
           total: rows.length,
-          configured: administrator?.id ?? 0,
+          configured: administrator?.id ?? -1,
+          builtin: 0,
         },
         "json",
       );
@@ -733,7 +738,14 @@ export async function apply(ctx: Context, config: AuthConfig) {
         session.respond({ error: "invalid" }, "json");
         return;
       }
-      const target = await userService.findById(Number(body.id ?? 0));
+      const rawId = body.id;
+      const id = rawId === undefined || rawId === null || rawId === "" ? Number.NaN : Number(rawId);
+      if (!Number.isInteger(id) || id < 0) {
+        session.status = 400;
+        session.respond({ error: "invalid" }, "json");
+        return;
+      }
+      const target = await userService.findById(id);
       if (!target) {
         session.status = 404;
         session.respond({ error: "not_found" }, "json");
@@ -786,9 +798,14 @@ export async function apply(ctx: Context, config: AuthConfig) {
         }
         updates.password_hash = bcrypt.hashSync(secret, bcrypt.genSaltSync(10));
       }
-      // The configured account is re-promoted on the next start, so demoting it
-      // would look like it took and quietly undo itself; refuse instead.
+      // The built-in superuser (uid=0) and the configured administrator account
+      // cannot be demoted; refuse explicitly instead of silently reverting.
       if (typeof body.is_admin === "boolean" && body.is_admin !== target.is_admin) {
+        if (target.id === 0 && body.is_admin === false) {
+          session.status = 409;
+          session.respond({ error: "builtin" }, "json");
+          return;
+        }
         if (target.id === administrator?.id && body.is_admin === false) {
           session.status = 409;
           session.respond({ error: "configured" }, "json");
@@ -809,10 +826,16 @@ export async function apply(ctx: Context, config: AuthConfig) {
       const caller = requireAdmin(session);
       if (!caller) return;
       const body = await readBody(session);
-      const id = Number(body?.id ?? 0);
-      if (!body || !id) {
+      const rawId = body?.id;
+      const id = rawId === undefined || rawId === null || rawId === "" ? Number.NaN : Number(rawId);
+      if (!body || !Number.isInteger(id) || id < 0) {
         session.status = 400;
         session.respond({ error: "invalid" }, "json");
+        return;
+      }
+      if (id === 0) {
+        session.status = 409;
+        session.respond({ error: "builtin" }, "json");
         return;
       }
       if (id === caller.id) {
@@ -844,7 +867,7 @@ export async function apply(ctx: Context, config: AuthConfig) {
     "authentication",
     async (session: Session, next: () => Promise<void>) => {
       const pathname = session.pathname || "/";
-      const user = await resolveUser(session);
+      const user = (session.properties.user as User | undefined) ?? (await resolveUser(session));
       if (user) {
         session.properties.user = user;
         await next();
