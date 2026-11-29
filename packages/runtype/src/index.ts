@@ -12,6 +12,7 @@
 // Both are per session and both are contributed by a context provider, which is
 // evaluated for every request. That is also what keeps them present after the
 // transcript is compacted: compaction trims messages, the provider is rebuilt.
+import { randomUUID } from "node:crypto";
 import { Context, Database, Schema, Session } from "yumeri";
 import type {
   AdvancedChatService,
@@ -247,6 +248,90 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
   };
 
   /**
+   * Emit a first-class Operation for plan/goal lifecycle transitions.
+   * - When a run is active, dispatches into the live run so it streams in-place.
+   * - Otherwise persists an operation-only checkpoint message on the session so
+   *   the transition is visible in the conversation timeline without adding a
+   *   fake user/assistant chat turn.
+   */
+  const recordOperation = async (
+    userId: number,
+    sessionId: string,
+    op: {
+      type: string;
+      source: "user" | "model" | "system";
+      status: string;
+      title: string;
+      input?: Record<string, unknown>;
+      output?: Record<string, unknown>;
+      runId?: string;
+    },
+  ) => {
+    const now = new Date().toISOString();
+    const operation = {
+      id: `op_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      type: op.type,
+      source: op.source,
+      sourceId: "runtype",
+      round: 1,
+      status: op.status,
+      title: op.title,
+      input: op.input ?? {},
+      output: op.output ?? {},
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (op.runId || (await sessionBusy(userId, sessionId))) {
+      await chat.dispatchOperation(
+        op.runId ? { runId: op.runId } : { sessionId },
+        {
+          id: operation.id,
+          type: operation.type,
+          source: operation.source,
+          sourceId: operation.sourceId,
+          title: operation.title,
+          input: { ...(op.input ?? {}), ...(op.output ?? {}) },
+        },
+      ).catch(() => undefined);
+      return operation;
+    }
+
+    const sessionRow = await db.selectOne("advanced_chat_sessions", {
+      id: sessionId,
+      user_id: userId,
+    });
+    if (!sessionRow) return operation;
+
+    const existingMessages = (await db.select("advanced_chat_messages", {
+      session_id: sessionId,
+      user_id: userId,
+    })) as Array<{ sort_order?: number }>;
+    const nextOrder = existingMessages.reduce((max, item) => Math.max(max, Number(item.sort_order ?? 0) + 1), 0);
+    const records = [
+      { id: `rec_${randomUUID().replace(/-/g, "").slice(0, 12)}`, kind: "operation", round: 1, operation },
+    ];
+    await db.create("advanced_chat_messages", {
+      id: `acm_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      session_id: sessionId,
+      user_id: userId,
+      role: "assistant",
+      content: "",
+      content_parts: "[]",
+      records: JSON.stringify(records),
+      tool_calls: "[]",
+      input_tokens: 0,
+      output_tokens: 0,
+      cached_input_tokens: 0,
+      sort_order: nextOrder,
+      created_at: now,
+      updated_at: now,
+    } as any).catch(() => undefined);
+    await db.update("advanced_chat_sessions", { id: sessionId, user_id: userId }, { updated_at: now }).catch(() => undefined);
+    return operation;
+  };
+
+  /**
    * A new turn in the conversation, started by the server. It carries only the
    * message: the history, the agent and the model all come from the session, the
    * same way they would for a message the user typed.
@@ -308,6 +393,14 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
     // The user may have completed, edited or cleared the goal in the meantime.
     const latest = await stateOf(userId, sessionId);
     if (!latest.goal.trim() || latest.goalDone) return;
+    await recordOperation(userId, sessionId, {
+      type: "runtype.goal.continue",
+      source: "system",
+      status: "completed",
+      title: `${spent + 1}/${continuationLimit}`,
+      input: { goal: latest.goal, attempt: spent + 1, limit: continuationLimit },
+      output: { prompt: GOAL_CONTINUATION },
+    });
     await startRun(userId, sessionId, GOAL_CONTINUATION);
   };
 
@@ -350,9 +443,19 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
         if (!plan) throw Error("A plan is required to leave plan mode");
         if (plan.length > maxPlanChars) throw Error(`The plan is longer than ${maxPlanChars} characters`);
         const summary = String((input as { summary?: unknown } | undefined)?.summary ?? "").trim();
+        const effectiveSummary = summary || summarizePlan(plan);
         await write(context.userId, sessionId, {
           pending_plan: plan,
-          pending_summary: summary || summarizePlan(plan),
+          pending_summary: effectiveSummary,
+        });
+        await recordOperation(context.userId, sessionId, {
+          type: "runtype.plan.submit",
+          source: "model",
+          status: "pending_approval",
+          title: effectiveSummary.slice(0, 80) || "Plan submitted",
+          input: { summary: effectiveSummary },
+          output: { plan, summary: effectiveSummary },
+          runId: context.runId,
         });
         return {
           status: "pending_approval",
@@ -379,6 +482,15 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
         if (!state.goal.trim()) throw Error("This session has no goal");
         const summary = String((input as { summary?: unknown } | undefined)?.summary ?? "").trim();
         await write(context.userId, sessionId, { goal_done: true });
+        await recordOperation(context.userId, sessionId, {
+          type: "runtype.goal.complete",
+          source: "model",
+          status: "completed",
+          title: summary.slice(0, 80) || state.goal.slice(0, 80),
+          input: { goal: state.goal },
+          output: { summary },
+          runId: context.runId,
+        });
         return { status: "goal_complete", summary };
       },
     },
@@ -390,11 +502,21 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
   const body = async (session: Session) =>
     (await session.parseRequestBody()) as Record<string, unknown>;
 
+  const requireUser = (session: Session): number | undefined => {
+    const id = owner(session);
+    if (id === undefined) {
+      session.status = 401;
+      session.respond({ error: "unauthorized" }, "json");
+      return undefined;
+    }
+    return id;
+  };
+
   ctx
     .route("/api/runtype/state")
     .methods("GET")
     .action(async (session: Session, query: URLSearchParams) => {
-      const userId = owner(session);
+      const userId = requireUser(session);
       const sessionId = String(query.get("session_id") ?? "").trim();
       if (userId === undefined) return;
       if (!sessionId) {
@@ -409,7 +531,7 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
     .route("/api/runtype/mode")
     .methods("PUT")
     .action(async (session: Session) => {
-      const userId = owner(session);
+      const userId = requireUser(session);
       const input = await body(session);
       const sessionId = String(input.session_id ?? "").trim();
       if (userId === undefined) return;
@@ -428,6 +550,14 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
           ? { mode, pending_plan: "", pending_summary: "" }
           : { mode },
       );
+      await recordOperation(userId, sessionId, {
+        type: "runtype.plan.mode",
+        source: "user",
+        status: "completed",
+        title: mode === "plan" ? "plan" : "chat",
+        input: { mode },
+        output: { mode },
+      });
       session.respond(await stateOf(userId, sessionId), "json");
     });
 
@@ -435,7 +565,7 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
     .route("/api/runtype/goal")
     .methods("PUT")
     .action(async (session: Session) => {
-      const userId = owner(session);
+      const userId = requireUser(session);
       const input = await body(session);
       const sessionId = String(input.session_id ?? "").trim();
       if (userId === undefined) return;
@@ -452,6 +582,14 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
         goal_done: false,
         continuations: 0,
       });
+      await recordOperation(userId, sessionId, {
+        type: "runtype.goal.set",
+        source: "user",
+        status: "completed",
+        title: goal ? goal.slice(0, 80) : "clear",
+        input: { action: goal ? "set" : "clear", goal },
+        output: { goal },
+      });
       session.respond(await stateOf(userId, sessionId), "json");
     });
 
@@ -459,7 +597,7 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
     .route("/api/runtype/plan")
     .methods("PUT")
     .action(async (session: Session) => {
-      const userId = owner(session);
+      const userId = requireUser(session);
       const input = await body(session);
       const sessionId = String(input.session_id ?? "").trim();
       if (userId === undefined) return;
@@ -472,6 +610,14 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
       // injected on every request.
       if (input.clear === true) {
         await write(userId, sessionId, { plan: "", plan_summary: "" });
+        await recordOperation(userId, sessionId, {
+          type: "runtype.plan.decision",
+          source: "user",
+          status: "completed",
+          title: "cleared",
+          input: { decision: "cleared" },
+          output: { decision: "cleared" },
+        });
         session.respond(await stateOf(userId, sessionId), "json");
         return;
       }
@@ -505,6 +651,14 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
           mode: "chat",
           continuations: 0,
         });
+        await recordOperation(userId, sessionId, {
+          type: "runtype.plan.decision",
+          source: "user",
+          status: "completed",
+          title: "approved",
+          input: { decision: "approved", summary: state.pendingSummary },
+          output: { decision: "approved", summary: state.pendingSummary, plan: state.pendingPlan },
+        });
         if (deferRun) {
           await answer(PLAN_APPROVED);
           return;
@@ -521,6 +675,14 @@ export async function apply(ctx: Context, cfg: RuntypeConfig) {
         pending_plan: "",
         pending_summary: "",
         mode: "plan",
+      });
+      await recordOperation(userId, sessionId, {
+        type: "runtype.plan.decision",
+        source: "user",
+        status: "completed",
+        title: "rejected",
+        input: { decision: "rejected", feedback },
+        output: { decision: "rejected", feedback },
       });
       const revision = feedback
         ? `计划未获批准。请按以下意见修改计划，然后再次调用 runtype_exit_plan 提交：\n${feedback}`

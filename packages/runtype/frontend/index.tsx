@@ -22,6 +22,7 @@ import {
   useI18n,
   useToast,
   type DashboardContext,
+  type DashboardOperationDetailProps,
 } from "@velocelab/dashboard/frontend"
 import type { ChatSlotData } from "@velocelab/advanced-chat/frontend/slots"
 import { Markdown } from "./markdown"
@@ -376,9 +377,141 @@ function RuntypeBar(props: Record<string, unknown>) {
   )
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value && typeof value === "object" && !Array.isArray(value))
+
+function RuntypeOperationDetail({ operation, language, open }: DashboardOperationDetailProps) {
+  if (!open) return null
+  const zh = language === "zh"
+  const input = isRecord(operation.input) ? operation.input : {}
+  const output = isRecord(operation.output) ? operation.output : {}
+  const plan = typeof output.plan === "string" ? output.plan.trim() : (typeof input.plan === "string" ? input.plan.trim() : "")
+  const goal = typeof output.goal === "string" ? output.goal.trim() : (typeof input.goal === "string" ? input.goal.trim() : "")
+  const summary = typeof output.summary === "string" ? output.summary.trim() : (typeof input.summary === "string" ? input.summary.trim() : "")
+  const feedback = typeof output.feedback === "string" ? output.feedback.trim() : (typeof input.feedback === "string" ? input.feedback.trim() : "")
+
+  return (
+    <div className="mb-2 ml-6 mt-1.5 space-y-2 rounded-md border border-border/60 bg-muted/40 p-2.5 text-xs">
+      {goal && (
+        <div>
+          <div className="mb-0.5 text-[11px] font-medium text-muted-foreground">{zh ? "目标内容" : "Goal"}</div>
+          <div className="whitespace-pre-wrap text-foreground">{goal}</div>
+        </div>
+      )}
+      {summary && (
+        <div>
+          <div className="mb-0.5 text-[11px] font-medium text-muted-foreground">{zh ? "摘要" : "Summary"}</div>
+          <div className="whitespace-pre-wrap text-foreground">{summary}</div>
+        </div>
+      )}
+      {feedback && (
+        <div>
+          <div className="mb-0.5 text-[11px] font-medium text-muted-foreground">{zh ? "修改意见" : "Feedback"}</div>
+          <div className="whitespace-pre-wrap text-foreground">{feedback}</div>
+        </div>
+      )}
+      {plan && (
+        <div className="max-h-72 overflow-auto rounded bg-background/80 p-2">
+          <Markdown text={plan} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function apply(ctx: DashboardContext) {
   // Directly above the composer: the goal and the plan are what the next message
   // is judged against, so they belong beside the input rather than in the
   // transcript, where they would scroll away.
   ctx.slot("chat.composer.above", RuntypeBar, "runtype.bar", 10, "/chat")
+
+  ctx.operationRenderer({
+    id: "runtype.plan.mode",
+    match: (op) => op.type === "runtype.plan.mode",
+    priority: 25,
+    icon: Flag,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "计划模式" : "Plan mode"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const isPlan = input.mode === "plan" || op.title === "plan"
+      if (lang === "zh") return isPlan ? "已进入计划模式（只规划不修改）" : "已退出计划模式"
+      return isPlan ? "Entered plan mode" : "Left plan mode"
+    },
+    DetailComponent: RuntypeOperationDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "runtype.plan.submit",
+    match: (op) => op.type === "runtype.plan.submit",
+    priority: 25,
+    icon: FileText,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "提交计划" : "Plan submitted"),
+    summaryText: (op, lang) => {
+      const output = isRecord(op.output) ? op.output : {}
+      const summary = typeof output.summary === "string" ? output.summary : op.title || ""
+      return summary || (lang === "zh" ? "计划已提交，等待审批" : "Awaiting approval")
+    },
+    DetailComponent: RuntypeOperationDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "runtype.plan.decision",
+    match: (op) => op.type === "runtype.plan.decision",
+    priority: 25,
+    icon: Check,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "计划审批" : "Plan decision"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const decision = String(input.decision || op.title || "")
+      if (decision === "approved") return lang === "zh" ? "已批准计划，开始执行" : "Approved"
+      if (decision === "rejected") return lang === "zh" ? "已驳回计划" : "Rejected"
+      if (decision === "cleared") return lang === "zh" ? "已清除当前计划" : "Cleared"
+      return decision
+    },
+    DetailComponent: RuntypeOperationDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "runtype.goal.set",
+    match: (op) => op.type === "runtype.goal.set",
+    priority: 25,
+    icon: Target,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "设置目标" : "Session goal"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const goal = typeof input.goal === "string" ? input.goal.trim() : ""
+      if (!goal) return lang === "zh" ? "已清除会话目标" : "Goal cleared"
+      return goal
+    },
+    DetailComponent: RuntypeOperationDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "runtype.goal.complete",
+    match: (op) => op.type === "runtype.goal.complete",
+    priority: 25,
+    icon: Check,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "目标完成" : "Goal completed"),
+    summaryText: (op, lang) => {
+      const output = isRecord(op.output) ? op.output : {}
+      return (typeof output.summary === "string" && output.summary.trim()) || (lang === "zh" ? "目标已达成" : "Completed")
+    },
+    DetailComponent: RuntypeOperationDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "runtype.goal.continue",
+    match: (op) => op.type === "runtype.goal.continue",
+    priority: 25,
+    icon: Target,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "目标续跑" : "Goal continuation"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const attempt = Number(input.attempt ?? 0)
+      const limit = Number(input.limit ?? 0)
+      if (attempt && limit) return lang === "zh" ? `目标未完成，自动续跑 (${attempt}/${limit})` : `Follow-up (${attempt}/${limit})`
+      return op.title || (lang === "zh" ? "自动续跑目标" : "Continuing goal")
+    },
+    DetailComponent: RuntypeOperationDetail,
+  })
 }
