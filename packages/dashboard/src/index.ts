@@ -14,12 +14,15 @@ export const provide = ["dashboard"];
 export interface DashboardConfig {
   /**
    * Serve the frontend from source through an embedded Vite server. Defaults to
-   * on unless `NODE_ENV` is `production`.
+   * on when running from TypeScript sources or when `NODE_ENV=development`, and
+   * off in compiled production runs (`dist/index.js` or `NODE_ENV=production`).
    */
+  dev?: boolean;
 }
 /** Stable URL every built plugin bundle imports the shared runtime from. */
 const runtimePath = "/dashboard-client.js";
 export const config: Schema<DashboardConfig> = Schema.object<DashboardConfig>({
+  dev: Schema.boolean("从源码提供前端，而不是使用构建产物").key("dashboard.config.dev"),
 });
 
 export interface DashboardAsset { id: string; file: string; mime?: string; plugin?: string; data?: Record<string, unknown>; dev?: boolean; }
@@ -44,24 +47,26 @@ interface DashboardEntryState {
   plugin?: string;
   data?: Record<string, unknown>;
   assets: DashboardAsset[];
+  prodAssets: DashboardAsset[];
   handle: DashboardEntryHandle;
 }
-interface DashboardState { assets: DashboardAsset[]; entries: Map<string, DashboardEntryState>; revision: number; }
+interface DashboardState { assets: DashboardAsset[]; entries: Map<string, DashboardEntryState>; revision: number; development: boolean; }
 const states = new WeakMap<Core, DashboardState>();
 /** The development server this application of the plugin started, if any. */
 const devServers = new WeakMap<Core, DashboardDevServer>();
 
-/**
- * Whether the frontend is served from source. Entry registration happens while
- * plugins apply, which is before any request, so the mode is settled by then.
- */
-let development = process.env.NODE_ENV !== "production";
+const runningFromSource = /\.tsx?$/i.test(fileURLToPath(import.meta.url));
+function defaultDevelopmentMode(): boolean {
+  if (process.env.NODE_ENV === "production") return false;
+  if (process.env.NODE_ENV === "development") return true;
+  return runningFromSource;
+}
 
 function stateFor(context: Context): DashboardState {
   const core = context.getCore();
   const existing = states.get(core);
   if (existing) return existing;
-  const state: DashboardState = { assets: [], entries: new Map(), revision: 0 };
+  const state: DashboardState = { assets: [], entries: new Map(), revision: 0, development: defaultDevelopmentMode() };
   states.set(core, state);
   return state;
 }
@@ -122,50 +127,57 @@ export class Dashboard extends Service implements DashboardService {
   addEntry(entry: DashboardEntry): DashboardEntryHandle {
     // Plugins register both forms: the sources they are written in and the
     // bundle a build produces. Which one is served follows the mode, and the
-    // other one is the fallback so a package without a build still loads.
+    // build is always kept as a fallback so production (or a dev run where Vite
+    // is unavailable) never serves raw `.tsx` sources to the browser.
     const sources = (entry.dev ? (Array.isArray(entry.dev) ? entry.dev : [entry.dev]) : []).map(absoluteFile);
     const builds = (Array.isArray(entry.prod) ? entry.prod : [entry.prod]).map(absoluteFile);
     const hasSources = sources.length > 0 && anyExists(sources);
     const hasBuild = builds.length > 0 && anyExists(builds);
-    // Sources are what the development server compiles; a build stands in when
-    // the package has none on disk, and is the only form served in production.
-    const servingSources = hasSources && (development || !hasBuild);
-    const files = servingSources ? [...sources] : expandBuild(builds);
-    // A library entry commonly emits a sibling stylesheet instead of a
-    // directory containing `style.css`.
-    for (const file of [...files]) {
-      if (!/\.js$/i.test(file)) continue;
-      const css = file.replace(/\.js$/i, ".css");
-      if (existsSync(css) && !files.includes(css)) files.push(css);
-    }
-    if (!files.length) throw new Error("Dashboard entry has no files");
-    const id = entry.id ?? entry.plugin ?? createHash("md5").update(files.join("\0")).digest("hex");
+    const expandWithCss = (input: string[]) => {
+      const result = [...input];
+      for (const file of [...result]) {
+        if (!/\.js$/i.test(file)) continue;
+        const css = file.replace(/\.js$/i, ".css");
+        if (existsSync(css) && !result.includes(css)) result.push(css);
+      }
+      return result;
+    };
+    const servingSources = hasSources && (this.state.development || !hasBuild);
+    const prodFiles = hasBuild ? expandWithCss(expandBuild(builds)) : [];
+    const devFiles = servingSources ? expandWithCss(sources) : [];
+    const primaryFiles = servingSources ? devFiles : prodFiles;
+    if (!primaryFiles.length) throw new Error("Dashboard entry has no files");
+    const id = entry.id ?? entry.plugin ?? createHash("md5").update(primaryFiles.join("\0")).digest("hex");
     this.removeEntry(id);
-    const assets = files.map((file, index) => this.registerAsset({
-      id: `${id}-${index}`,
-      file,
-      // Every dashboard entry is a JavaScript module. Mark the primary bundle
-      // explicitly so production module loading never depends on platform path
-      // extension inference; companion stylesheets still use mimeFor().
-      mime: index === 0 ? "application/javascript; charset=utf-8" : mimeFor(file),
-      plugin: entry.plugin,
-      data: entry.data,
-      dev: servingSources,
-    }));
+    const registerFiles = (files: string[], isDev: boolean, suffix: string) =>
+      files.map((file, index) => this.registerAsset({
+        id: `${id}${suffix}-${index}`,
+        file,
+        // Every dashboard entry is a JavaScript module. Mark the primary bundle
+        // explicitly so production module loading never depends on platform path
+        // extension inference; companion stylesheets still use mimeFor().
+        mime: index === 0 ? "application/javascript; charset=utf-8" : mimeFor(file),
+        plugin: entry.plugin,
+        data: entry.data,
+        dev: isDev,
+      }));
+    const prodAssets = prodFiles.length ? registerFiles(prodFiles, false, servingSources ? "-prod" : "") : [];
+    const assets = servingSources ? registerFiles(devFiles, true, "") : prodAssets;
+    const ownedAssets = servingSources ? [...assets, ...prodAssets] : prodAssets;
     const handle: DashboardEntryHandle = {
       id,
       remove: () => {
         const current = this.state.entries.get(id);
         if (!current || current.handle !== handle) return;
         this.state.entries.delete(id);
-        current.assets.forEach((asset) => {
+        ownedAssets.forEach((asset) => {
           const index = this.state.assets.indexOf(asset);
           if (index >= 0) this.state.assets.splice(index, 1);
         });
         this.state.revision += 1;
       },
     };
-    this.state.entries.set(id, { id, plugin: entry.plugin, data: entry.data, assets, handle });
+    this.state.entries.set(id, { id, plugin: entry.plugin, data: entry.data, assets, prodAssets, handle });
     this.state.revision += 1;
     this.context.affect(handle.remove);
     return handle;
@@ -183,8 +195,9 @@ declare module "yumeri" { interface Components { dashboard: DashboardService; } 
 
 export function apply(ctx: Context, pluginConfig?: DashboardConfig) {
   ctx.i18n({ dashboard: { config: { dev: { zh: "从源码提供前端，而不是使用构建产物", en: "Serve the frontend from source instead of the build", ja: "ビルドではなくソースからフロントエンドを配信" } } } });
-  ctx.registerService("dashboard", Dashboard);
   const state = stateFor(ctx);
+  state.development = typeof pluginConfig?.dev === "boolean" ? pluginConfig.dev : defaultDevelopmentMode();
+  ctx.registerService("dashboard", Dashboard);
   const core = ctx.getCore();
   // The plugin runs from `dist` after a build and from `src` in development, so
   // the package root is the parent of either and the build output is under it.
@@ -197,7 +210,7 @@ export function apply(ctx: Context, pluginConfig?: DashboardConfig) {
    * its socket to the server that request arrived on.
    */
   const devServerFor = (req: IncomingMessage | undefined) => {
-    if (!development) return Promise.resolve(undefined);
+    if (!state.development) return Promise.resolve(undefined);
     if (!devServerPromise) {
       const server = (req?.socket as unknown as { server?: HttpServer } | undefined)?.server;
       devServerPromise = server
@@ -230,24 +243,28 @@ export function apply(ctx: Context, pluginConfig?: DashboardConfig) {
   });
   ctx.route("/api/dashboard/manifest").methods("GET").action(async (session: Session) => {
     const dev = await devServerFor(session.client.req as IncomingMessage | undefined);
-    const entries = [...state.entries.values()].map((entry) => ({
-      id: entry.id,
-      plugin: entry.plugin,
-      data: entry.data,
-      files: entry.assets.map(({ id, mime, file, dev: isSource }) => ({
-        id,
-        mime,
-        // Sources are served by the development server, which compiles them on
-        // the fly and rewrites their imports; builds are served as they are.
-        url: isSource && dev ? dev.url(file) : `/api/static/plugin?file=${encodeURIComponent(id)}`,
-      })),
-    }));
+    const entries = [...state.entries.values()].map((entry) => {
+      // Only serve source files when Vite is actually running; otherwise fall
+      // back to the prebuilt production assets so the browser never receives
+      // raw `.tsx` source code.
+      const chosen = dev ? entry.assets : (entry.prodAssets.length ? entry.prodAssets : entry.assets);
+      return {
+        id: entry.id,
+        plugin: entry.plugin,
+        data: entry.data,
+        files: chosen.map(({ id, mime, file, dev: isSource }) => ({
+          id,
+          mime,
+          url: isSource && dev ? dev.url(file) : `/api/static/plugin?file=${encodeURIComponent(id)}`,
+        })),
+      };
+    });
     const assets = entries.flatMap((entry) => entry.files.map((file) => ({ ...file, plugin: entry.plugin, data: entry.data })));
     const manifest: DashboardManifest = {
       revision: String(state.revision),
       entries,
       assets,
-      i18n: ctx.getCore().i18n.all(),
+      i18n: ctx.getCore().i18n?.all?.() ?? {},
     };
     session.respond(manifest, "json");
   });
@@ -302,17 +319,25 @@ export function apply(ctx: Context, pluginConfig?: DashboardConfig) {
       const requested = session.pathname === "/" ? "index.html" : session.pathname.replace(/^\//, "");
       const safe = requested.includes("..") ? "index.html" : requested;
       const file = path.resolve(webRoot, safe);
-      try {
+      if (existsSync(file) && statSync(file).isFile()) {
         const mime = mimeFor(file);
         if (mime) session.setMime(mime);
         // The shared runtime is referenced by a stable URL from every plugin bundle.
         // Do not let browsers keep an incompatible runtime after an upgrade.
         const maxAge = safe === runtimePath.replace(/^\//, "") || safe === "index.html" ? 0 : 3600;
         session.file(file, { maxAge, etag: true });
-      } catch {
+      } else if (path.extname(safe)) {
+        session.status = 404;
+        session.respond("Not found", "plain");
+      } else {
         const fallback = path.resolve(webRoot, "index.html");
+        if (!existsSync(fallback)) {
+          session.status = 503;
+          session.respond("Dashboard build not found. Run build before starting in production mode.", "plain");
+          return;
+        }
         session.setMime("text/html; charset=utf-8");
-        session.file(fallback, { maxAge: 60, etag: true });
+        session.file(fallback, { maxAge: 0, etag: true });
       }
     } catch (error) {
       // This route is the last stop for every path. Answering is what keeps a
