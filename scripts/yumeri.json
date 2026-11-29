@@ -20,6 +20,7 @@
     "@velocelab/notification": {},
     "@velocelab/topbar": {},
     "@velocelab/statusbar": {},
+    "@velocelab/quota-monitor": {},
     "@velocelab/sidebar": {},
     "@velocelab/chat-environment": {},
     "@velocelab/chat-git": {},

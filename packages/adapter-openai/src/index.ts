@@ -4,7 +4,7 @@ import type {
   AdapterInput,
   AdapterRegistry,
 } from "@velocelab/adapters";
-import { imageGenerationParams, openAIChatMessages, openAIChatTools } from "@velocelab/adapters";
+import { fetchOpenAICompatibleBalance, imageGenerationParams, openAIChatMessages, openAIChatTools } from "@velocelab/adapters";
 export const depend = ["adapters"];
 export const provide: string[] = [];
 async function stream(response: Response, onDelta: (delta: string) => void) {
@@ -120,6 +120,7 @@ export function apply(ctx: Context) {
     },
     parse,
     stream,
+    fetchBalance: fetchOpenAICompatibleBalance,
   };
   registry.register(adapter);
 }

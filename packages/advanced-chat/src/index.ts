@@ -33,7 +33,13 @@ import "@velocelab/dashboard";
 import "@velocelab/file";
 import "@velocelab/database-core";
 import { ensureTables } from "./tables.js";
-import { compactContextMessages, DEFAULT_MAX_CONTEXT_TOKENS } from "./context-budget.js";
+import {
+  applyContextReplacement,
+  compactContextMessages,
+  DEFAULT_MAX_CONTEXT_TOKENS,
+  estimateMessagesTokens,
+  estimateTextTokens,
+} from "./context-budget.js";
 import type {
   AgentModelStep,
   AgentRuntimeService,
@@ -235,6 +241,21 @@ export interface AdvancedChatService {
     input: ChatInput,
     hooks?: ChatCompletionHooks,
   ): Promise<ChatResult>;
+  compactSession(
+    userId: number,
+    sessionId: string,
+    options?: { model?: string; instruction?: string; summary?: string },
+  ): Promise<{
+    success: boolean;
+    run_id: string;
+    message: ModelTypes.HarnessMessage;
+    operations: ConversationOperation[];
+    summary: string;
+    replaced_message_count: number;
+    previous_estimated_tokens: number;
+    new_estimated_tokens: number;
+    saved_tokens: number;
+  }>;
 }
 export interface ChatToolDefinition {
   name: string;
@@ -1461,6 +1482,282 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
       );
       return changed > 0;
     },
+    async compactSession(userId, sessionId, options = {}) {
+      if (!adapters) throw Error("upstream adapters are not enabled");
+      const session = await db.selectOne("advanced_chat_sessions", {
+        id: sessionId,
+        user_id: userId,
+      });
+      if (!session) throw new ChatInputError("Session not found");
+
+      const priorRaw = (await db.select("advanced_chat_messages", {
+        session_id: sessionId,
+        user_id: userId,
+      })) as ModelTypes.HarnessMessage[];
+      const priorSorted = [...priorRaw].sort((a, b) => {
+        const diff = Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0);
+        if (diff !== 0) return diff;
+        return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      });
+
+      const activeContext = applyContextReplacement(priorSorted as unknown as Array<Record<string, unknown>>);
+      const effectiveMessages = activeContext.messages
+        .map((m) => ({
+          role: ["system", "user", "assistant", "tool"].includes(String(m.role))
+            ? (String(m.role) as "system" | "user" | "assistant" | "tool")
+            : "user",
+          content: String(m.content ?? "").trim(),
+        }))
+        .filter((m) => m.content.length > 0);
+
+      if (!effectiveMessages.length && !String(options.summary ?? "").trim()) {
+        throw new ChatInputError("No conversation messages to compact");
+      }
+
+      const previousEstimatedTokens = estimateMessagesTokens(
+        effectiveMessages as unknown as Array<Record<string, unknown>>,
+      );
+      const replacedCount = priorSorted.length;
+
+      let modelName = String(options.model ?? "").trim() || String(session.model_name ?? "").trim();
+      if (!modelName && session.agent_id) {
+        const agent = await db.selectOne("advanced_chat_agents", {
+          user_id: userId,
+          stable_id: String(session.agent_id),
+        });
+        if (agent?.default_model) modelName = String(agent.default_model).trim();
+      }
+      if (!modelName && !String(options.summary ?? "").trim()) {
+        throw new ChatInputError("Model is required to compact conversation");
+      }
+
+      const runId = newID("acr");
+      const checkpointMessageId = newID("acm");
+      const runStartedAt = new Date().toISOString();
+      await db.create("advanced_chat_runs", {
+        id: runId,
+        session_id: sessionId,
+        user_id: userId,
+        assistant_message_id: checkpointMessageId,
+        mode: "compact",
+        status: "running",
+        status_message: "compacting",
+        current_round: 1,
+        error_message: "",
+        cost: "0",
+        tool_calls: 0,
+        tool_call_details: "[]",
+        first_token_ms: 0,
+        first_token_count: 0,
+        started_at: runStartedAt,
+        created_at: runStartedAt,
+        updated_at: runStartedAt,
+      });
+
+      let eventSeq = 0;
+      const appendEvent = async (event: string, payload: Record<string, unknown>) => {
+        eventSeq += 1;
+        await db.create("advanced_chat_run_events", {
+          run_id: runId,
+          session_id: sessionId,
+          user_id: userId,
+          seq: eventSeq,
+          event,
+          payload: JSON.stringify(payload),
+          created_at: new Date().toISOString(),
+        }).catch(() => undefined);
+      };
+
+      try {
+        const reqStartedMs = Date.now();
+        const reqStartedAt = new Date(reqStartedMs).toISOString();
+        let summary = String(options.summary ?? "").trim();
+        let inputTokens = 0;
+        let outputTokens = 0;
+
+        if (!summary) {
+          const [channelRows, configs, catalogModels] = await Promise.all([
+            db.select("channels", { enabled: true }),
+            db.select("model_configs", { enabled: true }),
+            db.select("models", { enabled: true }),
+          ]);
+          const channelsByID = new Map(channelRows.map((row: any) => [Number(row.id), row]));
+          const catalogByID = new Map(catalogModels.map((row: any) => [Number(row.id), row]));
+          const userChannelId = session.user_channel_id ? Number(session.user_channel_id) : undefined;
+          const candidates = (configs as any[])
+            .filter((cfg) => {
+              const ch = channelsByID.get(Number(cfg.channel_id));
+              if (!ch) return false;
+              const catalog = catalogByID.get(Number(cfg.model_id));
+              const matchesName =
+                String(cfg.upstream_model_name || "") === modelName ||
+                String(catalog?.model_name || "") === modelName;
+              return matchesName;
+            })
+            .map((cfg) => ({ cfg, ch: channelsByID.get(Number(cfg.channel_id))! }))
+            .sort((a, b) => {
+              const aPref = userChannelId && Number(a.ch.user_channel_id ?? 0) === userChannelId ? 1 : 0;
+              const bPref = userChannelId && Number(b.ch.user_channel_id ?? 0) === userChannelId ? 1 : 0;
+              if (aPref !== bPref) return bPref - aPref;
+              return Number(b.ch.priority ?? 0) - Number(a.ch.priority ?? 0) || Number(a.ch.id ?? 0) - Number(b.ch.id ?? 0);
+            });
+          const picked = candidates[0];
+          if (!picked) {
+            throw new ChatInputError(`No enabled channel found for model "${modelName}"`);
+          }
+          const upstreamModel = String(picked.cfg.upstream_model_name || modelName);
+          const compactInstruction =
+            String(options.instruction ?? "").trim() ||
+            "请将以上对话历史压缩为一份结构清晰、简洁但完整的上下文摘要，保留关键事实、已作决定、文件路径/代码修改、用户偏好与未完成事项，便于后续无缝继续工作。只输出摘要正文，不要包含多余寒暄。";
+          const built = adapters.build({
+            channelType: picked.ch.type,
+            model: upstreamModel,
+            apiKey: picked.ch.api_key || "",
+            stream: false,
+            messages: [
+              ...effectiveMessages,
+              { role: "user", content: compactInstruction },
+            ],
+            system: "你是一个精确的对话上下文压缩器。你的唯一任务是将历史对话提炼为高密度、无遗漏的续写上下文摘要。",
+            tools: [],
+          });
+          if (!built) throw Error(`no adapter registered for channel type "${picked.ch.type}"`);
+          const response = await fetch(upstreamURL(picked.ch.base_url, built.urlPath), {
+            method: "POST",
+            headers: built.headers,
+            body: JSON.stringify(built.body),
+            signal: AbortSignal.timeout(Math.max(10_000, Number(pluginConfig.requestTimeoutMs) || 120_000)),
+          });
+          const rawText = await response.text();
+          if (!response.ok) {
+            throw Error(rawText.slice(0, 1000) || `Upstream HTTP ${response.status}`);
+          }
+          let data: unknown = rawText;
+          try { data = JSON.parse(rawText); } catch { /* plain text */ }
+          const parsed = adapters.parse(picked.ch.type, data);
+          summary = String(parsed?.content ?? "").trim();
+          const usage = extractTokenUsage(data);
+          inputTokens = usage.inputTokens || Number(parsed?.inputTokens ?? 0);
+          outputTokens = usage.outputTokens || Number(parsed?.outputTokens ?? 0);
+          if (!summary) throw Error("Model returned an empty summary");
+        }
+
+        const reqFinishedMs = Date.now();
+        const reqFinishedAt = new Date(reqFinishedMs).toISOString();
+
+        // Operation 1: Model request to generate compressed summary
+        const requestOp: ConversationOperation = {
+          id: newID("op"),
+          type: "context_compact.request",
+          source: "model",
+          sourceId: modelName || "compact",
+          round: 1,
+          title: modelName || "compact",
+          status: "completed",
+          input: {
+            model: modelName,
+            message_count: effectiveMessages.length,
+            estimated_tokens: previousEstimatedTokens,
+          },
+          output: {
+            model: modelName,
+            summary: summary.slice(0, 200_000),
+            input_tokens: inputTokens,
+            output_tokens: outputTokens,
+            duration_ms: Math.max(0, reqFinishedMs - reqStartedMs),
+          },
+          createdAt: reqStartedAt,
+          updatedAt: reqFinishedAt,
+        };
+        await appendEvent("operation", { operation: requestOp, round: 1 });
+
+        // Operation 2: Context replacement boundary applied in-place (history preserved)
+        const replaceStartedMs = Date.now();
+        const replaceStartedAt = new Date(replaceStartedMs).toISOString();
+        const newEstimatedTokens = estimateTextTokens(summary) + 12;
+        const savedTokens = Math.max(0, previousEstimatedTokens - newEstimatedTokens);
+        const replaceOp: ConversationOperation = {
+          id: newID("op"),
+          type: "context_compact.replace",
+          source: "system",
+          sourceId: "context-compactor",
+          round: 1,
+          title: `${replacedCount} → 1`,
+          status: "completed",
+          input: {
+            replaced_message_count: replacedCount,
+            previous_estimated_tokens: previousEstimatedTokens,
+          },
+          output: {
+            summary: summary.slice(0, 200_000),
+            new_estimated_tokens: newEstimatedTokens,
+            saved_tokens: savedTokens,
+            boundary_message_id: checkpointMessageId,
+            duration_ms: Math.max(0, Date.now() - replaceStartedMs),
+          },
+          createdAt: replaceStartedAt,
+          updatedAt: new Date().toISOString(),
+        };
+        await appendEvent("operation", { operation: replaceOp, round: 1 });
+
+        const now = new Date().toISOString();
+        const records = [
+          { id: newID("rec"), kind: "operation" as const, round: 1, operation: requestOp },
+          { id: newID("rec"), kind: "operation" as const, round: 1, operation: replaceOp },
+        ];
+        const checkpointMessage = await db.create("advanced_chat_messages", {
+          id: checkpointMessageId,
+          session_id: sessionId,
+          user_id: userId,
+          role: "assistant",
+          content: "",
+          content_parts: "[]",
+          records: JSON.stringify(records),
+          tool_calls: "[]",
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          cached_input_tokens: 0,
+          sort_order: priorSorted.length,
+          created_at: now,
+          updated_at: now,
+        } as any);
+
+        await db.update("advanced_chat_runs", { id: runId, user_id: userId }, {
+          status: "completed",
+          status_message: "compacted",
+          finished_at: now,
+          updated_at: now,
+        });
+        await db.update("advanced_chat_sessions", { id: sessionId, user_id: userId }, { updated_at: now });
+
+        return {
+          success: true,
+          run_id: runId,
+          message: {
+            ...checkpointMessage,
+            records: records as any,
+            content_parts: [] as any,
+            tool_calls: [] as any,
+          },
+          operations: [requestOp, replaceOp],
+          summary,
+          replaced_message_count: replacedCount,
+          previous_estimated_tokens: previousEstimatedTokens,
+          new_estimated_tokens: newEstimatedTokens,
+          saved_tokens: savedTokens,
+        };
+      } catch (error) {
+        const finishedAt = new Date().toISOString();
+        const errMsg = error instanceof Error ? error.message : String(error);
+        await db.update("advanced_chat_runs", { id: runId, user_id: userId }, {
+          status: "failed",
+          error_message: errMsg.slice(0, 10_000),
+          finished_at: finishedAt,
+          updated_at: finishedAt,
+        });
+        throw error;
+      }
+    },
     async complete(userId, input, hooks) {
       const requestedModel = String(input.model ?? "").trim();
       // The legacy answered these two with their own messages
@@ -1845,10 +2142,14 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
             restored.push({ role: "tool", content: call.result, tool_call_id: call.id });
           return restored;
         });
-        let messages = [
+        const combinedBeforeReplace = [
           ...priorMessages,
           ...input.messages,
-        ].map((message: any) => ({
+        ];
+        const afterReplace = applyContextReplacement(
+          combinedBeforeReplace as unknown as Array<Record<string, unknown>>,
+        );
+        let messages = afterReplace.messages.map((message: any) => ({
           role: ["system", "user", "assistant", "tool"].includes(message.role)
             ? message.role
             : "user",

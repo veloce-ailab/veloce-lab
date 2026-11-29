@@ -5,8 +5,10 @@ import {
   FileDiff,
   FolderOpen,
   Globe,
+  Layers,
   ListChecks,
   Search,
+  Sparkles,
   TerminalSquare,
   Wrench,
 } from "lucide-react"
@@ -163,6 +165,49 @@ function toolKindOf(operation: DashboardOperationSnapshot) {
  * Registers the built-in operation renderers through the exact same public
  * `ctx.operationRenderer(...)` API that external plugins use.
  */
+function ContextCompactDetail({ operation, language, open }: DashboardOperationDetailProps) {
+  const zh = language === "zh"
+  const input = isRecord(operation.input) ? operation.input : {}
+  const output = isRecord(operation.output) ? operation.output : {}
+  const summary = typeof output.summary === "string" ? output.summary.trim() : ""
+  const isReplace = operation.type === "context_compact.replace"
+  return (
+    <Collapse open={open} className="mb-2 ml-6">
+      <div className="mt-1.5 space-y-2 rounded-md border border-border/60 bg-muted/40 p-2.5 text-xs">
+        <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
+          {isReplace ? (
+            <>
+              <span>{zh ? "替换消息数" : "Replaced"}: {Number(input.replaced_message_count ?? 0)}</span>
+              <span>{zh ? "压缩前" : "Before"}: ~{Number(input.previous_estimated_tokens ?? 0)} tok</span>
+              <span>{zh ? "压缩后" : "After"}: ~{Number(output.new_estimated_tokens ?? 0)} tok</span>
+              <span className="text-emerald-600 dark:text-emerald-400">
+                {zh ? "节省" : "Saved"}: ~{Number(output.saved_tokens ?? 0)} tok
+              </span>
+            </>
+          ) : (
+            <>
+              {typeof output.model === "string" && output.model && <span>{zh ? "模型" : "Model"}: {output.model}</span>}
+              <span>{zh ? "输入消息" : "Messages"}: {Number(input.message_count ?? 0)}</span>
+              {Number(output.input_tokens ?? 0) > 0 && <span>in: {Number(output.input_tokens)}</span>}
+              {Number(output.output_tokens ?? 0) > 0 && <span>out: {Number(output.output_tokens)}</span>}
+            </>
+          )}
+        </div>
+        {summary && (
+          <div>
+            <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+              {isReplace ? (zh ? "生效的替换上下文" : "Active replacement context") : (zh ? "模型生成的压缩摘要" : "Generated compact summary")}
+            </div>
+            <div className="max-h-72 overflow-auto whitespace-pre-wrap rounded bg-background/80 p-2 text-xs leading-relaxed text-foreground">
+              {summary}
+            </div>
+          </div>
+        )}
+      </div>
+    </Collapse>
+  )
+}
+
 export function registerBuiltinOperationRenderers(ctx: DashboardContext) {
   ctx.operationRenderer({
     id: "builtin.reasoning",
@@ -297,6 +342,42 @@ export function registerBuiltinOperationRenderers(ctx: DashboardContext) {
     categoryLabel: (_op, lang) => (lang === "zh" ? "读取网页" : "Fetch page"),
     summaryText: (op) => op.title || stringArg(toolCallFromOperation(op)?.arguments, "url"),
     DetailComponent: GenericToolDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "builtin.context_compact.request",
+    match: (op) => op.type === "context_compact.request",
+    priority: 25,
+    icon: Sparkles,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "压缩模型请求" : "Compact request"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const output = isRecord(op.output) ? op.output : {}
+      const model = typeof output.model === "string" ? output.model : (typeof input.model === "string" ? input.model : op.title || "")
+      const count = Number(input.message_count ?? 0)
+      if (lang === "zh") return [model, count ? `汇总 ${count} 条消息` : ""].filter(Boolean).join(" · ")
+      return [model, count ? `${count} messages` : ""].filter(Boolean).join(" · ")
+    },
+    DetailComponent: ContextCompactDetail,
+  })
+
+  ctx.operationRenderer({
+    id: "builtin.context_compact.replace",
+    match: (op) => op.type === "context_compact.replace",
+    priority: 25,
+    icon: Layers,
+    categoryLabel: (_op, lang) => (lang === "zh" ? "上下文替换" : "Context replaced"),
+    summaryText: (op, lang) => {
+      const input = isRecord(op.input) ? op.input : {}
+      const output = isRecord(op.output) ? op.output : {}
+      const count = Number(input.replaced_message_count ?? 0)
+      const saved = Number(output.saved_tokens ?? 0)
+      if (lang === "zh") {
+        return `已替换此前 ${count} 条消息${saved > 0 ? ` · 节省约 ${saved} tokens` : ""}`
+      }
+      return `Replaced ${count} messages${saved > 0 ? ` · saved ~${saved} tokens` : ""}`
+    },
+    DetailComponent: ContextCompactDetail,
   })
 
   ctx.operationRenderer({

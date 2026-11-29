@@ -1,6 +1,6 @@
 import { Context } from "yumeri";
 import { AdapterInput, AdapterRegistry } from "@velocelab/adapters";
-import { imageGenerationParams, openAIChatMessages, openAIChatTools } from "@velocelab/adapters";
+import { fetchOpenAICompatibleBalance, imageGenerationParams, openAIChatMessages, openAIChatTools } from "@velocelab/adapters";
 export const depend = ["adapters"];
 export const provide: string[] = [];
 const types = [
@@ -87,5 +87,6 @@ export function apply(ctx: Context) {
         finishReason: typeof choice.finish_reason === "string" ? choice.finish_reason : "stop",
       };
     },
+    fetchBalance: fetchOpenAICompatibleBalance,
   });
 }

@@ -260,6 +260,128 @@ export function extractGeneratedImages(body: unknown): GeneratedImages {
   };
 }
 
+export interface ChannelBalanceInput {
+  channelType: string;
+  baseUrl: string;
+  apiKey: string;
+  pluginConfig?: Record<string, unknown>;
+}
+
+export interface ChannelBalanceResult {
+  supported: boolean;
+  available?: boolean;
+  /** Remaining balance / quota in the provider's currency. */
+  balance?: number;
+  /** Total granted / hard limit, if reported by upstream. */
+  total?: number;
+  /** Used amount, if reported by upstream. */
+  used?: number;
+  currency?: string;
+  /** Short human-readable note or error reason. */
+  note?: string;
+  checkedAt?: string;
+}
+
+/**
+ * Shared balance query helper for OpenAI-compatible relays (One-API / New-API /
+ * OpenRouter / standard billing endpoints).
+ */
+export async function fetchOpenAICompatibleBalance(
+  input: ChannelBalanceInput,
+): Promise<ChannelBalanceResult> {
+  const checkedAt = new Date().toISOString();
+  const base = String(input.baseUrl ?? "").trim().replace(/\/+$/, "");
+  const apiKey = String(input.apiKey ?? "").trim();
+  if (!base || !apiKey) {
+    return { supported: true, available: false, note: "缺少渠道地址或 API Key", checkedAt };
+  }
+  const headers = { Authorization: `Bearer ${apiKey}`, Accept: "application/json" };
+  const strippedBase = base.replace(/\/v1$/i, "");
+
+  // OpenRouter credits endpoint
+  if (base.toLowerCase().includes("openrouter.ai")) {
+    try {
+      const res = await fetch(`${strippedBase}/api/v1/credits`, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        return { supported: true, available: false, note: `HTTP ${res.status}`, checkedAt };
+      }
+      const data = (await res.json()) as { data?: { total_credits?: number; total_usage?: number } };
+      const total = Number(data?.data?.total_credits);
+      const used = Number(data?.data?.total_usage ?? 0);
+      if (Number.isFinite(total)) {
+        return {
+          supported: true,
+          available: true,
+          total,
+          used: Number.isFinite(used) ? used : 0,
+          balance: Math.max(0, total - (Number.isFinite(used) ? used : 0)),
+          currency: "USD",
+          checkedAt,
+        };
+      }
+    } catch (error) {
+      return {
+        supported: true,
+        available: false,
+        note: error instanceof Error ? error.message : String(error),
+        checkedAt,
+      };
+    }
+  }
+
+  // Standard OpenAI / One-API / New-API billing subscription + usage endpoints
+  try {
+    const subRes = await fetch(`${strippedBase}/v1/dashboard/billing/subscription`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!subRes.ok) {
+      return { supported: true, available: false, note: `上游未开放余额接口 (HTTP ${subRes.status})`, checkedAt };
+    }
+    const sub = (await subRes.json()) as { hard_limit_usd?: number; system_hard_limit_usd?: number };
+    const total = Number(sub?.hard_limit_usd ?? sub?.system_hard_limit_usd);
+    if (!Number.isFinite(total)) {
+      return { supported: true, available: false, note: "上游返回格式不含额度字段", checkedAt };
+    }
+    const now = new Date();
+    const start = new Date(now.getTime() - 99 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const end = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    let used = 0;
+    try {
+      const usageRes = await fetch(
+        `${strippedBase}/v1/dashboard/billing/usage?start_date=${start}&end_date=${end}`,
+        { headers, signal: AbortSignal.timeout(8000) },
+      );
+      if (usageRes.ok) {
+        const usage = (await usageRes.json()) as { total_usage?: number };
+        const cents = Number(usage?.total_usage ?? 0);
+        if (Number.isFinite(cents)) used = cents / 100;
+      }
+    } catch {
+      // keep used = 0 if usage endpoint is unavailable
+    }
+    return {
+      supported: true,
+      available: true,
+      total,
+      used,
+      balance: Math.max(0, total - used),
+      currency: "USD",
+      checkedAt,
+    };
+  } catch (error) {
+    return {
+      supported: true,
+      available: false,
+      note: error instanceof Error ? error.message : String(error),
+      checkedAt,
+    };
+  }
+}
+
 export interface AdapterOperationIntent {
   id?: string;
   type: string;
@@ -289,6 +411,8 @@ export interface AdapterDefinition {
   stream?(response: Response, onDelta: (delta: string) => void): Promise<void>;
   /** Image results, when the provider's shape is not one `extractGeneratedImages` knows. */
   parseImage?(body: unknown): GeneratedImages;
+  /** Optional upstream balance / quota lookup implemented by the adapter. */
+  fetchBalance?(input: ChannelBalanceInput): Promise<ChannelBalanceResult>;
 }
 
 export interface AdapterRegistry {
@@ -307,6 +431,8 @@ export interface AdapterRegistry {
     response: Response,
     onDelta: (delta: string) => void,
   ): Promise<boolean>;
+  /** Query upstream quota / balance via the adapter registered for `channelType`. */
+  fetchBalance(input: ChannelBalanceInput): Promise<ChannelBalanceResult>;
   normalizeType(value: string): string;
 }
 
@@ -478,6 +604,26 @@ export function apply(ctx: Context) {
       if (!handler) return false;
       await handler(response, onDelta);
       return true;
+    },
+    async fetchBalance(input) {
+      const handler = find(input.channelType)?.fetchBalance;
+      if (!handler) {
+        return {
+          supported: false,
+          note: "该适配器暂不支持余额查询",
+          checkedAt: new Date().toISOString(),
+        };
+      }
+      try {
+        return await handler(input);
+      } catch (error) {
+        return {
+          supported: true,
+          available: false,
+          note: error instanceof Error ? error.message : String(error),
+          checkedAt: new Date().toISOString(),
+        };
+      }
     },
     normalizeType,
   });

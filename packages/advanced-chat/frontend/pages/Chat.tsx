@@ -2994,9 +2994,84 @@ export default function Chat() {
     }
     if (id === "compact") {
       setPrompt(dropSlashToken)
-      void sendMessageWithContent(language === "zh"
-        ? "请将此前的对话压缩成一份简洁、完整的摘要，保留关键事实、已作决定、用户偏好、未完成事项和必要上下文，便于后续继续工作。只输出摘要。"
-        : "Compress the conversation so far into a concise, complete summary. Preserve key facts, decisions, user preferences, open tasks, and context needed to continue. Output only the summary.", undefined, true)
+      void compactCurrentSession()
+    }
+  }
+
+  const compactCurrentSession = async () => {
+    const session = currentSession
+    if (!session || isSending) return
+    const resolvedModel = activeModelName.trim() || session.model_name || ""
+    if (!session.messages.length) {
+      error(language === "zh" ? "当前没有可压缩的对话消息" : "No messages to compact")
+      return
+    }
+    const placeholderId = createID()
+    const startedAt = new Date().toISOString()
+    const pendingMessage: ChatMessage = {
+      ...createMessage("assistant", "", []),
+      id: placeholderId,
+      records: [
+        {
+          id: createID(),
+          kind: "operation",
+          round: 1,
+          operation: {
+            id: createID(),
+            type: "context_compact.request",
+            source: "model",
+            round: 1,
+            title: resolvedModel || (language === "zh" ? "压缩对话" : "Compacting"),
+            status: "running",
+            input: { model: resolvedModel, message_count: session.messages.length },
+            createdAt: startedAt,
+            updatedAt: startedAt,
+          },
+        },
+      ],
+    }
+    updateSession(session.id, (current) => ({
+      ...current,
+      messages: [...current.messages, pendingMessage],
+    }))
+    setIsSending(true)
+    setProcessingSessionID(session.id)
+    try {
+      const { data } = await api.post(`/user/advanced-chat/sessions/${encodeURIComponent(session.id)}/compact`, {
+        model: resolvedModel || undefined,
+      })
+      const serverMsg = normalizeMessage(data?.message)
+      updateSession(session.id, (current) => ({
+        ...current,
+        messages: current.messages.map((m) =>
+          m.id === placeholderId
+            ? (serverMsg ?? {
+                ...pendingMessage,
+                records: Array.isArray(data?.operations)
+                  ? data.operations.map((op: unknown) => ({ kind: "operation" as const, round: 1, operation: op as any }))
+                  : pendingMessage.records,
+              })
+            : m,
+        ),
+      }))
+      const saved = Number(data?.saved_tokens ?? 0)
+      success(
+        language === "zh"
+          ? `对话上下文已压缩${saved > 0 ? `（节省约 ${saved} tokens）` : ""}`
+          : `Context compacted${saved > 0 ? ` (~${saved} tokens saved)` : ""}`,
+      )
+      void refetchAdvancedSessions()
+    } catch (cause) {
+      updateSession(session.id, (current) => ({
+        ...current,
+        messages: current.messages.filter((m) => m.id !== placeholderId),
+      }))
+      const msg = (cause as { response?: { data?: { error?: string } } })?.response?.data?.error
+        || (cause instanceof Error ? cause.message : String(cause))
+      error(msg || (language === "zh" ? "压缩对话失败" : "Failed to compact conversation"))
+    } finally {
+      setIsSending(false)
+      setProcessingSessionID(null)
     }
   }
 
@@ -3259,10 +3334,6 @@ export default function Chat() {
               ...current,
               messages: [...current.messages, { ...assistantMessage, content_parts: finalParts }],
             }))
-            if (compactSession && content.trim()) {
-              await api.post(`/user/advanced-chat/sessions/${encodeURIComponent(session.id)}/compact`, { summary: content.trim() })
-              updateSession(session.id, (current) => ({ ...current, messages: [{ ...assistantMessage, content: content.trim(), content_parts: finalParts, tool_calls: [] }] }))
-            }
           } catch (err) {
             throw err
           }
@@ -3507,13 +3578,6 @@ export default function Chat() {
           buffer += decoder.decode()
           if (buffer.trim()) {
             handleStreamEvent(parseSSEEvent(buffer))
-          }
-          if (compactSession && accumulatedText.trim()) {
-            await api.post(`/user/advanced-chat/sessions/${encodeURIComponent(session.id)}/compact`, { summary: accumulatedText.trim() })
-            updateSession(session.id, (current) => {
-              const summaryMessage = current.messages.find((message) => message.id === assistantMessageID) || assistantMessage
-              return { ...current, messages: [{ ...summaryMessage, content: accumulatedText.trim(), tool_calls: [] }] }
-            })
           }
         } catch (err) {
           // Commit anything still buffered: the abort and error paths below

@@ -44,6 +44,29 @@ const adapter: AdapterDefinition = {
           : "stop",
     };
   },
+  async fetchBalance({ baseUrl, apiKey }) {
+    const checkedAt = new Date().toISOString();
+    const base = String(baseUrl ?? "").trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+    if (!base || !apiKey) {
+      return { supported: true, available: false, note: "缺少渠道地址或 API Key", checkedAt };
+    }
+    const res = await fetch(`${base}/v1/users/me/balance`, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      return { supported: true, available: false, note: `HTTP ${res.status}`, checkedAt };
+    }
+    const payload = (await res.json()) as { data?: { available_balance?: number; cash_balance?: number; voucher_balance?: number } };
+    const balance = Number(payload?.data?.available_balance ?? 0);
+    return {
+      supported: true,
+      available: Number.isFinite(balance),
+      balance: Number.isFinite(balance) ? balance : 0,
+      currency: "CNY",
+      checkedAt,
+    };
+  },
 };
 export function apply(ctx: Context) {
   (ctx.component.adapters as AdapterRegistry).register(adapter);

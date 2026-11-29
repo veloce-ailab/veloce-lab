@@ -8,9 +8,82 @@ export interface ContextBudgetResult {
   compressed: boolean;
 }
 
-function estimateTokens(value: unknown): number {
+export function estimateTextTokens(value: unknown): number {
   const text = typeof value === "string" ? value : JSON.stringify(value ?? "");
   return Math.max(1, Math.ceil(text.length / 4));
+}
+
+function estimateTokens(value: unknown): number {
+  return estimateTextTokens(value);
+}
+
+export function estimateMessagesTokens(messages: Array<Record<string, unknown>>): number {
+  return messages.reduce((sum, message) => sum + messageTokens(message), 0);
+}
+
+function parseRecordsField(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) return raw.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"));
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Applies the latest `context_compact.replace` operation boundary in a message
+ * list: all messages up to and including the boundary checkpoint are replaced
+ * in the LLM prompt by the compacted summary, while keeping full history intact
+ * in the database and UI.
+ */
+export function applyContextReplacement<T extends Record<string, unknown>>(
+  messages: T[],
+): { messages: Array<Record<string, unknown>>; replaced: boolean; replacedCount: number; summary?: string } {
+  let boundaryIndex = -1;
+  let summary = "";
+  let replacedCount = 0;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const records = parseRecordsField(messages[i]?.records);
+    for (let j = records.length - 1; j >= 0; j -= 1) {
+      const rec = records[j];
+      const op = rec.kind === "operation" && rec.operation && typeof rec.operation === "object"
+        ? (rec.operation as Record<string, unknown>)
+        : undefined;
+      if (op?.type === "context_compact.replace" && op?.status === "completed") {
+        const output = op.output && typeof op.output === "object" ? (op.output as Record<string, unknown>) : {};
+        const input = op.input && typeof op.input === "object" ? (op.input as Record<string, unknown>) : {};
+        const text = String(output.summary ?? "").trim();
+        if (text) {
+          boundaryIndex = i;
+          summary = text;
+          replacedCount = Number(input.replaced_message_count ?? i) || i;
+          break;
+        }
+      }
+    }
+    if (boundaryIndex >= 0) break;
+  }
+
+  if (boundaryIndex < 0 || !summary) {
+    return { messages: messages as Array<Record<string, unknown>>, replaced: false, replacedCount: 0 };
+  }
+
+  const tail = messages.slice(boundaryIndex + 1);
+  const replacementMessage: Record<string, unknown> = {
+    role: "assistant",
+    content: `[上下文已压缩 · 已替换此前 ${replacedCount} 条历史消息]\n\n${summary}`,
+  };
+  return {
+    messages: [replacementMessage, ...tail],
+    replaced: true,
+    replacedCount,
+    summary,
+  };
 }
 
 function messageTokens(message: Record<string, unknown>): number {
