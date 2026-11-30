@@ -44,7 +44,8 @@ function packageDirectory(name) {
       }
       directory = fs.existsSync(path.join(current, "package.json")) ? current : null;
     } catch {
-      directory = null;
+      const candidate = path.join(workspaceRoot, "packages", name.slice(scope.length));
+      directory = fs.existsSync(path.join(candidate, "package.json")) ? candidate : null;
     }
   }
   packageDirectories.set(name, directory);

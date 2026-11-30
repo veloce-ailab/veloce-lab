@@ -2,7 +2,18 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { spawn, type IPty } from "node-pty";
+import type { IPty } from "node-pty";
+
+let ptyModulePromise: Promise<typeof import("node-pty")> | null = null;
+function loadNodePty() {
+  if (!ptyModulePromise) {
+    ptyModulePromise = import("node-pty").catch((err) => {
+      ptyModulePromise = null;
+      throw Error(`Local PTY terminal is unavailable (node-pty failed to load): ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
+  return ptyModulePromise;
+}
 
 const MAX_BUFFER = 512 * 1024;
 const IDLE_MS = 15 * 60_000;
@@ -86,6 +97,7 @@ export class LocalTerminalManager {
       const shell = selectShell(String(input.shell ?? ""));
       const cols = dimension(input.cols, 120, 500);
       const rows = dimension(input.rows, 30, 200);
+      const { spawn } = await loadNodePty();
       const pty = spawn(shell.file, shell.args, { name: "xterm-256color", cols, rows, cwd, env: { ...process.env, TERM: "xterm-256color" } });
       const id = randomUUID();
       const session: TerminalSession = { owner, pty, buffer: Buffer.alloc(0), offset: 0, alive: true, touched: Date.now(), wake: new Set() };
