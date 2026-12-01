@@ -60,6 +60,10 @@ interface TimelineEntry {
   status: string
   source: string
   sourceId?: string
+  actorId?: string
+  receiverId?: string
+  parentOperationId?: string
+  attributes?: Record<string, string | number | boolean>
   startedAt: string
   finishedAt?: string
   durationMs: number
@@ -104,10 +108,11 @@ interface TimelineResponse {
   session: { id: string; title: string; model_name: string; run_mode: string; updated_at: string }
   registered_operations: Array<{ type: string; description: string }>
   runs: RunSummary[]
+  actors?: Array<{ id: string; label: string; kind: string }>
   entries: TimelineEntry[]
 }
 
-type FilterTab = "all" | "llm" | "operation" | "tool" | "reasoning" | "external" | "error"
+type FilterTab = "all" | "llm" | "operation" | "tool" | "reasoning" | "subagent" | "external" | "error"
 type InspectorTab = "headers" | "payload" | "response" | "raw"
 
 function formatDuration(ms: number): string {
@@ -301,6 +306,9 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [filterTab, setFilterTab] = useState<FilterTab>("all")
+  const [actorFilter, setActorFilter] = useState<string>("all")
+  const [receiverFilter, setReceiverFilter] = useState<string>("all")
+  const [statusFilter, setStatusFilter] = useState<string>("all")
   const [search, setSearch] = useState("")
   const [selectedEntryId, setSelectedEntryId] = useState<string>("")
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("headers")
@@ -362,7 +370,7 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
 
   useEffect(() => {
     setWindowRange([0, 1])
-  }, [selectedRunId, filterTab, search])
+  }, [selectedRunId, filterTab, actorFilter, receiverFilter, statusFilter, search])
 
   const hasActiveRun = useMemo(
     () => (timeline?.runs ?? []).some((run) => run.status === "running" || run.status === "queued"),
@@ -375,22 +383,50 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
     return () => window.clearInterval(timer)
   }, [autoRefresh, selectedSessionId, hasActiveRun, loadTimeline])
 
+  const receiverOptions = useMemo(() => {
+    const set = new Set<string>()
+    for (const entry of timeline?.entries ?? []) {
+      if (entry.receiverId) set.add(entry.receiverId)
+    }
+    return Array.from(set).sort()
+  }, [timeline])
+
   const filteredEntries = useMemo(() => {
     const all = timeline?.entries ?? []
-    const q = search.trim().toLowerCase()
+    const tokens = search.trim().split(/\s+/).filter(Boolean)
     return all.filter((entry) => {
       if (selectedRunId !== "all" && entry.runId !== selectedRunId) return false
+      if (actorFilter !== "all" && (entry.actorId || "main") !== actorFilter) return false
+      if (receiverFilter !== "all" && (entry.receiverId || "") !== receiverFilter) return false
+      if (statusFilter !== "all" && entry.status !== statusFilter) return false
       if (filterTab === "llm" && entry.kind !== "llm") return false
       if (filterTab === "operation" && entry.kind !== "operation") return false
       if (filterTab === "tool" && !(entry.category === "tool_call" || entry.category.startsWith("tool."))) return false
       if (filterTab === "reasoning" && entry.category !== "reasoning") return false
-      if (filterTab === "external" && !["external", "system", "plugin"].includes(entry.source)) return false
+      if (filterTab === "subagent" && entry.source !== "subagent" && !String(entry.actorId || "").startsWith("sub-")) return false
+      if (filterTab === "external" && !["external", "system", "plugin", "subagent"].includes(entry.source)) return false
       if (filterTab === "error" && !["failed", "error", "cancelled"].includes(entry.status)) return false
-      if (!q) return true
-      const haystack = `${entry.name} ${entry.category} ${entry.source} ${entry.sourceId || ""} ${entry.id} ${JSON.stringify(entry.raw || "")}`.toLowerCase()
-      return haystack.includes(q)
+      if (tokens.length === 0) return true
+      const haystack = `${entry.name} ${entry.category} ${entry.source} ${entry.sourceId || ""} ${entry.actorId || ""} ${entry.receiverId || ""} ${entry.id} ${JSON.stringify(entry.attributes || {})} ${JSON.stringify(entry.raw || "")}`.toLowerCase()
+      return tokens.every((tok) => {
+        const eqIdx = tok.indexOf("=")
+        if (eqIdx > 0) {
+          const key = tok.slice(0, eqIdx).toLowerCase()
+          const val = tok.slice(eqIdx + 1).toLowerCase()
+          if (key === "actor" || key === "actorid") return String(entry.actorId || "").toLowerCase().includes(val)
+          if (key === "receiver" || key === "receiverid") return String(entry.receiverId || "").toLowerCase().includes(val)
+          if (key === "source") return String(entry.source || "").toLowerCase().includes(val)
+          if (key === "status") return String(entry.status || "").toLowerCase().includes(val)
+          if (key === "type" || key === "category") return String(entry.category || "").toLowerCase().includes(val)
+          const attrMatch = Object.entries(entry.attributes || {}).some(
+            ([k, v]) => k.toLowerCase() === key && String(v).toLowerCase().includes(val),
+          )
+          if (attrMatch) return true
+        }
+        return haystack.includes(tok.toLowerCase())
+      })
     })
-  }, [timeline, selectedRunId, filterTab, search])
+  }, [timeline, selectedRunId, filterTab, actorFilter, receiverFilter, statusFilter, search])
 
   const isWindowZoomed = windowRange[0] > 0.001 || windowRange[1] < 0.999
 
@@ -524,6 +560,7 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
     { id: "operation", label: "Operation" },
     { id: "tool", label: zh ? "工具" : "Tool" },
     { id: "reasoning", label: zh ? "思考" : "Reasoning" },
+    { id: "subagent", label: zh ? "子代理" : "Sub-agent" },
     { id: "external", label: zh ? "外源/系统" : "External" },
     { id: "error", label: zh ? "错误" : "Errors" },
   ]
@@ -573,15 +610,58 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
           </select>
         )}
 
-        <div className="relative min-w-[130px] flex-1 max-w-xs">
+        <div className="relative min-w-[150px] flex-1 max-w-xs">
           <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={zh ? "过滤名称 / 类型 / JSON..." : "Filter name, type, JSON..."}
+            placeholder={zh ? "过滤名称 / key=value（如 receiverId=main）..." : "Filter name or key=value (e.g. receiverId=main)..."}
             className="h-7 pl-7 text-xs"
           />
         </div>
+
+        {(timeline?.actors?.length ?? 0) > 1 && (
+          <select
+            value={actorFilter}
+            onChange={(e) => setActorFilter(e.target.value)}
+            className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none"
+            title={zh ? "按执行者 (actorId) 筛选" : "Filter by actorId"}
+          >
+            <option value="all">{zh ? "全部执行者" : "All actors"}</option>
+            {(timeline?.actors ?? []).map((actor) => (
+              <option key={actor.id} value={actor.id}>
+                {actor.kind === "main" ? (zh ? "主助理 (main)" : "Main (main)") : `${zh ? "子代理" : "Sub"}: ${actor.label}`}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {receiverOptions.length > 0 && (
+          <select
+            value={receiverFilter}
+            onChange={(e) => setReceiverFilter(e.target.value)}
+            className="h-7 max-w-[150px] rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none"
+            title={zh ? "按接收方 (receiverId) 筛选" : "Filter by receiverId"}
+          >
+            <option value="all">{zh ? "全部接收方" : "All receivers"}</option>
+            {receiverOptions.map((rec) => (
+              <option key={rec} value={rec}>{rec}</option>
+            ))}
+          </select>
+        )}
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none"
+          title={zh ? "按状态筛选" : "Filter by status"}
+        >
+          <option value="all">{zh ? "全部状态" : "All status"}</option>
+          <option value="completed">{zh ? "已完成" : "completed"}</option>
+          <option value="running">{zh ? "运行中" : "running"}</option>
+          <option value="failed">{zh ? "失败" : "failed"}</option>
+          <option value="cancelled">{zh ? "已取消" : "cancelled"}</option>
+        </select>
 
         <div className="flex flex-wrap items-center gap-1">
           {filters.map((tab) => (
@@ -912,12 +992,22 @@ export default function TimelinePage({ sessionId: propSessionId, embedded = fals
                       ["Round", selectedEntry.round],
                       ["Status", selectedEntry.status],
                       ["Initiator", selectedEntry.sourceId ? `${selectedEntry.source} (${selectedEntry.sourceId})` : selectedEntry.source],
+                      ["Actor ID", selectedEntry.actorId],
+                      ["Receiver ID", selectedEntry.receiverId],
+                      ["Parent Op ID", selectedEntry.parentOperationId],
                       ["Started At", formatClock(selectedEntry.startedAt)],
                       ["Finished At", formatClock(selectedEntry.finishedAt)],
                       ["Duration", formatDuration(selectedEntry.durationMs)],
                       ["Payload Size", formatBytes(selectedEntry.byteSize)],
                     ]}
                   />
+
+                  {selectedEntry.attributes && Object.keys(selectedEntry.attributes).length > 0 && (
+                    <KeyValueSection
+                      title={zh ? "扩展参数 (Attributes)" : "Attributes"}
+                      rows={Object.entries(selectedEntry.attributes).map(([k, v]) => [k, String(v)])}
+                    />
+                  )}
 
                   {selectedEntry.kind === "llm" && selectedEntry.llm && (
                     <KeyValueSection

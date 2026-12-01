@@ -26,6 +26,10 @@ export interface TimelineEntry {
   status: string;
   source: string;
   sourceId?: string;
+  actorId?: string;
+  receiverId?: string;
+  parentOperationId?: string;
+  attributes?: Record<string, string | number | boolean>;
   startedAt: string;
   finishedAt?: string;
   durationMs: number;
@@ -237,96 +241,164 @@ export function apply(ctx: Context) {
     const runHasLlmEvent = new Set<string>();
     const runHasOpEvent = new Set<string>();
     const opEntriesByKey = new Map<string, TimelineEntry>();
+    const actorsMap = new Map<string, { id: string; label: string; kind: string }>();
+    actorsMap.set("main", { id: "main", label: "Main Assistant", kind: "main" });
 
-    for (const evt of events) {
-      const payload = safeJsonParse(evt.payload);
-      if (evt.event === "llm_round" && payload && typeof payload === "object") {
-        runHasLlmEvent.add(evt.run_id);
-        const round = Number(payload.round || 1);
-        const model = String(payload.model || targetSession.model_name || "llm");
-        const startedAt = String(payload.startedAt || evt.created_at);
-        const finishedAt = String(payload.finishedAt || evt.created_at);
-        const durationMs = Math.max(0, Number(payload.durationMs || 0));
-        const inputTokens = Number(payload.inputTokens || 0);
-        const outputTokens = Number(payload.outputTokens || 0);
-        const cachedTokens = Number(payload.cachedInputTokens || 0);
-        entries.push({
-          id: `llm-${evt.run_id}-r${round}-${evt.seq}`,
-          runId: evt.run_id,
-          round,
-          kind: "llm",
-          name: `LLM Round #${round} · ${model}`,
-          category: "llm.round",
-          status: payload.status === "error" ? "failed" : "completed",
-          source: "model",
-          sourceId: String(payload.channelType || ""),
-          startedAt,
-          finishedAt,
-          durationMs,
-          byteSize: byteLengthOf(payload),
-          tokens: { input: inputTokens, output: outputTokens, cached: cachedTokens },
-          llm: {
-            model,
-            channelType: String(payload.channelType || ""),
-            stream: payload.stream === true,
-            firstTokenMs: typeof payload.firstTokenMs === "number" ? payload.firstTokenMs : undefined,
-            finishReason: typeof payload.finishReason === "string" ? payload.finishReason : undefined,
-            messageCount: typeof payload.messageCount === "number" ? payload.messageCount : undefined,
-            toolCount: typeof payload.toolCount === "number" ? payload.toolCount : undefined,
-            contentLength: typeof payload.contentLength === "number" ? payload.contentLength : undefined,
-            toolCallCount: typeof payload.toolCallCount === "number" ? payload.toolCallCount : undefined,
-            reasoningLength: typeof payload.reasoningLength === "number" ? payload.reasoningLength : undefined,
-            error: typeof payload.error === "string" ? payload.error : undefined,
-          },
-          raw: payload,
-        });
-      } else if (evt.event === "operation" && payload && typeof payload === "object" && payload.operation) {
-        runHasOpEvent.add(evt.run_id);
-        const op = payload.operation as OperationSnapshot;
-        const key = `${evt.run_id}:${op.id}`;
-        const def = findDef(op.type);
-        const startedAt = String(payload.startedAt || op.createdAt || evt.created_at);
-        const finishedAt = payload.finishedAt ? String(payload.finishedAt) : payload.phase === "settled" ? String(op.updatedAt || evt.created_at) : undefined;
-        const durationMs = typeof payload.durationMs === "number"
-          ? Math.max(0, payload.durationMs)
-          : finishedAt
-            ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt))
-            : 0;
-        const entry: TimelineEntry = {
-          id: `op-${evt.run_id}-${op.id}`,
-          runId: evt.run_id,
-          round: Number(op.round || 1),
-          kind: "operation",
-          name: operationDisplayName(op),
-          category: op.type,
-          status: op.status || "completed",
-          source: op.source || "system",
-          sourceId: op.sourceId,
-          startedAt,
-          finishedAt,
-          durationMs: Number.isFinite(durationMs) ? durationMs : 0,
-          byteSize: byteLengthOf(op),
-          operation: {
-            snapshot: op,
-            registered: Boolean(def),
-            definitionDescription: def?.description,
-            inputFormat: inspectFormat(op.input),
-            outputFormat: inspectFormat(op.output),
-          },
-          raw: op,
-        };
-        const existing = opEntriesByKey.get(key);
-        if (!existing) {
-          opEntriesByKey.set(key, entry);
-          entries.push(entry);
-        } else {
-          // Merge settled update into the existing running entry while preserving original startedAt.
-          Object.assign(existing, {
-            ...entry,
-            startedAt: existing.startedAt || entry.startedAt,
+    const ingestEvents = (
+      eventList: any[],
+      ctxInfo: {
+        defaultSource: string;
+        defaultSourceId?: string;
+        actorId: string;
+        defaultAttributes?: Record<string, string | number | boolean>;
+        fallbackModel: string;
+      },
+    ) => {
+      for (const evt of eventList) {
+        const payload = safeJsonParse(evt.payload);
+        if (evt.event === "llm_round" && payload && typeof payload === "object") {
+          runHasLlmEvent.add(evt.run_id);
+          const round = Number(payload.round || 1);
+          const model = String(payload.model || ctxInfo.fallbackModel || "llm");
+          const startedAt = String(payload.startedAt || evt.created_at);
+          const finishedAt = String(payload.finishedAt || evt.created_at);
+          const durationMs = Math.max(0, Number(payload.durationMs || 0));
+          const inputTokens = Number(payload.inputTokens || 0);
+          const outputTokens = Number(payload.outputTokens || 0);
+          const cachedTokens = Number(payload.cachedInputTokens || 0);
+          entries.push({
+            id: `llm-${evt.run_id}-r${round}-${evt.seq}`,
+            runId: evt.run_id,
+            round,
+            kind: "llm",
+            name: `LLM Round #${round} · ${model}`,
+            category: "llm.round",
+            status: payload.status === "error" ? "failed" : "completed",
+            source: ctxInfo.defaultSource === "subagent" ? "subagent" : "model",
+            sourceId: ctxInfo.defaultSourceId || String(payload.channelType || ""),
+            actorId: ctxInfo.actorId,
+            receiverId: `model:${model}`,
+            attributes: {
+              ...(ctxInfo.defaultAttributes || {}),
+              model,
+            },
+            startedAt,
+            finishedAt,
+            durationMs,
+            byteSize: byteLengthOf(payload),
+            tokens: { input: inputTokens, output: outputTokens, cached: cachedTokens },
+            llm: {
+              model,
+              channelType: String(payload.channelType || ""),
+              stream: payload.stream === true,
+              firstTokenMs: typeof payload.firstTokenMs === "number" ? payload.firstTokenMs : undefined,
+              finishReason: typeof payload.finishReason === "string" ? payload.finishReason : undefined,
+              messageCount: typeof payload.messageCount === "number" ? payload.messageCount : undefined,
+              toolCount: typeof payload.toolCount === "number" ? payload.toolCount : undefined,
+              contentLength: typeof payload.contentLength === "number" ? payload.contentLength : undefined,
+              toolCallCount: typeof payload.toolCallCount === "number" ? payload.toolCallCount : undefined,
+              reasoningLength: typeof payload.reasoningLength === "number" ? payload.reasoningLength : undefined,
+              error: typeof payload.error === "string" ? payload.error : undefined,
+            },
+            raw: payload,
           });
+        } else if (evt.event === "operation" && payload && typeof payload === "object" && payload.operation) {
+          runHasOpEvent.add(evt.run_id);
+          const op = payload.operation as OperationSnapshot;
+          const key = `${evt.run_id}:${op.id}`;
+          const def = findDef(op.type);
+          const startedAt = String(payload.startedAt || op.createdAt || evt.created_at);
+          const finishedAt = payload.finishedAt ? String(payload.finishedAt) : payload.phase === "settled" ? String(op.updatedAt || evt.created_at) : undefined;
+          const durationMs = typeof payload.durationMs === "number"
+            ? Math.max(0, payload.durationMs)
+            : finishedAt
+              ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt))
+              : 0;
+          const opInput = op.input && typeof op.input === "object" ? (op.input as Record<string, unknown>) : undefined;
+          const inferredReceiver =
+            op.receiverId ||
+            (op.type === "tool_call" && opInput?.name ? `tool:${String(opInput.name)}` : undefined);
+          const entry: TimelineEntry = {
+            id: `op-${evt.run_id}-${op.id}`,
+            runId: evt.run_id,
+            round: Number(op.round || 1),
+            kind: "operation",
+            name: operationDisplayName(op),
+            category: op.type,
+            status: op.status || "completed",
+            source: ctxInfo.defaultSource === "subagent" ? "subagent" : op.source || "system",
+            sourceId: op.sourceId || ctxInfo.defaultSourceId,
+            actorId: op.actorId || ctxInfo.actorId,
+            receiverId: inferredReceiver,
+            parentOperationId: op.parentOperationId,
+            attributes: {
+              ...(ctxInfo.defaultAttributes || {}),
+              ...(op.attributes || {}),
+            },
+            startedAt,
+            finishedAt,
+            durationMs: Number.isFinite(durationMs) ? durationMs : 0,
+            byteSize: byteLengthOf(op),
+            operation: {
+              snapshot: op,
+              registered: Boolean(def),
+              definitionDescription: def?.description,
+              inputFormat: inspectFormat(op.input),
+              outputFormat: inspectFormat(op.output),
+            },
+            raw: op,
+          };
+          const existing = opEntriesByKey.get(key);
+          if (!existing) {
+            opEntriesByKey.set(key, entry);
+            entries.push(entry);
+          } else {
+            Object.assign(existing, {
+              ...entry,
+              startedAt: existing.startedAt || entry.startedAt,
+            });
+          }
         }
       }
+    };
+
+    ingestEvents(events, {
+      defaultSource: "model",
+      actorId: "main",
+      fallbackModel: targetSession.model_name || "",
+    });
+
+    // Aggregate sub-agent runs/events into the same timeline when chat-subagent table is present.
+    try {
+      const subagents: any[] = await db.select("advanced_chat_subagent_tasks" as any, {
+        user_id: user.id,
+        session_id: sessionId,
+      });
+      for (const sub of subagents) {
+        const subId = String(sub.id || "");
+        const subSessionId = String(sub.subsession_id || "");
+        if (!subId) continue;
+        actorsMap.set(subId, { id: subId, label: String(sub.title || subId), kind: "subagent" });
+        if (!subSessionId) continue;
+        const subEvents = (await db.select("advanced_chat_run_events", { session_id: subSessionId, user_id: user.id }))
+          .sort((a, b) => {
+            const cmp = String(a.created_at || "").localeCompare(String(b.created_at || ""));
+            return cmp !== 0 ? cmp : Number(a.seq || 0) - Number(b.seq || 0);
+          });
+        ingestEvents(subEvents, {
+          defaultSource: "subagent",
+          defaultSourceId: subId,
+          actorId: subId,
+          defaultAttributes: {
+            subagent_id: subId,
+            subagent_title: String(sub.title || ""),
+            subagent_status: String(sub.status || ""),
+          },
+          fallbackModel: String(sub.model || targetSession.model_name || ""),
+        });
+      }
+    } catch {
+      // chat-subagent plugin not installed or table not yet created — ignore gracefully.
     }
 
     // Compatibility fallback for historical runs created before llm_round/operation events were recorded.
@@ -457,6 +529,7 @@ export function apply(ctx: Context) {
         finished_at: run.finished_at || null,
         error_message: run.error_message || "",
       })),
+      actors: Array.from(actorsMap.values()),
       entries,
     }, "json");
   });

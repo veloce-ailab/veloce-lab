@@ -30,6 +30,14 @@ export interface OperationSnapshot<TInput = unknown, TOutput = unknown> {
   type: string;
   source: OperationSource;
   sourceId?: string;
+  /** Concrete initiator instance ID (e.g. "main", "sub-xxx", "user:1"). */
+  actorId?: string;
+  /** Concrete target/receiver instance ID (e.g. "sub-xxx", "main", "tool:bash"). */
+  receiverId?: string;
+  /** Parent operation ID when this operation was spawned by another operation. */
+  parentOperationId?: string;
+  /** Open key-value attributes for timeline filtering and plugin extensions. */
+  attributes?: Record<string, string | number | boolean>;
   round: number;
   status: OperationStatus;
   title?: string;
@@ -50,6 +58,10 @@ export interface OperationIntent<TInput = unknown> {
   type: string;
   source: OperationSource;
   sourceId?: string;
+  actorId?: string;
+  receiverId?: string;
+  parentOperationId?: string;
+  attributes?: Record<string, string | number | boolean>;
   title?: string;
   meta?: string[];
   input: TInput;
@@ -94,6 +106,10 @@ export abstract class Operation<TInput = unknown, TOutput = unknown> {
   readonly id: string;
   readonly source: OperationSource;
   readonly sourceId?: string;
+  readonly actorId?: string;
+  readonly receiverId?: string;
+  readonly parentOperationId?: string;
+  readonly attributes?: Record<string, string | number | boolean>;
   readonly input: TInput;
   title?: string;
   meta?: string[];
@@ -102,6 +118,10 @@ export abstract class Operation<TInput = unknown, TOutput = unknown> {
     id?: string;
     source: OperationSource;
     sourceId?: string;
+    actorId?: string;
+    receiverId?: string;
+    parentOperationId?: string;
+    attributes?: Record<string, string | number | boolean>;
     title?: string;
     meta?: string[];
     input: TInput;
@@ -109,6 +129,10 @@ export abstract class Operation<TInput = unknown, TOutput = unknown> {
     this.id = init.id || `op-${randomUUID()}`;
     this.source = init.source;
     this.sourceId = init.sourceId;
+    this.actorId = init.actorId;
+    this.receiverId = init.receiverId;
+    this.parentOperationId = init.parentOperationId;
+    this.attributes = init.attributes ? { ...init.attributes } : undefined;
     this.title = init.title;
     this.meta = init.meta;
     this.input = init.input;
@@ -136,6 +160,10 @@ export abstract class Operation<TInput = unknown, TOutput = unknown> {
       type: this.type,
       source: this.source,
       ...(this.sourceId ? { sourceId: this.sourceId } : {}),
+      ...(this.actorId ? { actorId: this.actorId } : {}),
+      ...(this.receiverId ? { receiverId: this.receiverId } : {}),
+      ...(this.parentOperationId ? { parentOperationId: this.parentOperationId } : {}),
+      ...(this.attributes && Object.keys(this.attributes).length ? { attributes: { ...this.attributes } } : {}),
       ...(this.title ? { title: this.title } : {}),
       ...(this.meta?.length ? { meta: [...this.meta] } : {}),
       input: this.input,

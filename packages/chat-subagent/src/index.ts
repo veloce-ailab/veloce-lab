@@ -7,6 +7,8 @@ export const depend = ["database", "dashboard", "advanced-chat"];
 export const provide = ["chat-subagent"];
 
 export interface ChatSubagentConfig {
+  defaultModel: string;
+  defaultMode: string;
   maxConcurrentPerUser: string;
   maxTasksPerRun: string;
   taskTimeoutMs: string;
@@ -17,11 +19,13 @@ export interface ChatSubagentConfig {
 }
 
 export const config: Schema<ChatSubagentConfig> = Schema.object({
+  defaultModel: Schema.string("Default model for subagents (empty = inherit main chat model)").key("chat-subagent.config.defaultModel").default(""),
+  defaultMode: Schema.string("Default run mode for subagents (assistant or chat)").key("chat-subagent.config.defaultMode").default("assistant"),
   maxConcurrentPerUser: Schema.string("Maximum concurrent subagents per user").key("chat-subagent.config.maxConcurrentPerUser").default("3"),
   maxTasksPerRun: Schema.string("Maximum subagents per main run").key("chat-subagent.config.maxTasksPerRun").default("6"),
   taskTimeoutMs: Schema.string("Subagent timeout milliseconds").key("chat-subagent.config.taskTimeoutMs").default("600000"),
   autoContinueMainChat: Schema.boolean("Continue the main chat after subagents finish").key("chat-subagent.config.autoContinueMainChat").default(true),
-  disabledToolGroups: Schema.array(Schema.string("Tool group")).key("chat-subagent.config.disabledToolGroups").default(["workspace", "web"]),
+  disabledToolGroups: Schema.array(Schema.string("Tool group")).key("chat-subagent.config.disabledToolGroups").default([]),
   resultMaxChars: Schema.string("Maximum stored subagent result characters").key("chat-subagent.config.resultMaxChars").default("20000"),
   defaultTitleMaxChars: Schema.string("Default subagent title length").key("chat-subagent.config.defaultTitleMaxChars").default("80"),
 });
@@ -30,6 +34,7 @@ export interface SubagentTaskRecord {
   id: string;
   user_id: number;
   session_id: string;
+  subsession_id: string;
   parent_run_id: string;
   title: string;
   task: string;
@@ -64,6 +69,7 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
       id: { type: "string", nullable: false },
       user_id: { type: "integer", nullable: false },
       session_id: { type: "string", nullable: false },
+      subsession_id: "string",
       parent_run_id: "string",
       title: "string",
       task: "text",
@@ -83,30 +89,83 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
   const chat = ctx.component["advanced-chat"] as AdvancedChatService;
   const controllers = new Map<string, AbortController>();
 
-  const continueAfterAll = async (userId: number, sessionId: string, parentRunId: string) => {
-    if (!parentRunId || !cfg.autoContinueMainChat) return;
-    const tasks: any[] = await db.select("advanced_chat_subagent_tasks", {
-      user_id: userId,
-      session_id: sessionId,
-      parent_run_id: parentRunId,
-    });
-    if (!tasks.length || tasks.some((task) => ["queued", "running"].includes(String(task.status)))) return;
-    const parent: any = await db.selectOne("advanced_chat_runs", { id: parentRunId, user_id: userId });
-    if (!parent || parent.status !== "completed" || tasks.some((task) => task.continuation_started === true)) return;
+  const notifyMainChat = async (userId: number, sessionId: string, parentRunId: string, finishedTaskId: string) => {
+    if (!cfg.autoContinueMainChat) return;
 
-    await db.update(
-      "advanced_chat_subagent_tasks",
-      { user_id: userId, session_id: sessionId, parent_run_id: parentRunId },
-      { continuation_started: true, updated_at: new Date().toISOString() },
-    );
+    const finished: any = await db.selectOne("advanced_chat_subagent_tasks", { id: finishedTaskId, user_id: userId });
+    if (!finished || finished.continuation_started === true || finished.status === "cancelled") return;
+
+    const formatTask = (task: any) =>
+      `## ${task.title} (${task.status})\n${task.result || task.error || "No result"}`;
+
+    // 1. Try injecting directly into the currently active run (takes effect right after the current LLM round finishes).
+    const singleNotification = `[Sub-agent Callback] Sub-agent "${finished.title}" (${finished.id}) has finished.\n\n${formatTask(finished)}`;
+    try {
+      const injected = await chat.dispatchOperation(
+        { runId: parentRunId || undefined, sessionId },
+        {
+          type: "context.inject",
+          source: "subagent",
+          sourceId: "chat-subagent",
+          actorId: finished.id,
+          receiverId: "main",
+          title: `Sub-agent callback: ${finished.title}`,
+          attributes: {
+            subagent_id: String(finished.id),
+            subagent_title: String(finished.title || ""),
+            subagent_status: String(finished.status || ""),
+            model: String(finished.model || ""),
+          },
+          input: {
+            label: `subagent:${finished.id}`,
+            content: singleNotification,
+            role: "user",
+            injectIntoModel: true,
+          },
+        },
+      );
+      if (injected) {
+        await db.update(
+          "advanced_chat_subagent_tasks",
+          { id: finishedTaskId, user_id: userId },
+          { continuation_started: true, updated_at: new Date().toISOString() },
+        );
+        return;
+      }
+    } catch {
+      // Fall through to starting a continuation turn if live injection is unavailable.
+    }
+
+    // 2. No active run is currently executing — fall back to starting a follow-up turn once the batch is done.
+    let tasks: any[];
+    if (parentRunId) {
+      tasks = await db.select("advanced_chat_subagent_tasks", {
+        user_id: userId,
+        session_id: sessionId,
+        parent_run_id: parentRunId,
+      });
+      const unnotified = tasks.filter((t) => t.continuation_started !== true && t.status !== "cancelled");
+      if (!unnotified.length || tasks.some((t) => ["queued", "running"].includes(String(t.status)))) return;
+      tasks = unnotified;
+      await db.update(
+        "advanced_chat_subagent_tasks",
+        { user_id: userId, session_id: sessionId, parent_run_id: parentRunId },
+        { continuation_started: true, updated_at: new Date().toISOString() },
+      );
+    } else {
+      tasks = [finished];
+      await db.update(
+        "advanced_chat_subagent_tasks",
+        { id: finishedTaskId, user_id: userId },
+        { continuation_started: true, updated_at: new Date().toISOString() },
+      );
+    }
 
     const source: any = await db.selectOne("advanced_chat_sessions", { id: sessionId, user_id: userId });
     if (!source) return;
 
-    const summary = tasks
-      .map((task) => `## ${task.title} (${task.status})\n${task.result || task.error || "No result"}`)
-      .join("\n\n");
-    const notification = `All delegated sub-agents have finished. Review their results and continue the conversation.\n\n${summary}`;
+    const summary = tasks.map(formatTask).join("\n\n");
+    const notification = `[Sub-agent Callback] Delegated sub-agents have finished. Review their results and continue the conversation.\n\n${summary}`;
 
     try {
       await chat.complete(userId, {
@@ -122,9 +181,12 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
         disabledToolGroups: JSON.parse(String(source.disabled_tool_groups ?? "[]")),
       } as ChatInput);
     } catch (error) {
+      const targetFilter = parentRunId
+        ? { user_id: userId, session_id: sessionId, parent_run_id: parentRunId }
+        : { id: finishedTaskId, user_id: userId };
       await db.update(
         "advanced_chat_subagent_tasks",
-        { user_id: userId, session_id: sessionId, parent_run_id: parentRunId },
+        targetFilter,
         {
           error: `Continuation failed: ${error instanceof Error ? error.message : String(error)}`,
           updated_at: new Date().toISOString(),
@@ -133,7 +195,20 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
     }
   };
 
-  const runTask = (userId: number, source: any, taskRow: { id: string; session_id: string; parent_run_id: string; task: string; context: string; model: string }) => {
+  const runTask = (
+    userId: number,
+    source: any,
+    taskRow: {
+      id: string;
+      session_id: string;
+      subsession_id: string;
+      parent_run_id: string;
+      task: string;
+      context: string;
+      model: string;
+    },
+    isFollowUp = false,
+  ) => {
     const controller = new AbortController();
     controllers.set(taskRow.id, controller);
     const timeoutMs = Math.max(1000, Number(cfg.taskTimeoutMs) || 600000);
@@ -147,18 +222,21 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
       );
 
       try {
-        const prompt = [
-          "You are a focused sub-agent. Do not assume a persona or retain conversation history.",
-          taskRow.context ? `Preset context:\n${taskRow.context}` : "",
-          `Task:\n${taskRow.task}`,
-        ]
-          .filter(Boolean)
-          .join("\n\n");
+        const prompt = isFollowUp
+          ? [taskRow.context ? `Additional context:\n${taskRow.context}` : "", taskRow.task].filter(Boolean).join("\n\n")
+          : [
+              "You are a focused sub-agent. You have access to tools to inspect files, run commands, or gather information as needed. Complete the task concisely and accurately.",
+              taskRow.context ? `Preset context:\n${taskRow.context}` : "",
+              `Task:\n${taskRow.task}`,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
 
+        const runMode = String(cfg.defaultMode || source.run_mode || "assistant");
         const result = await chat.complete(
           userId,
           {
-            sessionId: `subsession-${randomUUID()}`,
+            sessionId: taskRow.subsession_id,
             visible: false,
             model: taskRow.model || String(source.model_name ?? ""),
             messages: [{ role: "user", content: prompt }],
@@ -167,8 +245,11 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
             maxTokens: Number(source.max_tokens) || undefined,
             temperature: source.temperature == null ? undefined : Number(source.temperature),
             reasoningEffort: String(source.reasoning_effort ?? ""),
-            mode: "chat",
-            disabledToolGroups: cfg.disabledToolGroups,
+            mode: runMode,
+            connectorDeviceId: source.connector_device_id ? String(source.connector_device_id) : undefined,
+            connectorWorkspacePath: source.connector_workspace_path ? String(source.connector_workspace_path) : undefined,
+            connectorApprovalMode: source.connector_approval_mode ? String(source.connector_approval_mode) : undefined,
+            disabledToolGroups: Array.isArray(cfg.disabledToolGroups) ? cfg.disabledToolGroups : [],
           } as ChatInput,
           { signal: controller.signal },
         );
@@ -200,15 +281,62 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
         controllers.delete(taskRow.id);
       }
 
-      await continueAfterAll(userId, taskRow.session_id, taskRow.parent_run_id);
+      await notifyMainChat(userId, taskRow.session_id, taskRow.parent_run_id, taskRow.id);
     })();
   };
 
-  const create = async (userId: number, sessionId: string, parentRunId: string, input: Record<string, unknown>) => {
+  const createOrReuse = async (userId: number, sessionId: string, parentRunId: string, input: Record<string, unknown>) => {
     const maxConcurrent = Math.max(1, Number(cfg.maxConcurrentPerUser) || 3);
     const maxPerRun = Math.max(1, Number(cfg.maxTasksPerRun) || 6);
     const active: any[] = await db.select("advanced_chat_subagent_tasks", { user_id: userId, status: "running" });
     if (active.length >= maxConcurrent) throw Error("Subagent concurrency limit reached");
+
+    const source: any = await db.selectOne("advanced_chat_sessions", { id: sessionId, user_id: userId });
+    if (!source) throw Error("Chat session not found");
+
+    const taskText = String(input.task ?? "").trim();
+    if (!taskText) throw Error("task is required");
+
+    const existingId = String(input.subagent_id ?? "").trim();
+    const context = String(input.context ?? "").trim();
+    const now = new Date().toISOString();
+
+    if (existingId) {
+      const existing: any = await db.selectOne("advanced_chat_subagent_tasks", { id: existingId, user_id: userId });
+      if (!existing) throw Error(`Sub-agent ${existingId} not found`);
+      if (["queued", "running"].includes(String(existing.status))) {
+        throw Error(`Sub-agent ${existingId} is currently running`);
+      }
+      const subsessionId = String(existing.subsession_id || `subsession-${randomUUID()}`);
+      const model = String(input.model ?? "").trim() || String(existing.model ?? "") || String(cfg.defaultModel ?? "").trim() || String(source.model_name ?? "");
+      await db.update(
+        "advanced_chat_subagent_tasks",
+        { id: existingId, user_id: userId },
+        {
+          subsession_id: subsessionId,
+          parent_run_id: parentRunId,
+          task: taskText,
+          context: context || existing.context || "",
+          model,
+          status: "queued",
+          error: "",
+          continuation_started: false,
+          updated_at: now,
+          finished_at: null,
+        },
+      );
+      const updated = {
+        ...existing,
+        subsession_id: subsessionId,
+        parent_run_id: parentRunId,
+        task: taskText,
+        context,
+        model,
+        status: "queued",
+      } as SubagentTaskRecord;
+      runTask(userId, source, updated, true);
+      return { record: updated, reused: true };
+    }
 
     if (parentRunId) {
       const runTasks: any[] = await db.select("advanced_chat_subagent_tasks", {
@@ -219,22 +347,16 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
       if (runTasks.length >= maxPerRun) throw Error("Subagent task limit for this run reached");
     }
 
-    const source: any = await db.selectOne("advanced_chat_sessions", { id: sessionId, user_id: userId });
-    if (!source) throw Error("Chat session not found");
-
-    const taskText = String(input.task ?? "").trim();
-    if (!taskText) throw Error("task is required");
-
-    const context = String(input.context ?? "").trim();
-    const model = String(input.model ?? "").trim() || String(source.model_name ?? "");
-    const now = new Date().toISOString();
+    const model = String(input.model ?? "").trim() || String(cfg.defaultModel ?? "").trim() || String(source.model_name ?? "");
     const id = `sub-${randomUUID()}`;
+    const subsessionId = `subsession-${randomUUID()}`;
     const title = String(input.title ?? "").trim() || taskText.slice(0, Math.max(1, Number(cfg.defaultTitleMaxChars) || 80));
 
     const record: SubagentTaskRecord = {
       id,
       user_id: userId,
       session_id: sessionId,
+      subsession_id: subsessionId,
       parent_run_id: parentRunId,
       title,
       task: taskText,
@@ -250,33 +372,43 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
     };
 
     await db.create("advanced_chat_subagent_tasks", record as any);
-    runTask(userId, source, record);
-    return record;
+    runTask(userId, source, record, false);
+    return { record, reused: false };
   };
 
-  // Register tools on advanced-chat so main agent can delegate and inspect sub-agents
+  // Register tools on advanced-chat so main agent can delegate, reuse, and inspect sub-agents
   chat.registerTool({
     name: "delegate_subagent",
     description:
-      "Run an independent background sub-agent for a focused task. It has no persona or chat history; provide only needed preset context. Returns immediately with a task id; multiple calls run in parallel.",
+      "Run an independent background sub-agent with full tool access for a focused task, or reuse an existing sub-agent by passing subagent_id to continue its conversation. Returns immediately; results are injected into the main chat once finished.",
     parameters: {
       type: "object",
       required: ["task"],
       properties: {
-        task: { type: "string", description: "The focused task instruction for the sub-agent." },
-        title: { type: "string", description: "Optional short title for the sub-agent task." },
-        context: { type: "string", description: "Optional preset context needed by the sub-agent." },
+        task: { type: "string", description: "The focused task or follow-up instruction for the sub-agent." },
+        subagent_id: { type: "string", description: "Optional existing sub-agent id to reuse its conversation history." },
+        title: { type: "string", description: "Optional short title for a new sub-agent task." },
+        context: { type: "string", description: "Optional preset or additional context." },
         model: { type: "string", description: "Optional model name override." },
       },
     },
     execute: async (input, context) => {
-      const created = await create(
+      const { record, reused } = await createOrReuse(
         context.userId,
         String(context.sessionId ?? ""),
         String(context.runId ?? ""),
         input as Record<string, unknown>,
       );
-      return { id: created.id, title: created.title, status: created.status };
+      return {
+        id: record.id,
+        title: record.title,
+        model: record.model,
+        reused,
+        task_status: record.status,
+        message: reused
+          ? "Follow-up dispatched to existing sub-agent. Result will be injected into the main chat once finished."
+          : "Sub-agent dispatched in background. Its result will be injected into the main chat once finished.",
+      };
     },
   });
 
@@ -289,13 +421,16 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
         user_id: context.userId,
         session_id: String(context.sessionId ?? ""),
       });
-      return rows.map((row) => ({
-        id: row.id,
-        title: row.title,
-        status: row.status,
-        created_at: row.created_at,
-        finished_at: row.finished_at ?? null,
-      }));
+      return {
+        tasks: rows.map((row) => ({
+          id: row.id,
+          title: row.title,
+          model: row.model || "",
+          task_status: row.status,
+          created_at: row.created_at,
+          finished_at: row.finished_at ?? null,
+        })),
+      };
     },
   });
 
@@ -316,7 +451,8 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
       return {
         id: row.id,
         title: row.title,
-        status: row.status,
+        model: row.model || "",
+        task_status: row.status,
         result: row.result,
         error: row.error,
         created_at: row.created_at,
@@ -340,7 +476,7 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
     session.respond(rows, "json");
   });
 
-  // Manually create & start a sub-agent task
+  // Manually create or reuse a sub-agent task
   ctx.route("/api/user/chat-subagents").methods("POST").action(async (session: Session) => {
     const current = owner(session);
     if (current?.id === undefined) return;
@@ -352,9 +488,29 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
       return;
     }
     try {
-      const created = await create(current.id, sessionId, "", body);
+      const { record } = await createOrReuse(current.id, sessionId, "", body);
       session.status = 201;
-      session.respond(created, "json");
+      session.respond(record, "json");
+    } catch (error) {
+      session.status = 400;
+      session.respond({ error: error instanceof Error ? error.message : String(error) }, "json");
+    }
+  });
+
+  // Send a follow-up message to an existing sub-agent
+  ctx.route("/api/user/chat-subagents/:id/message").methods("POST").action(async (session, _params, id) => {
+    const current = owner(session);
+    if (current?.id === undefined) return;
+    const row: any = await db.selectOne("advanced_chat_subagent_tasks", { id, user_id: current.id });
+    if (!row) {
+      session.status = 404;
+      session.respond({ error: "Sub-agent not found" }, "json");
+      return;
+    }
+    const body = (await session.parseRequestBody().catch(() => ({}))) as Record<string, unknown>;
+    try {
+      const { record } = await createOrReuse(current.id, row.session_id, "", { ...body, subagent_id: id });
+      session.respond(record, "json");
     } catch (error) {
       session.status = 400;
       session.respond({ error: error instanceof Error ? error.message : String(error) }, "json");
@@ -385,9 +541,7 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
       return;
     }
     const ctrl = controllers.get(id);
-    if (ctrl) {
-      ctrl.abort("cancelled");
-    }
+    if (ctrl) ctrl.abort("cancelled");
     await db.update(
       "advanced_chat_subagent_tasks",
       { id, user_id: current.id },
@@ -413,19 +567,26 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
       session.respond({ error: "Chat session not found" }, "json");
       return;
     }
+    const subsessionId = String(row.subsession_id || `subsession-${randomUUID()}`);
     await db.update(
       "advanced_chat_subagent_tasks",
       { id, user_id: current.id },
-      { status: "queued", result: "", error: "", continuation_started: false, updated_at: new Date().toISOString(), finished_at: null },
+      { subsession_id: subsessionId, status: "queued", result: "", error: "", continuation_started: false, updated_at: new Date().toISOString(), finished_at: null },
     );
-    runTask(current.id, source, {
-      id: row.id,
-      session_id: row.session_id,
-      parent_run_id: row.parent_run_id || "",
-      task: row.task,
-      context: row.context || "",
-      model: row.model || "",
-    });
+    runTask(
+      current.id,
+      source,
+      {
+        id: row.id,
+        session_id: row.session_id,
+        subsession_id: subsessionId,
+        parent_run_id: row.parent_run_id || "",
+        task: row.task,
+        context: row.context || "",
+        model: row.model || "",
+      },
+      false,
+    );
     const updated = await db.selectOne("advanced_chat_subagent_tasks", { id, user_id: current.id });
     session.respond(updated, "json");
   });

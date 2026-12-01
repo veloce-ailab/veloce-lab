@@ -52,6 +52,7 @@ export default function SubagentPanel({ sessionId, onSendToChat }: SubagentPanel
   const [taskText, setTaskText] = useState("")
   const [contextText, setContextText] = useState("")
   const [formError, setFormError] = useState("")
+  const [followUpText, setFollowUpText] = useState<Record<string, string>>({})
 
   const queryKey = ["chat-subagents", sessionId ?? ""]
 
@@ -126,6 +127,16 @@ export default function SubagentPanel({ sessionId, onSendToChat }: SubagentPanel
     },
     onSuccess: (_data, id) => {
       if (expandedId === id) setExpandedId(null)
+      void queryClient.invalidateQueries({ queryKey })
+    },
+  })
+
+  const followUpMutation = useMutation({
+    mutationFn: async ({ id, task }: { id: string; task: string }) => {
+      await api.post(`/user/chat-subagents/${encodeURIComponent(id)}/message`, { task })
+    },
+    onSuccess: (_data, { id }) => {
+      setFollowUpText((prev) => ({ ...prev, [id]: "" }))
       void queryClient.invalidateQueries({ queryKey })
     },
   })
@@ -342,6 +353,37 @@ export default function SubagentPanel({ sessionId, onSendToChat }: SubagentPanel
                     {task.error && (
                       <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-destructive">
                         {task.error}
+                      </div>
+                    )}
+
+                    {/* Follow-up / Reuse sub-agent */}
+                    {!isActive && (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <input
+                          type="text"
+                          value={followUpText[task.id] ?? ""}
+                          onChange={(e) => setFollowUpText((prev) => ({ ...prev, [task.id]: e.target.value }))}
+                          onKeyDown={(e) => {
+                            const text = (followUpText[task.id] ?? "").trim()
+                            if (e.key === "Enter" && text && !followUpMutation.isPending) {
+                              followUpMutation.mutate({ id: task.id, task: text })
+                            }
+                          }}
+                          placeholder={isZh ? "复用此子代理，输入追问..." : "Reuse this sub-agent with a follow-up..."}
+                          className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs outline-none focus:border-primary"
+                        />
+                        <button
+                          type="button"
+                          disabled={followUpMutation.isPending || !(followUpText[task.id] ?? "").trim()}
+                          onClick={() => {
+                            const text = (followUpText[task.id] ?? "").trim()
+                            if (text) followUpMutation.mutate({ id: task.id, task: text })
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                        >
+                          <Send size={11} />
+                          {isZh ? "追问" : "Send"}
+                        </button>
                       </div>
                     )}
 
