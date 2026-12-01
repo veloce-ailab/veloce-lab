@@ -324,7 +324,6 @@ interface CloudSandboxOption {
   status: string
 }
 
-interface SubagentTask { id: string; title: string; task: string; context: string; status: string; result?: string; error?: string; created_at: string; updated_at: string }
 
 interface ChatRun {
   id: string
@@ -923,7 +922,6 @@ export default function Chat() {
   const [workspacePendingDeletion, setWorkspacePendingDeletion] = useState<ChatWorkspace | null>(null)
   const [sessionPendingClear, setSessionPendingClear] = useState<ChatSession | null>(null)
   const [chatForkEnabled, setChatForkEnabled] = useState(false)
-  const [subagentDialogTask, setSubagentDialogTask] = useState<SubagentTask | null>(null)
   const [isUploadingAttachments, setIsUploadingAttachments] = useState(false)
   const [selectingFileID, setSelectingFileID] = useState("")
   const [messageSelectionMenu, setMessageSelectionMenu] = useState<{ text: string } | null>(null)
@@ -1372,22 +1370,11 @@ export default function Chat() {
     agent.id === defaultAgentID && agent.name === "Default"
       ? t("chat.defaultAgent")
       : agent.name || agent.id
-  const subagentTasksQuery = useQuery<SubagentTask[]>({
-    queryKey: ["chat-subagent-tasks", currentSession?.id],
-    enabled: isAdvanced && Boolean(currentSession?.id),
-    refetchInterval: 2000,
-    queryFn: async () => {
-      const res = await api.get(`/user/advanced-chat/subagents?session_id=${encodeURIComponent(currentSession?.id || "")}`)
-      return Array.isArray(res.data) ? res.data as SubagentTask[] : []
-    },
-  })
-  const subagentTasks = (subagentTasksQuery.data || []).filter((task: any) => task.session_id === currentSession?.id)
-  const hasRunningSubagents = subagentTasks.some((task) => task.status === "queued" || task.status === "running")
   const activeRunMode: ChatRunMode = isAdvanced && assistantModeEnabled ? currentSession?.run_mode || "chat" : "chat"
   const activeRun = isAdvanced ? currentSession?.latest_run : undefined
   const isActiveRunRunning = isRunActive(activeRun)
   const activeRunID = activeRun?.id || ""
-  const isProcessingLive = Boolean(currentSession) && ((processingSessionID === currentSession?.id && (isSending || isStreamActive)) || isActiveRunRunning || hasRunningSubagents)
+  const isProcessingLive = Boolean(currentSession) && ((processingSessionID === currentSession?.id && (isSending || isStreamActive)) || isActiveRunRunning)
   // Ticking a counter re-renders once a second; the elapsed time itself is read
   // from the clock during render so the first frame is already correct.
   useEffect(() => {
@@ -3898,9 +3885,6 @@ export default function Chat() {
   }
 
   const advancedComposerActionButton = (className = "") => {
-    if (hasRunningSubagents && !isStreamActive && !isActiveRunRunning && !isSending) {
-      return <Button type="button" size="icon" className={className} disabled title={language === "zh" ? "等待子代理完成" : "Waiting for sub-agents"} aria-label={language === "zh" ? "等待子代理完成" : "Waiting for sub-agents"}><Bot className="animate-pulse" size={16} /></Button>
-    }
     if (isStreamActive || isActiveRunRunning || isSending) {
       return (
         <Button
@@ -3922,7 +3906,7 @@ export default function Chat() {
         type="button"
         size="icon"
         className={className}
-        disabled={(!prompt.trim() && attachments.length === 0) || isSending || isUploadingAttachments || isActiveRunRunning || hasRunningSubagents}
+        disabled={(!prompt.trim() && attachments.length === 0) || isSending || isUploadingAttachments || isActiveRunRunning}
         onClick={sendMessage}
         title={title}
         aria-label={title}
@@ -4459,21 +4443,6 @@ export default function Chat() {
   const chatHeaderToolbar = (
     <div className="flex items-center gap-1">
       {isAdvanced && <ChatSetupGuide />}
-      {isAdvanced && subagentTasks.length > 0 && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={language === "zh" ? `子代理 ${subagentTasks.length}` : `Sub-agents ${subagentTasks.length}`} title={language === "zh" ? `子代理 ${subagentTasks.length}` : `Sub-agents ${subagentTasks.length}`}>
-              <Bot size={16} />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-y-auto">
-            {subagentTasks.map((task) => <DropdownMenuItem key={task.id} onSelect={() => setSubagentDialogTask(task)} className="flex flex-col items-start gap-1 py-2">
-              <span className="w-full truncate font-medium">{task.title}</span>
-              <span className="text-xs text-muted-foreground">{task.status}</span>
-            </DropdownMenuItem>)}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
       {isAdvanced && canOpenWorkspaceInVSCode && (
         <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => void openCurrentWorkspaceInVSCode()} aria-label={workspaceEditorCopy.openInVSCode} title={workspaceEditorCopy.openInVSCode}>
           <VSCodeIcon size={17} />
@@ -4488,18 +4457,6 @@ export default function Chat() {
   return (
     <div className={cn("flex min-w-0", isAdvanced && "h-full min-h-0 overflow-hidden")}>
       {desktopSessionsSidebarPortal}
-      <Dialog open={Boolean(subagentDialogTask)} onOpenChange={(open) => { if (!open) setSubagentDialogTask(null) }}>
-        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-          <DialogHeader><DialogTitle>{subagentDialogTask?.title || (language === "zh" ? "子代理" : "Sub-agent")}</DialogTitle></DialogHeader>
-          <div className="space-y-4 text-sm">
-            <div><span className="text-muted-foreground">{language === "zh" ? "状态" : "Status"}：</span>{subagentDialogTask?.status}</div>
-            <div><div className="mb-1 font-medium">{language === "zh" ? "任务" : "Task"}</div><pre className="whitespace-pre-wrap rounded-md border bg-muted/30 p-3 font-sans">{subagentDialogTask?.task}</pre></div>
-            <div><div className="mb-1 font-medium">{language === "zh" ? "预设上下文" : "Preset context"}</div><pre className="whitespace-pre-wrap rounded-md border bg-muted/30 p-3 font-sans">{subagentDialogTask?.context || "--"}</pre></div>
-            {subagentDialogTask?.result && <div><div className="mb-1 font-medium">{language === "zh" ? "结果" : "Result"}</div><pre className="whitespace-pre-wrap rounded-md border bg-muted/30 p-3 font-sans">{subagentDialogTask.result}</pre></div>}
-            {subagentDialogTask?.error && <div className="text-destructive">{subagentDialogTask.error}</div>}
-          </div>
-        </DialogContent>
-      </Dialog>
       <Dialog open={Boolean(renamingSession)} onOpenChange={(open) => { if (!open) setRenamingSession(null) }}>
         <DialogContent className="max-w-md">
           <DialogHeader><DialogTitle>{copy.customTitlePrompt}</DialogTitle></DialogHeader>
