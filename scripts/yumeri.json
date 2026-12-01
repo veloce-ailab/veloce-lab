@@ -31,6 +31,7 @@
     "@velocelab/ssh": {},
     "@velocelab/home-redirect": {},
     "@velocelab/settings": {},
+    "@velocelab/market": {},
     "@velocelab/guide": {},
     "@velocelab/community": {},
     "@velocelab/knowledge": {},
