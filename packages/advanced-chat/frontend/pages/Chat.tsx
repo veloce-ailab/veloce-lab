@@ -3,6 +3,7 @@ import { channelIDForModel, groupModelsByChannel } from "../lib/model-groups"
 import { workspacePickerCanGoUp, workspacePickerIsDriveRoot, workspacePickerIsWindows, workspacePickerParentPath } from "../lib/workspace-picker"
 import { formatMessageClock, formatMessageMoment, messageTimeLocale } from "../lib/message-time"
 import {
+  contextContentFromBlocks,
   conversationRecords,
   mergeConversationOperations,
   mergeConversationTools,
@@ -3245,7 +3246,7 @@ export default function Chat() {
               model: activeRunMode === "agent_group" ? "" : resolvedModel,
               channel_id: selectedUserChannel?.id || 0,
               mode: activeRunMode,
-              messages: advancedMessagePayload(nextMessages),
+              messages: advancedMessagePayload([userMessage]),
               agent_id: activeRunMode === "agent_group" ? "" : session.agent_id || defaultAgentID,
               agent_group_id: session.agent_group_id || "",
               skill_ids: session.skill_ids,
@@ -3295,7 +3296,7 @@ export default function Chat() {
               model: resolvedModel,
               channel_id: selectedUserChannel?.id || 0,
               mode: activeRunMode,
-              messages: advancedMessagePayload(nextMessages),
+              messages: advancedMessagePayload([userMessage]),
               agent_id: session.agent_id || defaultAgentID,
               agent_group_id: session.agent_group_id || "",
               skill_ids: session.skill_ids,
@@ -3418,7 +3419,7 @@ export default function Chat() {
               model: resolvedModel,
               channel_id: selectedUserChannel?.id || 0,
               mode: activeRunMode,
-              messages: advancedMessagePayload(nextMessages),
+              messages: advancedMessagePayload([userMessage]),
               agent_id: session.agent_id || defaultAgentID,
               agent_group_id: session.agent_group_id || "",
               skill_ids: session.skill_ids,
@@ -7358,10 +7359,6 @@ function advancedMessagePayload(messages: ChatMessage[]) {
 
 function composerBlocksFromMessage(message: ChatMessage) {
   return message.composer_blocks || (message.records || []).flatMap((record) => record.kind === "composer_block" ? [record.block] : [])
-}
-
-function contextContentFromBlocks(content: string, blocks: ConversationComposerBlock[]) {
-  return [content, ...blocks.map((block) => block.context?.trim() || "").filter(Boolean)].filter(Boolean).join("\n\n")
 }
 
 function parseSSEEvent(raw: string): ParsedSSEEvent | null {

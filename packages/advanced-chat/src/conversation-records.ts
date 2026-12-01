@@ -42,6 +42,10 @@ export interface ConversationComposerBlock {
   context?: string;
 }
 
+export function contextContentFromBlocks(content: string, blocks: ConversationComposerBlock[]) {
+  return [content, ...blocks.map((block) => block.context?.trim() || "").filter(Boolean)].filter(Boolean).join("\n\n");
+}
+
 export function mergeConversationTools(current: ConversationToolCall[], incoming: ConversationToolCall[]) {
   const result = [...current];
   for (const call of incoming) {
