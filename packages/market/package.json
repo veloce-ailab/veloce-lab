@@ -1,0 +1,56 @@
+{
+  "name": "@velocelab/market",
+  "version": "0.1.0",
+  "description": "Browse and manage Veloce Lab plugin packages",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/marton0710/veloce-lab.git",
+    "directory": "packages/market"
+  },
+  "files": [
+    "dist",
+    "src",
+    "frontend",
+    "tsconfig.json",
+    "vite.config.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "velocelab-plugin",
+    "ui"
+  ],
+  "type": "module",
+  "main": "dist/index.js",
+  "dev": "src/index.ts",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && vite build",
+    "test": "node --experimental-vm-modules --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@velocelab/dashboard": "^0.1.8",
+    "@velocelab/user": "^0.1.5",
+    "semver": "^7.8.4"
+  },
+  "peerDependencies": {
+    "yumeri": "^3.1.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.0.1",
+    "react": "^19.2.6",
+    "typescript": "^5.9.2",
+    "vite": "^8.0.12"
+  }
+}

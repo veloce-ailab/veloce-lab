@@ -182,6 +182,13 @@ function main() {
     )
   }
   fs.copyFileSync(templatePath, path.join(outputRoot, "yumeri.json"))
+  // Exact bundled workspace identities: runtime protection must not infer
+  // built-ins from an npm scope or a registry's "official" badge.
+  const builtins = [...dependencies].filter(([, location]) => {
+    const relative = path.relative(path.join(repoRoot, "packages"), location)
+    return relative && !relative.startsWith("..") && !path.isAbsolute(relative)
+  }).map(([name]) => name)
+  fs.writeFileSync(path.join(outputRoot, "veloce-builtins.json"), JSON.stringify({ version: 1, packages: builtins }, null, 2))
   console.log(`[build-server] payload ${directorySize(outputRoot)}`)
 }
 

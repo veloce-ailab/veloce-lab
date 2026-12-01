@@ -1,0 +1,176 @@
+# Plugin Market
+
+`@velocelab/market` is a built-in Yumeri workspace plugin for browsing the
+[Veloce Lab Registry](https://registry.veloce.flweb.cn). It provides search,
+category/source/download-state filters, package details, and administrator-only
+download, update and uninstall operations. Enabling and disabling plugins remain
+outside this plugin's scope.
+
+## Architecture
+
+The plugin follows the current Yumeri documentation:
+
+- [Plugin entry points and dependencies](https://yumeri.dev/dev/plugin.html)
+- [Configuration schemas](https://yumeri.dev/dev/config.html)
+- [Routes](https://yumeri.dev/dev/route.html)
+- [Components and dependency injection](https://yumeri.dev/dev/runtime/dependency.html)
+- [Lifecycle](https://yumeri.dev/dev/runtime/lifecycle.html) and
+  [effect cleanup](https://yumeri.dev/dev/runtime/effects.html)
+
+The installed Lab extension contract is defined in
+`packages/dashboard/src/index.ts` (`dashboard.addEntry`) and
+`packages/dashboard/frontend/runtime.ts` (`DashboardContext.page`). The plugin
+declares the actual `dashboard` and `user` services as required dependencies.
+The settings frame is a frontend host, not a backend service dependency.
+
+The frontend registers `/settings/market` in the existing settings frame and
+reuses the dashboard's React runtime, UI components, and theme. Both the page
+and its navigation entry require permission level 10. The backend applies the
+same check through `user.require(session, 10)`. Package mutations require level
+100; the list response's `canManage` also accounts for host capabilities/locks.
+
+The endpoints are:
+
+| Endpoint | Registry request |
+| --- | --- |
+| `GET /api/market/packages` | `/index.json` |
+| `GET /api/market/package?name=@scope/name` | `/v1/packages/<encoded-name>` |
+| `POST /api/market/package/action` | `{name, action: "download" \| "update" \| "uninstall"}` |
+
+Registry responses are normalized `RegistryIndex` / `RegistryPackage` objects,
+not full npm manifests or READMEs. Missing descriptions and optional metadata
+remain empty. Searches cover names, all supplied translations, and keywords.
+Filters use index metadata; a detail response may have richer category and
+dependency information. There are no per-package requests while browsing the
+list, except for the selected detail. The list combines registry entries with
+installed plugins identified by workspace manifests, configured module names,
+or the `velocelab-plugin` keyword. Ordinary application dependencies are not
+listed as plugins. Packages absent from the registry remain accessible for
+uninstall, including when the registry is unavailable. Local fallback packages
+use the registry's existing source rule: the `@velocelab/` npm scope is Official.
+Registry-listed packages retain the registry's `official` field; other local
+packages are Community. `localOnly` describes missing registry metadata, not a
+third source category. An absent registry entry does
+not imply an unpublished npm package: the registry can intentionally hide entries.
+Official/Community source classification is separate from built-in protection,
+which uses exact workspace/desktop identities and never an npm scope.
+
+Inventory is read from actual package manifests, independently of enabled state.
+Installed versions are compared with registry versions using `semver.gt`.
+Each request uses an inspection snapshot with local manifest caching. Download
+and update resolve a fresh exact version from the configured registry; clients
+cannot submit version ranges, tags, commands or target URLs. The host package
+manager uses its existing npm registry/authentication configuration to obtain
+that version. Uninstall does not require the remote registry.
+
+## Package operations and deployment limits
+
+`src/package-operations.ts` owns the market's package operations. It does not
+depend on the old settings installer or update-checker's per-user version pins.
+Those old pages are retained temporarily and do not participate in the market's
+lock: administrators must not operate them or a CLI package manager concurrently
+with the market. The supported model is one Yumeri server per project.
+
+- Only a writable project with an existing root `package.json`, a writable real
+  Yumeri config file and a discoverable npm/Corepack Yarn/pnpm JavaScript CLI can
+  mutate packages. Bun, custom shell shims and global installs are unsupported.
+  CLI execution uses `process.execPath`, fixed argv, `shell: false` and a hidden
+  Windows window. Yarn 4 runs at the project root without the obsolete `-W` flag.
+- Actual workspace package identities are built-ins, regardless of npm scope or
+  registry badges. Desktop packaging writes `veloce-builtins.json` with the exact
+  bundled workspace names. Built-ins cannot be removed or overwritten; update
+  them with the application. The current desktop resource payload has no project
+  manifest and is therefore read-only; the market never creates one there.
+- Updates preserve all configured instances and their enabled states. A new
+  module is saved disabled unless it already has configured instances. Conflicting
+  instance IDs are rejected without overwriting another module's configuration.
+- Uninstall is limited to recognized local plugin packages declared directly by
+  the root project. Packages needed by another package and packages linked outside
+  the project's `node_modules` are protected. Every instance of the removed module
+  is removed from config before invoking the package manager, preventing Yumeri's
+  `--auto-install` from restoring it at restart. Plugin business data is retained.
+- Yumeri 3.1.x's runtime `configPath` is read through a narrow adapter. Its
+  `saveConfig()` catches errors, so persistence is checked by reading that exact
+  file (including a `-c` file outside cwd). Failure recovery restores only touched
+  config keys, refusing to overwrite conflicting concurrent edits. This is not a
+  package-manager transaction: package/lock files or lifecycle processes can remain
+  changed after failure. The client refreshes inventory rather than claiming a
+  rollback.
+- A process-wide lock shared by all market instances plus `.veloce-market.lock`
+  serializes operations. Successful commands verify actual installed state and
+  schedule the existing managed-worker exit-code-10 restart. A package-command
+  failure, timeout, output overflow, or failed config restoration keeps recovery
+  locked. An administrator must inspect running package/lifecycle processes,
+  package files and configuration, remove the lock file only after recovery, then
+  restart the server. Stale locks are never deleted automatically.
+
+Package installations can execute publisher lifecycle scripts. The UI confirms
+the package and server restart before a mutation; authorization is enforced again
+by the backend. An active package command is allowed to finish during market
+unloading rather than being interrupted midway through host package changes.
+
+Requests use only the configured registry base and fixed paths. Package names
+are validated and encoded; user cookies and authorization headers are never
+forwarded. Redirects are rejected, responses are bounded while streaming, and
+timeouts and plugin unloading abort requests. No server cache or background
+polling is created. The frontend uses React Query's request cancellation and
+separate query keys for details. Text is rendered as text; outbound links accept
+only HTTP(S) without embedded credentials.
+
+## Enable and develop
+
+The server and desktop templates enable the plugin. For an existing deployment,
+add this entry to the local `yumeri.json` alongside the dashboard, user, and
+settings plugins:
+
+```json
+"@velocelab/market": {}
+```
+
+Optional configuration:
+
+```json
+{
+  "registryBaseUrl": "https://registry.veloce.flweb.cn",
+  "requestTimeoutMs": 12000,
+  "maxResponseBytes": 2097152
+}
+```
+
+The registry URL is an operator-controlled HTTP(S) base URL without credentials,
+query, or fragment. Timeouts are bounded to 1–60 seconds and response limits to
+1 KiB–20 MiB. Settings are exposed through the standard plugin configuration
+schema; no separate settings store is used.
+
+The published package includes its own TypeScript/Vite configuration and declares
+the compiler, React tooling and type packages as development dependencies. With
+Node.js 24+ and these dependencies installed, `npm run build` from the package
+directory compiles it without a parent repository configuration or sibling source
+imports. Its runtime integration uses only the public Yumeri/ Dashboard APIs and
+the host's `/dashboard-client.js` shared-runtime URL. The normal application still
+provides the Dashboard theme and components; they are not copied into this package.
+
+```sh
+yarn install
+yarn workspace @velocelab/market test
+yarn build
+yarn dev
+```
+
+The dashboard owns the shared components, theme and common utilities. The market
+ships only its dedicated layout rules in `dist/frontend/market.css`, which
+`dashboard.addEntry` automatically discovers beside `market.js`; it does not ship
+another theme or preflight. New utility classes not present in the published
+dashboard stylesheet must be replaced with a market-scoped rule before release. Open
+`/settings/market`. The compact list/detail layout follows the host theme;
+on narrow screens, select a package and use Back to return to the same filters.
+
+The test sources cover input boundaries, status/JSON errors, streaming limits, timeout
+and unload cancellation, permission checks, registration, runtime sharing, and
+search/link handling. The source tests use Node's VM modules like the existing
+Lab plugin tests.
+
+Package-management behavior has been reviewed statically with TypeScript/noEmit
+and source review. The release artifacts were compiled with the market production
+build. No actual package operation, test suite, server or browser was run to
+validate this release's package-management behavior.

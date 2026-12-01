@@ -3479,6 +3479,25 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@velocelab/market@workspace:packages/market":
+  version: 0.0.0-use.local
+  resolution: "@velocelab/market@workspace:packages/market"
+  dependencies:
+    "@types/node": "npm:^24.3.1"
+    "@types/react": "npm:^19"
+    "@types/react-dom": "npm:^19"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/user": "npm:^0.1.5"
+    "@vitejs/plugin-react": "npm:^6.0.1"
+    react: "npm:^19.2.6"
+    semver: "npm:^7.8.4"
+    typescript: "npm:^5.9.2"
+    vite: "npm:^8.0.12"
+  peerDependencies:
+    yumeri: ^3.1.4
+  languageName: unknown
+  linkType: soft
+
 "@velocelab/mcp@npm:^0.1.2, @velocelab/mcp@workspace:packages/mcp":
   version: 0.0.0-use.local
   resolution: "@velocelab/mcp@workspace:packages/mcp"
@@ -3747,7 +3766,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@velocelab/user@npm:^0.1.4, @velocelab/user@workspace:packages/user":
+"@velocelab/user@npm:^0.1.4, @velocelab/user@npm:^0.1.5, @velocelab/user@workspace:packages/user":
   version: 0.0.0-use.local
   resolution: "@velocelab/user@workspace:packages/user"
   dependencies:

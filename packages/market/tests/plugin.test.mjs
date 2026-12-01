@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { config, indexData, json, loadModule, packageData } from "./harness.mjs";
+
+const field = () => ({ key() { return this; }, default() { return this; } });
+const schema = { object: (value) => value, number: field, string: field };
+
+test("backend declares real components, guards reads and admin mutations, and attaches cleanup", async () => {
+  let requests = 0;
+  let allowed = false;
+  const permissions = [], effects = [], entries = [], routes = [];
+  const module = await loadModule("src/index.ts", {
+    fetch: async () => { requests++; return json(indexData); },
+    stubs: {
+      yumeri: { Schema: schema }, "@velocelab/dashboard": {}, "@velocelab/user": {},
+      "./package-operations.js": { createPackageOperations: () => ({
+        availability: () => ({ available: true }),
+        inspect: () => ({ localPackages: () => [], state: () => ({ installed: false, builtin: false, updateAvailable: false, canUpdate: false, canUninstall: false }) }),
+        execute() { throw new Error("Unauthorized or invalid requests must not perform package operations"); },
+        dispose() {},
+      }) },
+    },
+  });
+  module.apply({
+    component: { user: { require(_session, level) { permissions.push(level); return allowed; }, canAccess() { return true; } }, dashboard: { addEntry(entry) { entries.push(entry); } } },
+    affect(effect) { effects.push(effect); }, i18n() {},
+    route(path) { const route = { path }; routes.push(route); return { methods(method) { route.method = method; return this; }, action(action) { route.action = action; } }; },
+  }, config);
+  assert.deepEqual([...module.depend], ["dashboard", "user"]);
+  assert.deepEqual(routes.map(({ path, method }) => [path, method]), [["/api/market/packages", "GET"], ["/api/market/package", "GET"], ["/api/market/package/action", "POST"]]);
+  assert.equal(entries[0].plugin, "market");
+  assert.ok(entries[0].dev.endsWith("/frontend/index.tsx"));
+  assert.ok(entries[0].prod.endsWith("/frontend/market.js"));
+  const session = { respond(value) { this.body = value; } };
+  for (const route of routes) await route.action(session, new URLSearchParams());
+  assert.equal(requests, 0);
+  assert.equal(session.body, undefined);
+  assert.deepEqual(permissions, [10, 10, 100]);
+  allowed = true;
+  await routes[0].action(session);
+  assert.equal(session.body.count, 1);
+  await routes[1].action(session, new URLSearchParams({ name: "../bad" }));
+  assert.equal(session.status, 400);
+  session.parseRequestBody = async () => ({ name: "@scope/example", action: "download", version: "1.0.0" });
+  await routes[2].action(session);
+  assert.equal(session.status, 400);
+  for (const effect of effects) effect();
+  await routes[0].action(session);
+  assert.equal(session.status, 503);
+});
+
+test("frontend registers a regular settings page available to permission level 10", async () => {
+  const pages = [];
+  const module = await loadModule("frontend/index.tsx", { stubs: {
+    "@velocelab/dashboard/frontend": { Store() {} }, "./page": { default() {} }, "./market.css": {},
+  } });
+  module.default({ page(page) { pages.push(page); } });
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].frame, "settings");
+  assert.equal(pages[0].path, "/settings/market");
+  assert.equal(pages[0].layout, "full");
+  assert.equal(pages[0].minimumPermissionLevel, 10);
+  assert.equal(pages[0].nav.minimumPermissionLevel, 10);
+});
+
+test("frontend uses the shared dashboard runtime rather than bundling another React", async () => {
+  const { default: config } = await loadModule("vite.config.ts", { stubs: {
+    "@vitejs/plugin-react": { default: () => ({}) }, vite: { defineConfig: (value) => value },
+  } });
+  for (const name of ["react", "react/jsx-runtime", "react-dom", "react-router-dom", "@tanstack/react-query", "@velocelab/dashboard/frontend"]) {
+    assert.equal(config.resolve.alias.find((alias) => alias.find === name)?.replacement, "/dashboard-client.js");
+  }
+  assert.deepEqual([...config.build.rollupOptions.external], ["/dashboard-client.js"]);
+});
+
+test("search covers all localized text and keywords while filters combine", async () => {
+  const { filterPackages, localizedText } = await loadModule("frontend/model.ts");
+  const other = { ...packageData, name: "@scope/official", title: { ja: "公式" }, official: true, category: "ui" };
+  const packages = [packageData, other];
+  assert.equal(filterPackages(packages, "示例", "tool", "community").length, 1);
+  assert.equal(filterPackages(packages, "SEARCHABLE", "", "").length, 2);
+  assert.equal(filterPackages(packages, "official", "tool", "official").length, 0);
+  assert.equal(filterPackages(packages, "公式", "ui", "official")[0].name, other.name);
+  const downloaded = { ...packageData, installed: true, updateAvailable: true };
+  assert.equal(filterPackages([downloaded, other], "", "", "", "downloaded").length, 1);
+  assert.equal(filterPackages([downloaded, other], "", "", "", "notDownloaded")[0].name, other.name);
+  assert.equal(filterPackages([downloaded, other], "", "", "", "updates").length, 1);
+  assert.equal(filterPackages([{ ...downloaded, localOnly: true }], "", "", "community").length, 1);
+  const localBuiltin = { ...downloaded, builtin: true, official: true, localOnly: true };
+  assert.equal(filterPackages([localBuiltin], "", "", "official").length, 1);
+  assert.equal(filterPackages([localBuiltin], "", "", "community").length, 0);
+  assert.equal(localizedText({ ja: "fallback" }, "en"), "fallback");
+});
+
+test("external links cannot use script, data, relative or credential-bearing URLs", async () => {
+  const { safeLink, displayDate } = await loadModule("frontend/model.ts");
+  for (const value of ["javascript:alert(1)", "data:text/html,hi", "/relative", "//example.com", "file:///etc/passwd", "https://user:secret@example.com"]) assert.equal(safeLink(value), undefined);
+  assert.equal(safeLink("https://example.com/package"), "https://example.com/package");
+  assert.equal(displayDate("not-a-date", "en"), "");
+});
+
+test("default server and desktop configurations enable the built-in package", async () => {
+  for (const path of ["../../../scripts/yumeri.json", "../../../desktop/yumeri.json"]) {
+    const parsed = JSON.parse(await readFile(new URL(path, import.meta.url), "utf8"));
+    assert.ok(Object.hasOwn(parsed.plugins, "@velocelab/market"));
+  }
+});
