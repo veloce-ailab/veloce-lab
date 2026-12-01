@@ -122,7 +122,7 @@ function packageManager(): { command: string; args: (spec: string) => string[] }
     else if (existsSync(join(process.cwd(), "bun.lockb")) || existsSync(join(process.cwd(), "bun.lock"))) manager = "bun";
     else manager = "npm";
   }
-  if (manager === "yarn") return { command: "yarn", args: (spec) => ["add", "-W", "--exact", spec] };
+  if (manager === "yarn") return { command: "yarn", args: (spec) => ["add", "--exact", spec] };
   if (manager === "pnpm") return { command: "pnpm", args: (spec) => ["add", "-w", "--save-exact", spec] };
   if (manager === "bun") return { command: "bun", args: (spec) => ["add", "--exact", spec] };
   return { command: "npm", args: (spec) => ["install", "--save-exact", spec] };
