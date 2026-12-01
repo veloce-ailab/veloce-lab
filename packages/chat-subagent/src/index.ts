@@ -31,11 +31,10 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
     if (!parent || parent.status !== "completed" || tasks.some((task) => task.continuation_started === true)) return;
     await db.update("advanced_chat_subagent_tasks", { user_id: userId, session_id: sessionId, parent_run_id: parentRunId }, { continuation_started: true, updated_at: new Date().toISOString() });
     const source: any = await db.selectOne("advanced_chat_sessions", { id: sessionId, user_id: userId });
-    const history: any[] = await db.select("advanced_chat_messages", { session_id: sessionId, user_id: userId });
     if (!source) return;
     const summary = tasks.map((task) => `## ${task.title} (${task.status})\n${task.result || task.error || "No result"}`).join("\n\n");
     const notification = `All delegated sub-agents have finished. Review their results and continue the conversation.\n\n${summary}`;
-    try { await chat.complete(userId, { sessionId, model: String(source.model_name ?? ""), messages: [...history.map((message) => ({ role: String(message.role), content: String(message.content) })), { role: "user", content: notification }], userChannelId: Number(source.user_channel_id) || undefined, stream: false, maxTokens: Number(source.max_tokens) || undefined, temperature: source.temperature == null ? undefined : Number(source.temperature), reasoningEffort: String(source.reasoning_effort ?? ""), mode: String(source.run_mode ?? "chat"), disabledToolGroups: JSON.parse(String(source.disabled_tool_groups ?? "[]")) } as ChatInput); }
+    try { await chat.complete(userId, { sessionId, model: String(source.model_name ?? ""), messages: [{ role: "user", content: notification }], userChannelId: Number(source.user_channel_id) || undefined, stream: false, maxTokens: Number(source.max_tokens) || undefined, temperature: source.temperature == null ? undefined : Number(source.temperature), reasoningEffort: String(source.reasoning_effort ?? ""), mode: String(source.run_mode ?? "chat"), disabledToolGroups: JSON.parse(String(source.disabled_tool_groups ?? "[]")) } as ChatInput); }
     catch (error) { await db.update("advanced_chat_subagent_tasks", { user_id: userId, session_id: sessionId, parent_run_id: parentRunId }, { error: `Continuation failed: ${error instanceof Error ? error.message : String(error)}`, updated_at: new Date().toISOString() }); }
   };
   const create = async (userId: number, sessionId: string, parentRunId: string, input: Record<string, unknown>) => {

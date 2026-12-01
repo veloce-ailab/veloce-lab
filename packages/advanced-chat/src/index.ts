@@ -28,7 +28,9 @@ import type { ChatStreamEvent } from "./stream.js";
 import { registerSessionTaskTools } from "./session-tasks.js";
 import { registerRunTools } from "./run-tools.js";
 import { registerChatMessages } from "./messages.js";
+import { historyMessages } from "./history-messages.js";
 import { extractTokenUsage } from "@velocelab/adapters";
+import type { ChatMessage } from "@velocelab/adapters";
 import "@velocelab/dashboard";
 import "@velocelab/file";
 import "@velocelab/database-core";
@@ -373,6 +375,7 @@ export interface ChatInput {
   visible?: boolean;
   title?: string;
   model: string;
+  /** New messages for this turn only. Persisted session history is loaded by the service. */
   messages: Array<{
     role: string;
     content: string;
@@ -2147,6 +2150,8 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         session_id: sessionId,
         user_id: userId,
       });
+      prior.sort((left, right) => Number(left.sort_order) - Number(right.sort_order)
+        || String(left.created_at).localeCompare(String(right.created_at)));
       const userMessage = await db.create("advanced_chat_messages", {
         id: newID("acm"),
         session_id: sessionId,
@@ -2319,56 +2324,11 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           1,
           Number(selected.config.max_context_tokens) || DEFAULT_MAX_CONTEXT_TOKENS,
         );
-        // Rebuild stored tool rounds as assistant(tool_use) followed immediately
-        // by tool results. Anthropic-compatible adapters require this adjacency;
-        // keeping only the assistant call leaves an invalid dangling tool_use.
-        const priorMessages = prior.flatMap((message: any) => {
-          const base = { role: message.role, content: String(message.content ?? "") };
-          let storedCalls: any[] = [];
-          if (Array.isArray(message.tool_calls)) storedCalls = message.tool_calls;
-          else if (typeof message.tool_calls === "string") {
-            try {
-              const decoded = JSON.parse(message.tool_calls);
-              if (Array.isArray(decoded)) storedCalls = decoded;
-            } catch {
-              storedCalls = [];
-            }
-          }
-          if (message.role !== "assistant" || !storedCalls.length)
-            return [base];
-          const completedCalls = storedCalls.flatMap((call: any) => {
-            const id = String(call.id ?? "");
-            const name = String(call.name ?? call.function?.name ?? "");
-            if (!id || !name) return [];
-            const rawArguments = call.arguments ?? call.function?.arguments ?? "{}";
-            const argumentsText = typeof rawArguments === "string"
-              ? rawArguments
-              : JSON.stringify(rawArguments);
-            const hasResult = call.result !== undefined || call.error !== undefined;
-            if (!hasResult) return [];
-            const result = call.result !== undefined
-              ? String(call.result)
-              : JSON.stringify({ error: String(call.error) });
-            return [{ id, name, arguments: argumentsText, result }];
-          });
-          const calls = completedCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args }));
-          if (!calls.length) return [base];
-          const restored: any[] = [{ ...base, tool_calls: calls }];
-          for (const call of completedCalls)
-            restored.push({ role: "tool", content: call.result, tool_call_id: call.id });
-          return restored;
-        });
-        const combinedBeforeReplace = [
-          ...priorMessages,
-          ...input.messages,
-        ];
-        const afterReplace = applyContextReplacement(
-          combinedBeforeReplace as unknown as Array<Record<string, unknown>>,
-        );
-        let messages = afterReplace.messages.map((message: any) => ({
+        // Session history has one owner. Callers contribute only this turn's messages.
+        let messages = [...historyMessages(prior), ...input.messages.map((message) => ({
           role: ["system", "user", "assistant", "tool"].includes(message.role)
-            ? message.role
-            : "user",
+            ? message.role as ChatMessage["role"]
+            : "user" as const,
           content: String(message.content ?? ""),
           ...(Array.isArray(message.tool_calls)
             ? {
@@ -2384,7 +2344,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           ...(message.tool_call_id
             ? { toolCallId: String(message.tool_call_id) }
             : {}),
-        }));
+        }))];
         await attachImageFiles(
           userId,
           messages as any,
