@@ -140,9 +140,11 @@ function download(url, destination) {
   execFileSync("curl", ["-fsSL", url, "-o", destination], { stdio: "inherit" })
 }
 
+import { loadComposedConfig } from "@yumerijs/loader"
+
 function main() {
   const templatePath = path.join(desktopRoot, "yumeri.json")
-  const template = JSON.parse(fs.readFileSync(templatePath, "utf8"))
+  const template = loadComposedConfig(templatePath).config
   const plugins = workspacePlugins(template)
 
   fs.rmSync(outputRoot, { recursive: true, force: true })
@@ -181,7 +183,7 @@ function main() {
         "(the dashboard's build has three steps; running only the first one deletes it).",
     )
   }
-  fs.copyFileSync(templatePath, path.join(outputRoot, "yumeri.json"))
+  fs.writeFileSync(path.join(outputRoot, "yumeri.json"), `${JSON.stringify(template, null, 2)}\n`)
   // Exact bundled workspace identities: runtime protection must not infer
   // built-ins from an npm scope or a registry's "official" badge.
   const builtins = [...dependencies].filter(([, location]) => {

@@ -34,6 +34,13 @@ import {
 } from "@velocelab/dashboard/frontend"
 import PluginConfigForm, { type PluginSchema } from "../lib/PluginConfigForm"
 
+interface ConfigMeta {
+  layered: boolean
+  configPath: string | null
+  overridePath: string | null
+  layers: Array<{ kind: string; source: string }>
+}
+
 interface ManagedPlugin {
   name: string
   module?: string
@@ -41,6 +48,8 @@ interface ManagedPlugin {
   title: string
   enabled: boolean
   status: "enabled" | "disabled" | "pending" | string
+  inBase?: boolean
+  overridden?: boolean
   depend: string[]
   optional?: string[]
   optionalStatus?: Record<string, boolean>
@@ -56,7 +65,7 @@ interface AuthCapabilities {
   loginMethods: Array<{ id: string; displayName: string; available: boolean }>
 }
 
-type PluginAction = "enable" | "disable" | "reload" | "save"
+type PluginAction = "enable" | "disable" | "reload" | "save" | "reset"
 
 interface ActionResult {
   ok: boolean
@@ -86,11 +95,12 @@ export default function PluginsSettings() {
   const [installVersion, setInstallVersion] = useState("latest")
   const [installOpen, setInstallOpen] = useState(false)
 
-  const plugins = useQuery<{ plugins: ManagedPlugin[] }>({
+  const plugins = useQuery<{ plugins: ManagedPlugin[]; configMeta?: ConfigMeta }>({
     queryKey: ["settings", "plugins", language],
     queryFn: async () => (await api.get("/settings/plugins")).data,
   })
 
+  const configMeta = plugins.data?.configMeta
   const all = plugins.data?.plugins ?? []
   const needle = filter.trim().toLowerCase()
   const visible = useMemo(
@@ -137,7 +147,9 @@ export default function PluginsSettings() {
           ? t("settings.plugins.enabled")
           : action === "disable"
             ? t("settings.plugins.disabled")
-            : t("settings.plugins.reloaded")
+            : action === "reset"
+              ? t("settings.plugins.resetOverrideDone")
+              : t("settings.plugins.reloaded")
       success(result.unloaded?.length ? `${message} · ${t("settings.plugins.unloaded")}: ${result.unloaded.join(", ")}` : message)
       setSyncToken((value) => value + 1)
       void queryClient.invalidateQueries({ queryKey: ["settings", "plugins"] })
@@ -167,6 +179,8 @@ export default function PluginsSettings() {
         ? `${t("settings.plugins.confirmDisable")}\n${t("settings.plugins.confirmDisableDependents")}: ${cascade.join(", ")}`
         : t("settings.plugins.confirmDisable")
       if (!(await confirm({ description, destructive: true, confirmLabel: t("settings.plugins.disable") }))) return
+    } else if (action === "reset") {
+      if (!(await confirm({ description: t("settings.plugins.confirmResetOverride"), destructive: true, confirmLabel: t("settings.plugins.resetOverride") }))) return
     }
     act.mutate(action)
   }

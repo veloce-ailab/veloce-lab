@@ -2862,7 +2862,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/adapter-deepseek@workspace:packages/adapter-deepseek"
   dependencies:
-    "@velocelab/adapters": "npm:^0.1.3"
+    "@velocelab/adapters": "npm:^0.1.4"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -2902,7 +2902,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/adapter-moonshot@workspace:packages/adapter-moonshot"
   dependencies:
-    "@velocelab/adapters": "npm:^0.1.3"
+    "@velocelab/adapters": "npm:^0.1.4"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -2912,7 +2912,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/adapter-openai-compatible@workspace:packages/adapter-openai-compatible"
   dependencies:
-    "@velocelab/adapters": "npm:^0.1.3"
+    "@velocelab/adapters": "npm:^0.1.4"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -2932,7 +2932,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/adapter-openai@workspace:packages/adapter-openai"
   dependencies:
-    "@velocelab/adapters": "npm:^0.1.3"
+    "@velocelab/adapters": "npm:^0.1.4"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -2952,7 +2952,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/adapter-siliconflow@workspace:packages/adapter-siliconflow"
   dependencies:
-    "@velocelab/adapters": "npm:^0.1.3"
+    "@velocelab/adapters": "npm:^0.1.4"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -2978,7 +2978,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@velocelab/adapters@npm:^0.1.1, @velocelab/adapters@npm:^0.1.2, @velocelab/adapters@npm:^0.1.3, @velocelab/adapters@workspace:packages/adapters":
+"@velocelab/adapters@npm:^0.1.1, @velocelab/adapters@npm:^0.1.2, @velocelab/adapters@npm:^0.1.3, @velocelab/adapters@npm:^0.1.4, @velocelab/adapters@workspace:packages/adapters":
   version: 0.0.0-use.local
   resolution: "@velocelab/adapters@workspace:packages/adapters"
   peerDependencies:
@@ -2986,17 +2986,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@velocelab/advanced-chat@npm:^0.1.3, @velocelab/advanced-chat@npm:^0.1.4, @velocelab/advanced-chat@npm:^0.1.5, @velocelab/advanced-chat@workspace:packages/advanced-chat":
+"@velocelab/advanced-chat@npm:^0.1.3, @velocelab/advanced-chat@npm:^0.1.4, @velocelab/advanced-chat@npm:^0.1.5, @velocelab/advanced-chat@npm:^0.1.6, @velocelab/advanced-chat@workspace:packages/advanced-chat":
   version: 0.0.0-use.local
   resolution: "@velocelab/advanced-chat@workspace:packages/advanced-chat"
   dependencies:
     "@monaco-editor/react": "npm:^4.7.0"
     "@tanstack/react-query": "npm:^5.100.14"
-    "@velocelab/adapters": "npm:^0.1.3"
+    "@velocelab/adapters": "npm:^0.1.4"
     "@velocelab/agent-runtime": "npm:^0.1.3"
     "@velocelab/file": "npm:^0.1.2"
     "@velocelab/message": "npm:^0.1.4"
-    "@velocelab/user": "npm:^0.1.4"
+    "@velocelab/user": "npm:^0.1.5"
     "@vitejs/plugin-react": "npm:^6.0.1"
     "@xterm/addon-fit": "npm:^0.10.0"
     "@xterm/xterm": "npm:^5.3.0"
@@ -3056,7 +3056,7 @@ __metadata:
   dependencies:
     "@velocelab/dashboard": "npm:^0.1.7"
     "@velocelab/database-core": "npm:^0.1.1"
-    "@velocelab/user": "npm:^0.1.4"
+    "@velocelab/user": "npm:^0.1.5"
     "@vitejs/plugin-react": "npm:^6.0.1"
     bcryptjs: "npm:^3.0.2"
     react: "npm:^19.2.6"
@@ -3091,7 +3091,7 @@ __metadata:
     recharts: "npm:^3.5.1"
     tailwind-merge: "npm:^3.6.0"
     typescript: "npm:^5.9.2"
-    yumeri: "npm:^3.1.4"
+    yumeri: "npm:^3.2.0"
   dependenciesMeta:
     node-pty:
       built: true
@@ -3136,7 +3136,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/channel-admin@workspace:packages/channel-admin"
   dependencies:
-    "@velocelab/adapters": "npm:^0.1.3"
+    "@velocelab/adapters": "npm:^0.1.4"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3217,8 +3217,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/chat-side-ask@workspace:packages/chat-side-ask"
   dependencies:
-    "@velocelab/adapters": "npm:^0.1.3"
-    "@velocelab/advanced-chat": "npm:^0.1.5"
+    "@velocelab/adapters": "npm:^0.1.4"
+    "@velocelab/advanced-chat": "npm:^0.1.6"
     "@velocelab/dashboard": "npm:^0.1.8"
     "@velocelab/database-core": "npm:^0.1.1"
     "@velocelab/sidebar": "npm:^0.1.4"
@@ -3380,6 +3380,20 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@velocelab/device-ssh@workspace:packages/device-ssh":
+  version: 0.0.0-use.local
+  resolution: "@velocelab/device-ssh@workspace:packages/device-ssh"
+  dependencies:
+    "@velocelab/advanced-chat": "npm:^0.1.6"
+    "@velocelab/connector": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/database-core": "npm:^0.1.1"
+    "@velocelab/ssh": "npm:^0.1.0"
+  peerDependencies:
+    yumeri: ^3.0.0
+  languageName: unknown
+  linkType: soft
+
 "@velocelab/explorer@workspace:packages/explorer":
   version: 0.0.0-use.local
   resolution: "@velocelab/explorer@workspace:packages/explorer"
@@ -3462,7 +3476,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/inner-tools@workspace:packages/inner-tools"
   dependencies:
-    "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/advanced-chat": "npm:^0.1.6"
     "@velocelab/connector": "npm:^0.1.3"
   peerDependencies:
     yumeri: ^3.0.0
@@ -3494,7 +3508,7 @@ __metadata:
     typescript: "npm:^5.9.2"
     vite: "npm:^8.0.12"
   peerDependencies:
-    yumeri: ^3.1.4
+    yumeri: ^3.2.0
   languageName: unknown
   linkType: soft
 
@@ -3592,6 +3606,26 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@velocelab/quota-monitor@workspace:packages/quota-monitor":
+  version: 0.0.0-use.local
+  resolution: "@velocelab/quota-monitor@workspace:packages/quota-monitor"
+  dependencies:
+    "@velocelab/adapters": "npm:^0.1.4"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/database-core": "npm:^0.1.1"
+    "@velocelab/statusbar": "npm:^0.1.0"
+    "@vitejs/plugin-react": "npm:^6.0.1"
+    axios: "npm:^1.16.1"
+    lucide-react: "npm:^1.16.0"
+    react: "npm:^19.2.6"
+    react-dom: "npm:^19.2.6"
+    react-router-dom: "npm:^7.15.1"
+    vite: "npm:^8.0.12"
+  peerDependencies:
+    yumeri: ^3.0.0
+  languageName: unknown
+  linkType: soft
+
 "@velocelab/ratelimit@workspace:packages/ratelimit":
   version: 0.0.0-use.local
   resolution: "@velocelab/ratelimit@workspace:packages/ratelimit"
@@ -3604,7 +3638,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/runtype@workspace:packages/runtype"
   dependencies:
-    "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/advanced-chat": "npm:^0.1.6"
     "@velocelab/dashboard": "npm:^0.1.6"
   peerDependencies:
     yumeri: ^3.0.0
@@ -3682,12 +3716,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@velocelab/ssh@workspace:packages/ssh":
+"@velocelab/ssh@npm:^0.1.0, @velocelab/ssh@workspace:packages/ssh":
   version: 0.0.0-use.local
   resolution: "@velocelab/ssh@workspace:packages/ssh"
   dependencies:
     "@types/ssh2": "npm:^1.15.6"
-    "@velocelab/advanced-chat": "npm:^0.1.5"
+    "@velocelab/advanced-chat": "npm:^0.1.6"
     "@velocelab/dashboard": "npm:^0.1.8"
     "@velocelab/database-core": "npm:^0.1.1"
     "@velocelab/sidebar": "npm:^0.1.4"
@@ -3703,7 +3737,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@velocelab/statusbar@workspace:packages/statusbar":
+"@velocelab/statusbar@npm:^0.1.0, @velocelab/statusbar@workspace:packages/statusbar":
   version: 0.0.0-use.local
   resolution: "@velocelab/statusbar@workspace:packages/statusbar"
   dependencies:
@@ -3722,7 +3756,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/tools@workspace:packages/tools"
   dependencies:
-    "@velocelab/advanced-chat": "npm:^0.1.5"
+    "@velocelab/advanced-chat": "npm:^0.1.6"
     "@velocelab/dashboard": "npm:^0.1.7"
     "@vitejs/plugin-react": "npm:^6.0.1"
     react: "npm:^19.2.6"
@@ -3886,6 +3920,21 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@yumerijs/core@npm:3.2.0":
+  version: 3.2.0
+  resolution: "@yumerijs/core@npm:3.2.0"
+  dependencies:
+    chokidar: "npm:^4.0.3"
+    formidable: "npm:^3.5.4"
+    js-yaml: "npm:^4.1.0"
+    mime-types: "npm:^3.0.1"
+    picocolors: "npm:^1.1.1"
+    semver: "npm:^7.8.4"
+    ws: "npm:^8.18.3"
+  checksum: 10c0/df5dd9bd7716c468912edb79b2eb6325c8ad0062f4bc5398e5ed97013392d1b8cfb65bc18a7063866bb1b04be9409101afb7154e1068b2e9e4d5e448a846ee3f
+  languageName: node
+  linkType: hard
+
 "@yumerijs/core@npm:^3.0.7":
   version: 3.0.7
   resolution: "@yumerijs/core@npm:3.0.7"
@@ -3898,6 +3947,21 @@ __metadata:
     semver: "npm:^7.8.4"
     ws: "npm:^8.18.3"
   checksum: 10c0/3dd9446ff5cf2983956d83a7f28f54cfb67a0d773e24af5e45c3d8c69da492333363d7b1519b24a32ee72e55ebb47cbc8202c3856d7c0dcf1c308aea98dbbee5
+  languageName: node
+  linkType: hard
+
+"@yumerijs/loader@npm:3.2.0":
+  version: 3.2.0
+  resolution: "@yumerijs/loader@npm:3.2.0"
+  dependencies:
+    "@types/js-yaml": "npm:^4.0.9"
+    "@vue/compiler-sfc": "npm:^3.5.25"
+    chokidar: "npm:^4.0.3"
+    esbuild: "npm:^0.28.1"
+    js-yaml: "npm:^4.1.0"
+  peerDependencies:
+    "@yumerijs/core": 3.2.0
+  checksum: 10c0/855692f11bd28ecfdfc84442ea018ab89bc9317814cf174bc0bd8a815d14d6ca938dd078042c10f095f4a6a9f22b0f8d9cc378de3b4cbd161399be8746668ebe
   languageName: node
   linkType: hard
 
@@ -8172,7 +8236,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"yumeri@npm:^3.0.0, yumeri@npm:^3.1.4":
+"yumeri@npm:^3.0.0":
   version: 3.1.4
   resolution: "yumeri@npm:3.1.4"
   dependencies:
@@ -8184,6 +8248,21 @@ __metadata:
   bin:
     yumeri: bin.js
   checksum: 10c0/63502f39454fb1ba47853df015fb4be83878541c149d44a0df7b87077f3e5f95ebf8b9540c548898dbafedec3686eec3f6ccfd15d093c334723c3ec06d16a706
+  languageName: node
+  linkType: hard
+
+"yumeri@npm:^3.2.0":
+  version: 3.2.0
+  resolution: "yumeri@npm:3.2.0"
+  dependencies:
+    "@yumerijs/core": "npm:3.2.0"
+    "@yumerijs/loader": "npm:3.2.0"
+    "@yumerijs/types": "npm:^3.0.0"
+    cac: "npm:^6.7.14"
+    js-yaml: "npm:^4.1.1"
+  bin:
+    yumeri: bin.js
+  checksum: 10c0/a2a1c199e243ea0a061a7aa064da244db5fa5314129c55be6158b9bd694030f668e3c568d55f50282394cd7cf742a840f10d57a82ef3a0d081f47543e864a0c8
   languageName: node
   linkType: hard
 

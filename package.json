@@ -13,11 +13,11 @@
   },
   "scripts": {
     "build": "yarn workspaces foreach -Apt run build",
-    "dev": "cross-env NODE_ENV=development yumeri --import @hirarijs/loader/import start --auto-install",
-    "start": "cross-env NODE_ENV=production yumeri start --auto-install"
+    "dev": "cross-env NODE_ENV=development yumeri --import @hirarijs/loader/import start --auto-install --override yumeri.override.json",
+    "start": "cross-env NODE_ENV=production yumeri start --auto-install --override yumeri.override.json"
   },
   "dependencies": {
-    "yumeri": "^3.1.4"
+    "yumeri": "^3.2.0"
   },
   "devDependencies": {
     "@hirarijs/loader": "^1.0.20",

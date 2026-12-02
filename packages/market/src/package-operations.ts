@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, globSync, readFileSync, realpathSync, openSync, closeSync, unlinkSync } from "node:fs";
+import { accessSync, constants, existsSync, globSync, mkdirSync, readFileSync, realpathSync, openSync, closeSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
@@ -8,10 +8,14 @@ import { RegistryError, validPackageName } from "./registry.js";
 import type { PackageState, RegistryPackage } from "./types.js";
 
 type Manifest = { name?: string; version?: string; keywords?: string[]; packageManager?: string; workspaces?: string[] | { packages?: string[] }; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
-// Yumeri 3.1.x exposes configPath at runtime. saveConfig catches write errors, so
-// its Promise alone cannot establish that the on-disk configuration was saved.
+// Yumeri 3.2.x exposes configPath, overridePath, hasConfigLayers, and baseConfig at runtime.
+// saveConfig catches write errors, so its Promise alone cannot establish that
+// the on-disk configuration (or override patch) was saved.
 export interface MarketLoader {
   configPath?: string;
+  overridePath?: string;
+  hasConfigLayers?: boolean;
+  baseConfig?: { plugins?: Record<string, unknown>; [key: string]: unknown };
   config: { plugins: Record<string, unknown> };
   getPluginEntry(id: string): { moduleName: string; configKey: string } | undefined;
   saveConfig(): Promise<void>;
@@ -109,8 +113,10 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
       const manifest = project();
       if (!manifest) throw new RegistryError(409, "This deployment has no project package.json; package changes require an application update");
       const loader = getLoader();
-      if (!loader?.config?.plugins || !loader.configPath || !path.isAbsolute(loader.configPath)) throw new RegistryError(409, "The loader does not expose a verifiable configuration file");
-      for (const file of [root, path.join(root, "package.json"), loader.configPath, ...["yarn.lock", "package-lock.json", "pnpm-lock.yaml"].map((file) => path.join(root, file)).filter(existsSync)]) accessSync(file, constants.W_OK);
+      const targetConfigPath = loader?.hasConfigLayers && loader.overridePath ? loader.overridePath : loader?.configPath;
+      if (!loader?.config?.plugins || !targetConfigPath || !path.isAbsolute(targetConfigPath)) throw new RegistryError(409, "The loader does not expose a verifiable configuration file");
+      const writableTarget = existsSync(targetConfigPath) ? targetConfigPath : path.dirname(targetConfigPath);
+      for (const file of [root, path.join(root, "package.json"), writableTarget, ...["yarn.lock", "package-lock.json", "pnpm-lock.yaml"].map((file) => path.join(root, file)).filter(existsSync)]) accessSync(file, constants.W_OK);
       manager(root, manifest);
       return { available: true, reason: undefined };
     } catch (error) {
@@ -153,7 +159,43 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
     }
     return { state, localPackages };
   }
-  async function save(loader: MarketLoader) {
+  async function save(loader: MarketLoader, changedKeys?: Iterable<string>) {
+    if (loader.hasConfigLayers && loader.overridePath) {
+      let override: Record<string, unknown> = {};
+      if (existsSync(loader.overridePath)) {
+        try {
+          const parsed = readJson<unknown>(loader.overridePath);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) override = parsed as Record<string, unknown>;
+        } catch {
+          override = {};
+        }
+      }
+      const overridePlugins: Record<string, unknown> =
+        override.plugins && typeof override.plugins === "object" && !Array.isArray(override.plugins)
+          ? { ...(override.plugins as Record<string, unknown>) }
+          : {};
+      const basePlugins = loader.baseConfig?.plugins ?? {};
+      const currentPlugins = loader.config.plugins;
+      const ids = new Set(Array.from(changedKeys ?? [], (k) => k.replace(/^~/, "")));
+      for (const id of ids) {
+        delete overridePlugins[id];
+        delete overridePlugins[`~${id}`];
+        const baseKey = Object.hasOwn(basePlugins, id) ? id : Object.hasOwn(basePlugins, `~${id}`) ? `~${id}` : undefined;
+        const currentKey = Object.hasOwn(currentPlugins, id) ? id : Object.hasOwn(currentPlugins, `~${id}`) ? `~${id}` : undefined;
+        if (!currentKey) {
+          if (baseKey) overridePlugins[id] = null;
+          continue;
+        }
+        if (baseKey === currentKey && JSON.stringify(basePlugins[baseKey]) === JSON.stringify(currentPlugins[currentKey])) continue;
+        overridePlugins[currentKey] = structuredClone(currentPlugins[currentKey]);
+      }
+      if (Object.keys(overridePlugins).length > 0) override.plugins = overridePlugins;
+      else delete override.plugins;
+      mkdirSync(path.dirname(loader.overridePath), { recursive: true });
+      writeFileSync(loader.overridePath, `${JSON.stringify(override, null, 2)}\n`, "utf8");
+      readJson<Record<string, unknown>>(loader.overridePath);
+      return;
+    }
     await loader.saveConfig();
     const persisted = readJson<{ plugins: Record<string, unknown> }>(loader.configPath!);
     if (JSON.stringify(persisted.plugins) !== JSON.stringify(loader.config.plugins)) throw new Error("Configuration persistence could not be verified");
@@ -221,7 +263,7 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
       try {
         if (action === "uninstall") {
           for (const entry of entries(loader)) if (entry!.moduleName === name) change(entry!.configKey);
-          await save(loader); // Prevent --auto-install from resurrecting a removed module.
+          await save(loader, changed.keys()); // Prevent --auto-install from resurrecting a removed module.
         }
         const pm = manager(root, manifest);
         commandStarted = true;
@@ -234,8 +276,8 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
         if (action === "uninstall" && entries(loader).some((entry) => entry!.moduleName === name)) throw new Error("Plugin configuration changed concurrently during removal");
         if (action === "download" && !entries(loader).some((entry) => entry!.moduleName === name)) {
           assertAvailableInstanceId();
-          change(`~${name}`, {});
-          await save(loader);
+          change(`~${name}`, { module: name, config: {} });
+          await save(loader, changed.keys());
         }
         host.restartPending = true;
         return { ok: true, name, version, restartRequired: true };
@@ -246,7 +288,7 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
           if (change.existed) loader.config.plugins[key] = change.before;
           else delete loader.config.plugins[key];
         }
-        if (changed.size) try { await save(loader); } catch { restored = false; }
+        if (changed.size) try { await save(loader, changed.keys()); } catch { restored = false; }
         // A timeout/output overflow can leave npm lifecycle descendants running.
         // Keep the file lock until an operator has checked the process tree and
         // package state; never pretend killing the direct CLI rolled back npm.

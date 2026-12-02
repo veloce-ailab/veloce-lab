@@ -101,8 +101,10 @@ test("external links cannot use script, data, relative or credential-bearing URL
 });
 
 test("default server and desktop configurations enable the built-in package", async () => {
-  for (const path of ["../../../scripts/yumeri.json", "../../../desktop/yumeri.json"]) {
-    const parsed = JSON.parse(await readFile(new URL(path, import.meta.url), "utf8"));
-    assert.ok(Object.hasOwn(parsed.plugins, "@velocelab/market"));
+  const { loadComposedConfig } = await import("@yumerijs/loader");
+  const { fileURLToPath } = await import("node:url");
+  for (const rel of ["../../../scripts/yumeri.json", "../../../desktop/yumeri.json"]) {
+    const composed = loadComposedConfig(fileURLToPath(new URL(rel, import.meta.url)));
+    assert.ok(Object.hasOwn(composed.config.plugins, "@velocelab/market"));
   }
 });

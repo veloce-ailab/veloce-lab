@@ -2,8 +2,8 @@ import { Context, Schema, Session, resolveDescription } from "yumeri";
 import "@velocelab/dashboard";
 import "@velocelab/user";
 import type { UserService } from "@velocelab/user";
-import { readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -41,15 +41,27 @@ interface PluginConfigEntry {
   legacy: boolean;
 }
 
+interface ConfigLayerMeta {
+  kind: "bundle" | "main" | "patch" | "cli-bundle" | "cli-patch" | "override";
+  source: string;
+  data?: Record<string, unknown>;
+}
+
 /**
  * The part of the yumeri plugin loader this page drives. The loader owns the
- * configuration file: `saveConfig` writes the in-memory document back to it, a
- * disabled plugin is stored under a `~` prefixed key, and `pluginStatus` is
- * rebuilt from those keys on every start, so the file stays the single source of
- * truth for which plugins are enabled.
+ * configuration file (or override patch when bundles/patches are active):
+ * `saveConfig` writes the in-memory document (or minimal override diff) back,
+ * a disabled plugin is stored under a `~` prefixed key, and `pluginStatus` is
+ * rebuilt from those keys on every start.
  */
 interface PluginLoader {
   config: { plugins?: Record<string, Record<string, unknown>>; [key: string]: unknown };
+  baseConfig?: { plugins?: Record<string, Record<string, unknown>>; [key: string]: unknown };
+  rawMainConfig?: Record<string, unknown>;
+  configPath?: string;
+  overridePath?: string;
+  hasConfigLayers?: boolean;
+  configLayers?: ConfigLayerMeta[];
   pluginStatus: Record<string, string>;
   plugins: Record<string, PluginModuleMeta>;
   getPluginEntry?(pluginId: string): PluginConfigEntry | undefined;
@@ -58,6 +70,97 @@ interface PluginLoader {
   reloadPlugin(name: string): Promise<void>;
   unloadPlugin(name: string): Promise<void>;
   loadSinglePlugin(name: string, triggerPendingCheck?: boolean, onlypending?: boolean, requireOptionalDependencies?: boolean): Promise<boolean>;
+}
+
+function isLayeredConfig(loader: PluginLoader): boolean {
+  return Boolean(loader.hasConfigLayers && loader.overridePath);
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, idx) => deepEqual(item, b[idx]));
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => Object.prototype.hasOwnProperty.call(objB, key) && deepEqual(objA[key], objB[key]));
+}
+
+function findPluginKeyInMap(plugins: Record<string, unknown> | undefined, id: string): string | undefined {
+  if (!plugins || !id) return undefined;
+  if (Object.prototype.hasOwnProperty.call(plugins, id)) return id;
+  if (Object.prototype.hasOwnProperty.call(plugins, `~${id}`)) return `~${id}`;
+  return undefined;
+}
+
+function getOverrideState(loader: PluginLoader, entry: PluginConfigEntry): { inBase: boolean; overridden: boolean } {
+  if (!isLayeredConfig(loader)) return { inBase: true, overridden: false };
+  const basePlugins = loader.baseConfig?.plugins;
+  const baseKey = findPluginKeyInMap(basePlugins, entry.id);
+  if (!baseKey) return { inBase: false, overridden: true };
+  const baseVal = basePlugins?.[baseKey];
+  const currentVal = loader.config.plugins?.[entry.configKey];
+  return {
+    inBase: true,
+    overridden: baseKey !== entry.configKey || !deepEqual(baseVal, currentVal),
+  };
+}
+
+/**
+ * Copy-on-Write override persistence: when layered config is active, only write
+ * the specifically modified plugin(s) into `overridePath`, never dumping other
+ * plugins whose in-memory defaults were populated by `fallback()`.
+ */
+async function savePluginChange(loader: PluginLoader, changedIds: string[]): Promise<void> {
+  if (!isLayeredConfig(loader) || !loader.overridePath) {
+    await loader.saveConfig();
+    return;
+  }
+  let override: Record<string, unknown> = {};
+  if (existsSync(loader.overridePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(loader.overridePath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        override = parsed as Record<string, unknown>;
+      }
+    } catch {
+      override = {};
+    }
+  }
+  const overridePlugins: Record<string, unknown> =
+    override.plugins && typeof override.plugins === "object" && !Array.isArray(override.plugins)
+      ? { ...(override.plugins as Record<string, unknown>) }
+      : {};
+  const basePlugins = loader.baseConfig?.plugins;
+  const currentPlugins = loader.config.plugins;
+  for (const rawId of changedIds) {
+    const id = rawId.startsWith("~") ? rawId.slice(1) : rawId;
+    delete overridePlugins[id];
+    delete overridePlugins[`~${id}`];
+    const baseKey = findPluginKeyInMap(basePlugins, id);
+    const currentKey = findPluginKeyInMap(currentPlugins, id);
+    if (!currentKey) {
+      if (baseKey) overridePlugins[id] = null;
+      continue;
+    }
+    const currentVal = currentPlugins?.[currentKey];
+    if (baseKey === currentKey && deepEqual(basePlugins?.[baseKey], currentVal)) {
+      continue;
+    }
+    overridePlugins[currentKey] = structuredClone(currentVal);
+  }
+  if (Object.keys(overridePlugins).length > 0) {
+    override.plugins = overridePlugins;
+  } else {
+    delete override.plugins;
+  }
+  mkdirSync(dirname(loader.overridePath), { recursive: true });
+  writeFileSync(loader.overridePath, `${JSON.stringify(override, null, 2)}\n`, "utf8");
 }
 
 function resolvePluginEntry(loader: PluginLoader, rawKey: string): PluginConfigEntry {
@@ -316,6 +419,22 @@ export function apply(ctx: Context) {
         optionalDependents: { zh: "可选依赖此插件（不会随其卸载）", en: "Optionally uses this (stays loaded)", ja: "任意依存元（解除されません）" },
         provides: { zh: "提供", en: "Provides", ja: "提供" },
         instanceModule: { zh: "模块", en: "Module", ja: "モジュール" },
+        overrideMode: {
+          zh: "分层配置模式（变更将写入覆写文件）",
+          en: "Layered config mode (changes are saved to the override file)",
+          ja: "レイヤー設定モード（変更はオーバーライドファイルに保存されます）",
+        },
+        overrideFile: { zh: "覆写文件", en: "Override file", ja: "オーバーライドファイル" },
+        layersCount: { zh: "配置层", en: "Layers", ja: "レイヤー" },
+        overridden: { zh: "已覆写", en: "Overridden", ja: "上書き済み" },
+        overrideOnly: { zh: "仅覆写层", en: "Override only", ja: "オーバーライドのみ" },
+        resetOverride: { zh: "重置覆写", en: "Reset override", ja: "上書きをリセット" },
+        resetOverrideDone: { zh: "已重置为基线配置", en: "Reset to base configuration", ja: "ベース設定にリセットしました" },
+        confirmResetOverride: {
+          zh: "将清除该插件在覆写文件中的修改，恢复为基线配置（bundle/主配置/patch）。",
+          en: "This clears override changes for this plugin and restores its base configuration (bundles/main/patches).",
+          ja: "このプラグインのオーバーライド変更を消去し、ベース設定（bundle/メイン/patch）に戻します。",
+        },
       },
       group: {
         general: { zh: "通用", en: "General", ja: "一般" },
@@ -370,6 +489,7 @@ export function apply(ctx: Context) {
       const name = entry.id;
       const moduleName = entry.moduleName;
       const meta = await describePlugin(current, name, moduleName);
+      const overrideState = getOverrideState(current, entry);
       return {
         name,
         module: moduleName,
@@ -377,6 +497,8 @@ export function apply(ctx: Context) {
         title: ctx.getCore().getShortPluginName(moduleName),
         enabled: entry.enabled,
         status: current.pluginStatus[name] ?? (entry.enabled ? "pending" : "disabled"),
+        inBase: overrideState.inBase,
+        overridden: overrideState.overridden,
         depend: meta.depend ?? [],
         optional: meta.optional ?? [],
         provide: meta.provide ?? [],
@@ -392,6 +514,15 @@ export function apply(ctx: Context) {
     // are the ones in view.
     listed.sort((left, right) => Number(right.enabled) - Number(left.enabled) || left.name.localeCompare(right.name));
     session.respond({
+      configMeta: {
+        layered: isLayeredConfig(current),
+        configPath: current.configPath ?? null,
+        overridePath: current.overridePath ?? null,
+        layers: (current.configLayers ?? []).map((layer) => ({
+          kind: layer.kind,
+          source: layer.source,
+        })),
+      },
       plugins: listed.map((entry) => ({
         ...entry,
         optionalStatus: Object.fromEntries(entry.optional.map((service) => [service, activeServices.has(service)])),
@@ -444,13 +575,14 @@ export function apply(ctx: Context) {
       return;
     }
     const plugins = current.config.plugins ?? (current.config.plugins = {});
-    const existingConfig = plugins[name] ?? plugins[`~${name}`] ?? {};
+    const existingRaw = plugins[name] ?? plugins[`~${name}`];
+    const existingConfig = pluginEntryConfig(existingRaw);
     delete plugins[name];
     delete plugins[`~${name}`];
     // New plugins are deliberately disabled until the next worker starts. This
     // prevents a half-installed dependency graph from changing the live app.
-    plugins[`~${name}`] = existingConfig;
-    await current.saveConfig();
+    plugins[`~${name}`] = { module: name, config: existingConfig };
+    await savePluginChange(current, [name]);
     session.respond({ ok: true, name, version, manager: manager.command, restart: true }, "json");
     // yumeri/bin.js treats exit code 10 as a managed worker restart request.
     setTimeout(() => process.exit(10), 500);
@@ -480,7 +612,7 @@ export function apply(ctx: Context) {
       return;
     }
     setPluginEntryConfig(current, key, config as Record<string, unknown>);
-    await current.saveConfig();
+    await savePluginChange(current, [name]);
     session.respond({ ok: true, name, enabled: !key.startsWith("~") }, "json");
   });
 
@@ -519,7 +651,7 @@ export function apply(ctx: Context) {
       }
       plugins[`~${name}`] = plugins[key];
       delete plugins[key];
-      await current.saveConfig();
+      await savePluginChange(current, [name]);
       await current.unloadPlugin(name);
     } else if (action === "enable") {
       if (!key.startsWith("~")) {
@@ -529,7 +661,7 @@ export function apply(ctx: Context) {
       }
       plugins[name] = plugins[key];
       delete plugins[key];
-      await current.saveConfig();
+      await savePluginChange(current, [name]);
       // Try strict mode (including optional deps) first, then relaxed mode so
       // missing optional dependencies never block enabling a plugin.
       const loadedStrict = await current.loadSinglePlugin(name, true, false, true);
@@ -542,8 +674,36 @@ export function apply(ctx: Context) {
         session.respond({ error: "Plugin is disabled and cannot be reloaded" }, "json");
         return;
       }
-      await current.saveConfig();
+      await savePluginChange(current, [name]);
       await current.reloadPlugin(name);
+    } else if (action === "reset") {
+      if (!isLayeredConfig(current)) {
+        session.status = 409;
+        session.respond({ error: "Layered configuration is not active" }, "json");
+        return;
+      }
+      const wasEnabled = !key.startsWith("~");
+      const basePlugins = current.baseConfig?.plugins;
+      const baseKey = findPluginKeyInMap(basePlugins, name);
+      delete plugins[key];
+      if (baseKey) {
+        plugins[baseKey] = structuredClone(basePlugins![baseKey]);
+        await savePluginChange(current, [name]);
+        const baseEnabled = !baseKey.startsWith("~");
+        if (!baseEnabled) {
+          if (wasEnabled) await current.unloadPlugin(name);
+        } else if (wasEnabled) {
+          await current.reloadPlugin(name);
+        } else {
+          const loadedStrict = await current.loadSinglePlugin(name, true, false, true);
+          if (!loadedStrict) {
+            await current.loadSinglePlugin(name, true, false, false);
+          }
+        }
+      } else {
+        await savePluginChange(current, [name]);
+        if (wasEnabled) await current.unloadPlugin(name);
+      }
     } else {
       session.status = 400;
       session.respond({ error: "Unknown action" }, "json");

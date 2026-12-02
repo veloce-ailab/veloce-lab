@@ -6,120 +6,336 @@
   },
   "plugins": {
     "@velocelab/cache": {
-      "address": "127.0.0.1:6379",
-      "username": "",
-      "password": "",
-      "database": "0",
-      "tls": false
+      "module": "@velocelab/cache",
+      "config": {
+        "address": "127.0.0.1:6379",
+        "username": "",
+        "password": "",
+        "database": "0",
+        "tls": false
+      }
     },
     "@velocelab/sqlite": {
-      "path": "./data/veloce.db"
+      "module": "@velocelab/sqlite",
+      "config": {
+        "path": "./data/veloce.db"
+      }
     },
-    "@velocelab/dashboard": {},
-    "@velocelab/message": {},
-    "@velocelab/notification": {},
-    "@velocelab/topbar": {},
-    "@velocelab/statusbar": {},
-    "@velocelab/quota-monitor": {},
-    "@velocelab/sidebar": {},
-    "@velocelab/chat-environment": {},
-    "@velocelab/chat-git": {},
-    "@velocelab/chat-terminal": {},
-    "@velocelab/chat-files": {},
-    "@velocelab/chat-timeline": {},
-    "@velocelab/chat-side-ask": {},
-    "@velocelab/ssh": {},
-    "@velocelab/home-redirect": {},
-    "@velocelab/settings": {},
-    "@velocelab/market": {},
-    "@velocelab/guide": {},
-    "@velocelab/community": {},
-    "@velocelab/knowledge": {},
+    "@velocelab/dashboard": {
+      "module": "@velocelab/dashboard",
+      "config": {}
+    },
+    "@velocelab/message": {
+      "module": "@velocelab/message",
+      "config": {}
+    },
+    "@velocelab/notification": {
+      "module": "@velocelab/notification",
+      "config": {}
+    },
+    "@velocelab/topbar": {
+      "module": "@velocelab/topbar",
+      "config": {}
+    },
+    "@velocelab/statusbar": {
+      "module": "@velocelab/statusbar",
+      "config": {}
+    },
+    "@velocelab/quota-monitor": {
+      "module": "@velocelab/quota-monitor",
+      "config": {}
+    },
+    "@velocelab/sidebar": {
+      "module": "@velocelab/sidebar",
+      "config": {}
+    },
+    "@velocelab/chat-environment": {
+      "module": "@velocelab/chat-environment",
+      "config": {}
+    },
+    "@velocelab/chat-git": {
+      "module": "@velocelab/chat-git",
+      "config": {}
+    },
+    "@velocelab/chat-terminal": {
+      "module": "@velocelab/chat-terminal",
+      "config": {}
+    },
+    "@velocelab/chat-files": {
+      "module": "@velocelab/chat-files",
+      "config": {}
+    },
+    "@velocelab/chat-timeline": {
+      "module": "@velocelab/chat-timeline",
+      "config": {}
+    },
+    "@velocelab/chat-side-ask": {
+      "module": "@velocelab/chat-side-ask",
+      "config": {}
+    },
+    "@velocelab/ssh": {
+      "module": "@velocelab/ssh",
+      "config": {}
+    },
+    "@velocelab/home-redirect": {
+      "module": "@velocelab/home-redirect",
+      "config": {}
+    },
+    "@velocelab/settings": {
+      "module": "@velocelab/settings",
+      "config": {}
+    },
+    "@velocelab/market": {
+      "module": "@velocelab/market",
+      "config": {}
+    },
+    "@velocelab/guide": {
+      "module": "@velocelab/guide",
+      "config": {}
+    },
+    "@velocelab/community": {
+      "module": "@velocelab/community",
+      "config": {}
+    },
+    "@velocelab/knowledge": {
+      "module": "@velocelab/knowledge",
+      "config": {}
+    },
     "@velocelab/memory": {
-      "root": "./data/memories"
+      "module": "@velocelab/memory",
+      "config": {
+        "root": "./data/memories"
+      }
     },
-    "@velocelab/billing": {},
-    "@velocelab/scheduler": {},
-    "@velocelab/user": {},
-    "@velocelab/model-catalog": {},
-    "@velocelab/adapters": {},
-    "@velocelab/adapter-claude": {},
-    "@velocelab/adapter-dashscope": {},
-    "@velocelab/adapter-deepseek": {},
-    "@velocelab/adapter-deepseek-account": {},
-    "@velocelab/adapter-gemini": {},
-    "@velocelab/adapter-kling": {},
-    "@velocelab/adapter-midjourney": {},
-    "@velocelab/adapter-moonshot": {},
-    "@velocelab/adapter-openai": {},
-    "@velocelab/adapter-openai-compatible": {},
-    "@velocelab/adapter-openai-video": {},
-    "@velocelab/adapter-responses": {},
-    "@velocelab/adapter-siliconflow": {},
-    "@velocelab/adapter-xai": {},
-    "@velocelab/adapter-zhipu": {},
+    "@velocelab/billing": {
+      "module": "@velocelab/billing",
+      "config": {}
+    },
+    "@velocelab/scheduler": {
+      "module": "@velocelab/scheduler",
+      "config": {}
+    },
+    "@velocelab/user": {
+      "module": "@velocelab/user",
+      "config": {}
+    },
+    "@velocelab/model-catalog": {
+      "module": "@velocelab/model-catalog",
+      "config": {}
+    },
+    "@velocelab/adapters": {
+      "module": "@velocelab/adapters",
+      "config": {}
+    },
+    "@velocelab/adapter-claude": {
+      "module": "@velocelab/adapter-claude",
+      "config": {}
+    },
+    "@velocelab/adapter-dashscope": {
+      "module": "@velocelab/adapter-dashscope",
+      "config": {}
+    },
+    "@velocelab/adapter-deepseek": {
+      "module": "@velocelab/adapter-deepseek",
+      "config": {}
+    },
+    "@velocelab/adapter-deepseek-account": {
+      "module": "@velocelab/adapter-deepseek-account",
+      "config": {}
+    },
+    "@velocelab/adapter-gemini": {
+      "module": "@velocelab/adapter-gemini",
+      "config": {}
+    },
+    "@velocelab/adapter-kling": {
+      "module": "@velocelab/adapter-kling",
+      "config": {}
+    },
+    "@velocelab/adapter-midjourney": {
+      "module": "@velocelab/adapter-midjourney",
+      "config": {}
+    },
+    "@velocelab/adapter-moonshot": {
+      "module": "@velocelab/adapter-moonshot",
+      "config": {}
+    },
+    "@velocelab/adapter-openai": {
+      "module": "@velocelab/adapter-openai",
+      "config": {}
+    },
+    "@velocelab/adapter-openai-compatible": {
+      "module": "@velocelab/adapter-openai-compatible",
+      "config": {}
+    },
+    "@velocelab/adapter-openai-video": {
+      "module": "@velocelab/adapter-openai-video",
+      "config": {}
+    },
+    "@velocelab/adapter-responses": {
+      "module": "@velocelab/adapter-responses",
+      "config": {}
+    },
+    "@velocelab/adapter-siliconflow": {
+      "module": "@velocelab/adapter-siliconflow",
+      "config": {}
+    },
+    "@velocelab/adapter-xai": {
+      "module": "@velocelab/adapter-xai",
+      "config": {}
+    },
+    "@velocelab/adapter-zhipu": {
+      "module": "@velocelab/adapter-zhipu",
+      "config": {}
+    },
     "@velocelab/channel": {
-      "contextMessageCount": "12",
-      "webhookPayloadMaxBytes": "1048576"
+      "module": "@velocelab/channel",
+      "config": {
+        "contextMessageCount": "12",
+        "webhookPayloadMaxBytes": "1048576"
+      }
     },
     "@velocelab/ratelimit": {
-      "requestsPerMinute": "600",
-      "burst": "100"
+      "module": "@velocelab/ratelimit",
+      "config": {
+        "requestsPerMinute": "600",
+        "burst": "100"
+      }
     },
     "~@velocelab/auth-google": {
-      "clientId": "",
-      "clientSecret": "",
-      "redirectUri": "",
-      "allowRegistration": true,
-      "hostedDomain": ""
+      "module": "@velocelab/auth-google",
+      "config": {
+        "clientId": "",
+        "clientSecret": "",
+        "redirectUri": "",
+        "allowRegistration": true,
+        "hostedDomain": ""
+      }
     },
     "~@velocelab/auth-oidc": {
-      "providers": []
+      "module": "@velocelab/auth-oidc",
+      "config": {
+        "providers": []
+      }
     },
     "@velocelab/advanced-chat": {
-      "connectorOnlineWindowSeconds": "60",
-      "retryAttempts": 3,
-      "assistantRetryAttempts": 10,
-      "retryDelayMs": 500,
-      "retryMaxDelayMs": 30000,
-      "requestTimeoutMs": 120000
+      "module": "@velocelab/advanced-chat",
+      "config": {
+        "connectorOnlineWindowSeconds": "60",
+        "retryAttempts": 3,
+        "assistantRetryAttempts": 10,
+        "retryDelayMs": 500,
+        "retryMaxDelayMs": 30000,
+        "requestTimeoutMs": 120000
+      }
     },
     "@velocelab/runtype": {
-      "goalContinuations": "3",
-      "continuationDelayMs": "800",
-      "maxPlanChars": "20000"
+      "module": "@velocelab/runtype",
+      "config": {
+        "goalContinuations": "3",
+        "continuationDelayMs": "800",
+        "maxPlanChars": "20000"
+      }
     },
     "@velocelab/image": {
-      "maxConcurrentPerUser": "2",
-      "requestTimeoutMs": "180000",
-      "pollIntervalMs": "2000",
-      "maxImagesPerTask": "4"
+      "module": "@velocelab/image",
+      "config": {
+        "maxConcurrentPerUser": "2",
+        "requestTimeoutMs": "180000",
+        "pollIntervalMs": "2000",
+        "maxImagesPerTask": "4"
+      }
     },
-    "@velocelab/agent-runtime": {},
-    "@velocelab/workspace": {},
+    "@velocelab/agent-runtime": {
+      "module": "@velocelab/agent-runtime",
+      "config": {}
+    },
+    "@velocelab/workspace": {
+      "module": "@velocelab/workspace",
+      "config": {}
+    },
     "@velocelab/file": {
-      "root": "./data"
+      "module": "@velocelab/file",
+      "config": {
+        "root": "./data"
+      }
     },
-    "@velocelab/connector": {},
-    "@velocelab/sandbox": {},
-    "@velocelab/device-local": {},
-    "@velocelab/device-ssh": {},
-    "@velocelab/desktop": {},
-    "@velocelab/skill": {},
-    "@velocelab/mcp": {},
-    "@velocelab/external-plugin": {},
-    "@velocelab/delivery": {},
-    "@velocelab/uptime": {},
-    "@velocelab/tools": {},
-    "@velocelab/explorer": {},
-    "@velocelab/browser": {},
-    "@velocelab/inner-tools": {},
-    "@velocelab/audit": {},
-    "@velocelab/channel-admin": {},
-    "@velocelab/companion": {},
+    "@velocelab/connector": {
+      "module": "@velocelab/connector",
+      "config": {}
+    },
+    "@velocelab/sandbox": {
+      "module": "@velocelab/sandbox",
+      "config": {}
+    },
+    "@velocelab/device-local": {
+      "module": "@velocelab/device-local",
+      "config": {}
+    },
+    "@velocelab/device-ssh": {
+      "module": "@velocelab/device-ssh",
+      "config": {}
+    },
+    "@velocelab/desktop": {
+      "module": "@velocelab/desktop",
+      "config": {}
+    },
+    "@velocelab/skill": {
+      "module": "@velocelab/skill",
+      "config": {}
+    },
+    "@velocelab/mcp": {
+      "module": "@velocelab/mcp",
+      "config": {}
+    },
+    "@velocelab/external-plugin": {
+      "module": "@velocelab/external-plugin",
+      "config": {}
+    },
+    "@velocelab/delivery": {
+      "module": "@velocelab/delivery",
+      "config": {}
+    },
+    "@velocelab/uptime": {
+      "module": "@velocelab/uptime",
+      "config": {}
+    },
+    "@velocelab/tools": {
+      "module": "@velocelab/tools",
+      "config": {}
+    },
+    "@velocelab/explorer": {
+      "module": "@velocelab/explorer",
+      "config": {}
+    },
+    "@velocelab/browser": {
+      "module": "@velocelab/browser",
+      "config": {}
+    },
+    "@velocelab/inner-tools": {
+      "module": "@velocelab/inner-tools",
+      "config": {}
+    },
+    "@velocelab/audit": {
+      "module": "@velocelab/audit",
+      "config": {}
+    },
+    "@velocelab/channel-admin": {
+      "module": "@velocelab/channel-admin",
+      "config": {}
+    },
+    "@velocelab/companion": {
+      "module": "@velocelab/companion",
+      "config": {}
+    },
     "@velocelab/update-checker": {
-      "checkIntervalMinutes": "360"
+      "module": "@velocelab/update-checker",
+      "config": {
+        "checkIntervalMinutes": "360"
+      }
     },
-    "@velocelab/pwa": {}
+    "@velocelab/pwa": {
+      "module": "@velocelab/pwa",
+      "config": {}
+    }
   }
 }

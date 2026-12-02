@@ -357,7 +357,7 @@ const fs = require("fs");
 const [file, port, username, password] = process.argv.slice(1);
 const config = JSON.parse(fs.readFileSync(file, "utf8"));
 if (port) config.core.port = Number(port);
-if (username && password) config.plugins["@velocelab/auth"] = { username, password, email: "" };
+if (username && password) config.plugins["@velocelab/auth"] = { module: "@velocelab/auth", config: { username, password, email: "" } };
 fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
 '@
   & node -e $patchScript "yumeri.json" $Port $Username $Password

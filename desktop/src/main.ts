@@ -298,14 +298,15 @@ async function resolveServerPort() {
 async function ensureDesktopServerConfig(port: number) {
   await fsp.mkdir(desktopServerDir(), { recursive: true })
   await fsp.mkdir(desktopServerDataDir(), { recursive: true })
-  const template = JSON.parse(await fsp.readFile(serverTemplatePath, "utf8"))
-  template.core = { ...(template.core ?? {}), host: "127.0.0.1", port }
-  template.plugins = {
-    ...(template.plugins ?? {}),
-    "@velocelab/sqlite": { path: desktopServerDBPath() },
-    "@velocelab/file": { root: desktopServerDataDir() },
+  const config = {
+    bundles: [serverTemplatePath],
+    core: { host: "127.0.0.1", port },
+    plugins: {
+      "@velocelab/sqlite": { module: "@velocelab/sqlite", config: { path: desktopServerDBPath() } },
+      "@velocelab/file": { module: "@velocelab/file", config: { root: desktopServerDataDir() } },
+    },
   }
-  await fsp.writeFile(desktopServerConfigPath(), `${JSON.stringify(template, null, 2)}\n`)
+  await fsp.writeFile(desktopServerConfigPath(), `${JSON.stringify(config, null, 2)}\n`)
 }
 
 async function appendServerLog(chunk: Buffer) {
