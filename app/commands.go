@@ -41,7 +41,7 @@ func runCommandInDir(workspace string, command string, timeoutSec int) (commandR
 // execCommand runs one already-built invocation and reports what it printed.
 // It is separate from the shell choice above so a sandboxed command can hand in
 // its own launcher (`bwrap`, `sandbox-exec`) and keep the same result plumbing.
-func execCommand(file string, args []string, workspace string, timeoutSec int) (commandResult, error) {
+func execCommand(file string, args []string, workspace string, timeoutSec int, env ...string) (commandResult, error) {
 	if timeoutSec <= 0 || timeoutSec > 120 {
 		timeoutSec = 30
 	}
@@ -51,6 +51,10 @@ func execCommand(file string, args []string, workspace string, timeoutSec int) (
 	cmd := exec.CommandContext(ctx, file, args...)
 	if strings.TrimSpace(workspace) != "" {
 		cmd.Dir = workspace
+	}
+
+	if len(env) > 0 {
+		cmd.Env = append(cmd.Environ(), env...)
 	}
 
 	var stdout bytes.Buffer

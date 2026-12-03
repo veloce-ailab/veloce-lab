@@ -20,6 +20,7 @@ const maxSandboxDiffFiles = 200
 type sandboxCommandOptions struct {
 	SandboxID string
 	Backend   string
+	Shell     string
 }
 
 type sandboxCommandReport struct {
@@ -56,7 +57,7 @@ func runCommandWithSandbox(workspace string, command string, timeoutSec int, opt
 	if err != nil {
 		return commandResult{}, err
 	}
-	result, commandErr := runSandboxBackendCommand(sandboxWorkspace, command, timeoutSec, options.Backend)
+	result, commandErr := runSandboxBackendCommand(sandboxWorkspace, command, timeoutSec, options.Backend, options.Shell)
 	report, diffErr := diffSandboxWorkspace(workspace, sandboxWorkspace, options)
 	if diffErr != nil {
 		if commandErr != nil {
@@ -335,10 +336,10 @@ func normalizeSandboxBackend(value string) string {
 	}
 }
 
-func runSandboxBackendCommand(workspace string, command string, timeoutSec int, backend string) (commandResult, error) {
+func runSandboxBackendCommand(workspace string, command string, timeoutSec int, backend, shell string) (commandResult, error) {
 	backend = normalizeSandboxBackend(backend)
 	if backend == "appcontainer" {
-		return runAppContainerCommand(workspace, command, timeoutSec)
+		return runAppContainerCommand(workspace, command, timeoutSec, shell)
 	}
 	return runCommandInDir(workspace, command, timeoutSec)
 }

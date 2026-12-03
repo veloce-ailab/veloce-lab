@@ -7,9 +7,17 @@
   "dev": "src/index.ts",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "../../node_modules/.bin/tsc -p tsconfig.json"
+    "build": "node build-appcontainer.mjs && ../../node_modules/.bin/tsc -p tsconfig.json",
+    "prepack": "node build-appcontainer.mjs --all"
   },
   "peerDependencies": {
     "yumeri": "^3.0.0"
-  }
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.d.ts",
+    "dist/appcontainer-*.exe",
+    "src",
+    "landlock-exec.c"
+  ]
 }

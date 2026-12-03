@@ -64,10 +64,79 @@ a write outside the workspace fails in the kernel (`EROFS` on Linux, `EACCES`
 under Landlock), while reads and execs stay available. `full_access` runs
 commands unconfined; `assistant` waits for an approval first.
 
-Besides the workspace, a confined command may write to the scratch directory,
-the user cache directory and `/dev`; `VELOCE_SANDBOX_WRITABLE` adds more, one
-absolute path per line. The web connector keeps the same settings in the
-sandbox plugin (`@velocelab/sandbox`).
+On macOS the connector applies a Seatbelt profile with `sandbox-exec`. Windows 10
+and later use AppContainer with an isolated identity for each command. The launcher
+adds temporary modify grants to the workspace and scratch directory, starts the
+command in a Job Object, and revokes the grants when execution ends. A child
+process inherits the requested working directory, including a workspace
+subdirectory. Windows restricts reads as well as writes. The launcher requests
+no network capabilities.
+
+Windows AppContainer commands default to Command Prompt. Choose **PowerShell 7**
+in the chat's sandbox settings to submit PowerShell scripts. A trusted standalone
+installation from Program Files, or one explicitly selected with an absolute
+`VELOCE_SANDBOX_PWSH` path, runs directly and must allow AppContainer read and
+execute access.
+
+If the account uses the Microsoft Store edition, Veloce reads its registered
+version and architecture. On first use of that version, the connector downloads
+the matching portable ZIP from Microsoft's `PowerShell/PowerShell` GitHub release,
+verifies its published SHA-256, and extracts it under
+`%LOCALAPPDATA%\Veloce.PowerShell\<full-package-name>`. This requires HTTPS access
+to GitHub and its release asset servers. Subsequent commands use the completed
+cache offline. The sandbox gets read and execute access. Workspace grants, the
+per-command scratch directory and the network restriction continue to apply.
+A Store update selects its own cache directory. Older versions remain available
+to running sessions. Close Veloce and its commands before removing old version
+directories to reclaim disk space. A damaged cache is moved to an
+`.incomplete-` directory when its replacement is ready. These directories can
+also be removed after sessions exit.
+
+To check the selected shell in a chat, run
+`$PSVersionTable.PSVersion.ToString(); $PSHOME; (Get-Location).ProviderPath; $env:TEMP`.
+For a Store installation, `$PSHOME` should name the cached release and `$env:TEMP`
+should point inside the Veloce instance's `.tmp` directory.
+
+On some local data drives, `cmd /c dir` reports access denied, or PowerShell
+cannot find the drive, even though the workspace can be read. These shells
+query the drive root for metadata. Veloce's AppContainer requests the named
+capability `Veloce.Sandbox.VolumeMetadata` for this query. Normal launches
+leave the drive ACL alone.
+
+An operator with permission to change the affected drive root's ACL can
+prepare that volume once. From a source checkout, first build the helper as
+the normal user with `node packages/sandbox/build-appcontainer.mjs`. Run the
+matching Windows helper from a trusted installation for the preparation step
+(the following PowerShell example uses an x64 checkout and drive D).
+
+```powershell
+$helper = '.\packages\sandbox\dist\appcontainer-x64.exe'
+& $helper -sandbox-appcontainer prepare-volume 'D:\'
+```
+
+The grant applies to the root directory itself and permits reading attributes
+and synchronizing a handle. It persists across runs on that volume until an
+operator revokes it. Workspace writes continue to use the per-command identity.
+Run Veloce under its usual account. To remove the metadata grant, run
+`& $helper -sandbox-appcontainer unprepare-volume 'D:\'`. Each operation can
+be repeated. These commands accept fixed local drive roots. Network drives,
+directory aliases and tools that require listing the drive root fall outside
+this permission.
+
+All three platforms allocate a separate scratch directory for each command under
+`<VELOCE_ROOT>/.tmp/`. The default instance root is the working directory where
+the service or connector was started. Desktop uses its writable server data
+directory. Set the environment variable before starting each standalone service
+to select another instance root, for example `$env:VELOCE_ROOT = 'D:\Veloce'`
+in PowerShell. TEMP, TMP and TMPDIR point at the run directory, which is removed
+after exit or timeout. Backend probes use the same scratch root.
+
+On Linux and macOS, the user cache and `/dev` are also writable.
+`VELOCE_SANDBOX_WRITABLE` adds directories to the Go connector, one absolute
+path per line. The web connector exposes its writable paths in the sandbox
+plugin settings. The Windows source build requires Go 1.26.3 or newer. Running
+`yarn dev` or building the sandbox workspace compiles the native launcher.
+Published sandbox plugins and desktop packages include the launcher binary.
 
 ## Managed cloud sandbox worker
 
@@ -88,8 +157,7 @@ installed and available on a Docker sandbox host.
 
 For a Windows host, set `security_policy.runtime` to `appcontainer` and set
 `security_policy.platform` to `windows`. sandboxd creates a distinct Windows
-AppContainer profile for each sandbox, grants that profile access only to its
-workspace, launches `cmd.exe` with `SECURITY_CAPABILITIES`, and supplies no
+AppContainer profile for each command, grants it access to its workspace and scratch directory, launches the selected Windows shell with `SECURITY_CAPABILITIES`, and supplies no
 network capabilities. This runtime requires no Docker installation, rejects
 policies that request network access, and requires a Windows version that
 provides the AppContainer APIs.

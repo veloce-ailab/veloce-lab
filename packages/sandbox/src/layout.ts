@@ -6,7 +6,7 @@
 // removed from the command's reach — that is the whole point of the mode — so
 // the list is deliberately short and every entry has a reason.
 import { realpathSync, statSync } from "node:fs";
-import { homedir, platform, tmpdir } from "node:os";
+import { homedir, platform } from "node:os";
 import path from "node:path";
 
 export interface SandboxLayout {
@@ -23,21 +23,19 @@ export interface SandboxLayout {
 /**
  * Root directories a confined command keeps besides its workspace.
  *
- * The scratch space is not negotiable: builds write temporary files and would
- * fail otherwise, and it is private to the command. The user cache directory is
- * included because toolchain caches live there (Go's build cache, Corepack,
- * Cargo's registry) and it holds no credentials. `/dev` is here for the same
- * reason the bubblewrap backend binds it writable: `command >/dev/null` must not
- * be a sandbox violation.
+ * Each run adds its own scratch directory separately. Unix toolchains can also
+ * use their normal user cache and the shell's device files. Windows grants
+ * only the workspace, scratch, and explicitly configured paths.
  */
 export function defaultWritableRoots(
   platformName: string = platform(),
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  const roots = [tmpdir()];
+  if (platformName === "win32") return [];
+  const roots: string[] = [];
   const home = String(env.HOME ?? env.USERPROFILE ?? "").trim() || homedir();
   if (home) roots.push(path.join(home, ".cache"));
-  if (platformName !== "win32") roots.push("/dev");
+  roots.push("/dev");
   return roots;
 }
 
@@ -89,6 +87,10 @@ export function distinctExistingRoots(roots: string[]): string[] {
   return kept;
 }
 
+export function sandboxTempRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return path.resolve(env.VELOCE_ROOT || ".", ".tmp");
+}
+
 /** The layout one confined run uses, validated before any launcher starts. */
 export function sandboxLayout(input: {
   workspace: string;
@@ -98,13 +100,15 @@ export function sandboxLayout(input: {
 }): SandboxLayout {
   const workspace = assertWorkspaceRoot(input.workspace);
   const cwd = input.cwd ? path.resolve(workspace, input.cwd) : workspace;
+  const tempDirectory = path.resolve(input.tempDirectory || sandboxTempRoot());
   return {
     workspace,
     cwd,
     writableRoots: distinctExistingRoots([
       workspace,
+      tempDirectory,
       ...(input.writableRoots ?? defaultWritableRoots()),
     ]),
-    tempDirectory: path.resolve(input.tempDirectory || tmpdir()),
+    tempDirectory,
   };
 }

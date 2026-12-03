@@ -13,33 +13,6 @@ export interface CompletionRuntimeOptions {
 }
 
 /**
- * A timeout that also honours an external abort.
- *
- * `AbortSignal.timeout` cannot be combined with the caller's signal without
- * `AbortSignal.any`, and the timeout has to be cleared between attempts, so the
- * two are merged into one controller that is disposed with the attempt.
- */
-function attemptSignal(signal: AbortSignal | undefined, timeoutMs: number) {
-  const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new Error("upstream request timed out")),
-    timeoutMs,
-  );
-  const forward = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", forward, { once: true });
-  }
-  return {
-    signal: controller.signal,
-    dispose() {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", forward);
-    },
-  };
-}
-
-/**
  * Statuses worth another attempt.
  *
  * Only 5xx used to qualify, so a 429 — by far the most common transient failure,
@@ -79,14 +52,17 @@ export async function fetchCompletionWithRetry(
       throw lastError instanceof Error
         ? lastError
         : Error("upstream request aborted");
-    const attemptAbort = attemptSignal(
-      options.signal,
+    const timeout = new AbortController();
+    const timer = setTimeout(
+      () => timeout.abort(new Error("upstream request timed out")),
       options.requestTimeoutMs,
     );
     try {
       const response = await fetch(url, {
         ...init,
-        signal: attemptAbort.signal,
+        // The timer covers this attempt. Caller cancellation also covers reads
+        // from the response body after fetch has returned its headers.
+        signal: options.signal ? AbortSignal.any([options.signal, timeout.signal]) : timeout.signal,
       });
       if (response.ok || !retryableStatus(response.status) || attempt === maxAttempts - 1)
         return response;
@@ -101,7 +77,7 @@ export async function fetchCompletionWithRetry(
       // own timeout if it is the last attempt.
       if (options.signal?.aborted || attempt === maxAttempts - 1) throw error;
     } finally {
-      attemptAbort.dispose();
+      clearTimeout(timer);
     }
     options.onRetry?.(attempt + 1, maxAttempts);
     // The wait between attempts belongs to the plugin's context, so unloading

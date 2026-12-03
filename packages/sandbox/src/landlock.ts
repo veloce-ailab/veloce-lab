@@ -8,8 +8,9 @@
 // `VELOCE_SANDBOX_LANDLOCK` at it.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { sandboxTempRoot } from "./layout.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -35,6 +36,11 @@ const isExecutable = (candidate: string): boolean => {
     return false;
   }
 };
+
+/** Executable cache owned by the service, outside writable build caches and scratch. */
+export function landlockCacheRoot(): string {
+  return path.join(homedir(), ".local", "share", "veloce", "launchers");
+}
 
 export interface LandlockBuild {
   info?: SandboxBackendInfo;
@@ -75,7 +81,7 @@ export async function landlockLauncher(
     return { reason: `the Landlock launcher source is missing: ${source}` };
   }
   const digest = createHash("sha256").update(sourceText).digest("hex").slice(0, 16);
-  const cacheRoot = options.cacheRoot ?? tmpdir();
+  const cacheRoot = options.cacheRoot ?? landlockCacheRoot();
   const directory = path.join(cacheRoot, `veloce-sandbox-${digest}`);
   const binary = path.join(directory, "landlock-exec");
   if (isExecutable(binary)) return { info: { backend: "landlock", launcher: binary } };
@@ -89,25 +95,31 @@ export async function landlockLauncher(
     };
 
   try {
-    mkdirSync(directory, { recursive: true });
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
   } catch (error) {
     return { reason: `cannot create the launcher cache ${directory}: ${describe(error)}` };
   }
+  let staging: string | undefined;
+  let scratch: string | undefined;
   try {
-    await run(compiler, ["-O2", "-std=gnu11", "-o", binary, source], {
+    // Publish atomically so simultaneous service starts cannot run a partial build.
+    staging = mkdtempSync(path.join(directory, "build-"));
+    const temporary = sandboxTempRoot(env);
+    mkdirSync(temporary, { recursive: true, mode: 0o700 });
+    scratch = mkdtempSync(path.join(temporary, "compile-"));
+    const output = path.join(staging, "landlock-exec");
+    await run(compiler, ["-O2", "-std=gnu11", "-o", output, source], {
+      env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
       timeout: COMPILE_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: 1024 * 1024,
     });
+    renameSync(output, binary);
   } catch (error) {
-    return { reason: `the Landlock launcher failed to build with ${compiler}: ${describe(error)}` };
-  }
-  if (!isExecutable(binary))
-    return { reason: `the Landlock launcher was not produced at ${binary}` };
-  try {
-    chmodSync(binary, 0o755);
-  } catch {
-    /* An executable mode the compiler already set is enough. */
+    return { reason: "the Landlock launcher failed to build: " + describe(error) };
+  } finally {
+    if (staging) rmSync(staging, { recursive: true, force: true });
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
   return { info: { backend: "landlock", launcher: binary } };
 }
