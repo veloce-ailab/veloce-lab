@@ -52,7 +52,15 @@ function realPath(name) {
 function copyTree(from, to) {
   fs.rmSync(to, { recursive: true, force: true })
   fs.mkdirSync(path.dirname(to), { recursive: true })
-  fs.cpSync(from, to, { recursive: true, dereference: true })
+  const platform = process.env.VELOCE_SERVER_NODE_PLATFORM || process.platform
+  const arch = process.env.VELOCE_SERVER_NODE_ARCH || process.arch
+  fs.cpSync(from, to, { recursive: true, dereference: true, filter(source) {
+    // The npm prepack contains all Windows architectures. Desktop ships one.
+    if (path.basename(from) !== "sandbox" || path.dirname(source) !== path.join(from, "dist")) return true
+    const file = path.basename(source)
+    if (file.startsWith("appcontainer-")) return platform === "win32" && file === `appcontainer-${arch}.exe`
+    return file.endsWith(".js") || file.endsWith(".d.ts")
+  } })
 }
 
 /** Workspace plugins the template lists, in the order they appear there. */
@@ -150,6 +158,7 @@ function main() {
   fs.rmSync(outputRoot, { recursive: true, force: true })
   fs.mkdirSync(modulesRoot, { recursive: true })
 
+  execFileSync(process.execPath, [path.join(repoRoot, "packages", "sandbox", "build-appcontainer.mjs")], { stdio: "inherit" })
   const runtime = copyRuntime()
   console.log(`[build-server] runtime: ${runtime}`)
 

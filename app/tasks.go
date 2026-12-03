@@ -269,12 +269,13 @@ func (client connectorClient) executeTask(task connectorTask) (taskResult, error
 		// does not need the copy-on-write path below; a cloud sandbox already
 		// runs in a workspace of its own and keeps using it.
 		if strings.TrimSpace(stringArg(task.Payload, "sandbox_id")) == "" && isSandboxSession(task.Payload) {
-			result, err := runSandboxedCommand(workspace, stringArg(task.Payload, "command"), timeout)
+			result, err := runSandboxedCommand(workspace, stringArg(task.Payload, "command"), timeout, stringArg(task.Payload, "shell"))
 			return commandTaskResult(result), err
 		}
 		result, err := runCommandWithSandbox(workspace, stringArg(task.Payload, "command"), timeout, sandboxCommandOptions{
 			SandboxID: stringArg(task.Payload, "sandbox_id"),
 			Backend:   stringArg(task.Payload, "sandbox_backend"),
+			Shell:     stringArg(task.Payload, "shell"),
 		})
 		return commandTaskResult(result), err
 	default:
@@ -312,7 +313,7 @@ func (client connectorClient) executeSandboxdTask(task connectorTask) (taskResul
 		if err != nil {
 			return taskResult{}, err
 		}
-		result, err := runSandboxdCommand(workspace, stringArg(task.Payload, "command"), intArg(task.Payload, "timeout_sec", 30), spec)
+		result, err := runSandboxdCommand(workspace, stringArg(task.Payload, "command"), intArg(task.Payload, "timeout_sec", 30), spec, stringArg(task.Payload, "shell"))
 		return commandTaskResult(result), err
 	default:
 		return taskResult{}, fmt.Errorf("sandboxd does not allow action %q", task.Action)

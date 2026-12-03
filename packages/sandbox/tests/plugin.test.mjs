@@ -32,5 +32,5 @@ test("extra writable paths come from the plugin's own settings", async () => {
   const roots = registered.value.writableRoots();
   assert.ok(roots.includes("/var/tmp"), roots.join(", "));
   assert.ok(roots.includes("/tmp"), roots.join(", "));
-  assert.equal(registered.value.allowsUnsandboxed(), true);
+  assert.equal(registered.value.allowsUnsandboxed(), process.platform !== "win32");
 });

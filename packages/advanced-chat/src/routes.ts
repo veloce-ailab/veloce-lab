@@ -22,6 +22,7 @@ export function registerAdvancedChatRoutes(
     ...value,
     id: value.stable_id || String(value.id ?? ""),
   });
+  const windowsShell = (value: unknown): "cmd" | "pwsh" | undefined => value === "cmd" || value === "pwsh" ? value : undefined;
   const terminalTask = async (
     session: Session,
     userId: number,
@@ -615,6 +616,7 @@ export function registerAdvancedChatRoutes(
         workspaceId:
           typeof input.workspace_id === "string" ? input.workspace_id : undefined,
         connectorAutoApprove: input.connector_auto_approve === true,
+        connectorWindowsShell: windowsShell(input.connector_windows_shell),
         connectorApprovalMode:
           typeof input.connector_approval_mode === "string"
             ? input.connector_approval_mode
@@ -643,6 +645,27 @@ export function registerAdvancedChatRoutes(
         return;
       }
       session.respond(saved, "json");
+    });
+  ctx
+    .route("/api/user/advanced-chat/sessions/:id/windows-shell")
+    .methods("PUT")
+    .action(async (session, _params, id) => {
+      const current = await user(session);
+      if (current?.id === undefined) return;
+      const shell = windowsShell((await body(session)).connector_windows_shell);
+      if (!shell) {
+        session.status = 400;
+        session.respond({ error: "Unsupported Windows sandbox shell" }, "json");
+        return;
+      }
+      const where = { id, user_id: current.id };
+      if (!(await db.selectOne("advanced_chat_sessions", where))) {
+        session.status = 404;
+        session.respond({ error: "Session not found" }, "json");
+        return;
+      }
+      await db.update("advanced_chat_sessions", where, { connector_windows_shell: shell, updated_at: new Date().toISOString() });
+      session.respond({ connector_windows_shell: shell }, "json");
     });
   ctx
     .route("/api/user/advanced-chat/sessions/:id/archive")
@@ -968,6 +991,7 @@ export function registerAdvancedChatRoutes(
         workspaceId:
           typeof input.workspace_id === "string" ? input.workspace_id : undefined,
         connectorAutoApprove: input.connector_auto_approve === true,
+        connectorWindowsShell: windowsShell(input.connector_windows_shell),
         connectorApprovalMode:
           typeof input.connector_approval_mode === "string"
             ? input.connector_approval_mode

@@ -1,7 +1,8 @@
 // The kernel mechanism that confines a command, per platform.
 //
-// Three backends, strongest first:
+// Backends are selected on the host that executes the command:
 //
+//   appcontainer  Windows package identity, restricted by directory ACLs
 //   bwrap         Linux mount namespace: the world is mounted read-only and the
 //                 writable roots are bound back in, so a writing command fails
 //                 with EROFS
@@ -15,8 +16,9 @@
 // be read (and tested) without starting anything.
 import { statSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-export type SandboxBackend = "bwrap" | "sandbox-exec" | "landlock";
+export type SandboxBackend = "appcontainer" | "bwrap" | "sandbox-exec" | "landlock";
 
 export interface SandboxBackendInfo {
   backend: SandboxBackend;
@@ -59,19 +61,21 @@ export function findExecutable(
 }
 
 /**
- * The shell a confined command runs in, matching what the unconfined path uses
- * so a command does not behave differently depending on the mode.
+ * The Windows launcher resolves the selected interpreter inside the
+ * AppContainer. Unix backends invoke the specified shell directly.
  */
 export function shellFor(
   command: string,
   platformName: string = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  windowsShell: "cmd" | "pwsh" = "cmd",
 ): ShellInvocation {
-  if (platformName === "win32")
+  if (platformName === "win32" && windowsShell === "pwsh")
     return {
-      file: String(env.ComSpec || "cmd.exe"),
-      args: ["/d", "/s", "/c", command],
+      file: "pwsh.exe",
+      args: ["-NoProfile", "-NonInteractive", "-Command", command],
     };
+  if (platformName === "win32") return { file: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", command] };
   return {
     file: String(env.SHELL || "/bin/sh"),
     args: ["-c", command],
@@ -84,6 +88,10 @@ export function staticLaunchers(
   env: NodeJS.ProcessEnv = process.env,
 ): SandboxBackendInfo[] {
   const found: SandboxBackendInfo[] = [];
+  if (platformName === "win32") {
+    const launcher = fileURLToPath(new URL("../dist/appcontainer-" + process.arch + ".exe", import.meta.url));
+    found.push({ backend: "appcontainer", launcher });
+  }
   if (platformName === "linux") {
     const bwrap = findExecutable("bwrap", env);
     if (bwrap) found.push({ backend: "bwrap", launcher: bwrap });
@@ -166,9 +174,13 @@ export function seatbeltArgv(
 /** The arguments that start one confined run with `info`. */
 export function confinedArgv(
   info: SandboxBackendInfo,
-  layout: { writableRoots: string[]; tempDirectory: string; cwd: string },
+  layout: { workspace: string; writableRoots: string[]; tempDirectory: string; cwd: string },
   shell: ShellInvocation,
 ): string[] {
+  if (info.backend === "appcontainer") {
+    const extraRoots = layout.writableRoots.filter((root) => root !== layout.workspace && root !== layout.tempDirectory);
+    return ["-sandbox-appcontainer", ...(shell.file === "pwsh.exe" ? ["--shell", "pwsh"] : []), layout.workspace, layout.tempDirectory, shell.args[shell.args.length - 1], ...extraRoots];
+  }
   if (info.backend === "bwrap") return bwrapArgv(layout, shell);
   if (info.backend === "landlock") return landlockArgv(layout, shell);
   return seatbeltArgv(layout, shell);

@@ -302,6 +302,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
               workspace: workspacePath,
               cwd: workspacePath,
               command: String(payload.command ?? ""),
+              windowsShell: payload.shell === "pwsh" ? "pwsh" : "cmd",
               timeoutMs: commandTimeoutMs,
             })
           : await runCommand({ ...payload, workspace_path: workspacePath });
@@ -390,7 +391,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
               ? `${sandboxEscalation(taskPayloadOf(row))
                   ? "The command is waiting for your approval to run outside the sandbox"
                   : "The command is waiting for your approval"}; approve it on the device page and run the tool again to see the output.`
-              : "The command is still running; run the tool again to see the output.",
+              : "The command is still running. Check this task on the device page for its result.",
         };
       await new Promise((resolve) => setTimeout(resolve, 500));
     }

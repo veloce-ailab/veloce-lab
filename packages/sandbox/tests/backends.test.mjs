@@ -25,7 +25,8 @@ test("the shell is the same one the unconfined path uses", () => {
     file: "/usr/bin/zsh",
     args: ["-c", "echo hi"],
   });
-  assert.equal(shellFor("dir", "win32", { ComSpec: "C:\\Windows\\cmd.exe" }).file, "C:\\Windows\\cmd.exe");
+  assert.deepEqual(shellFor("dir", "win32", {}), { file: "cmd.exe", args: ["/d", "/s", "/c", "dir"] });
+  assert.deepEqual(shellFor("dir", "win32", {}, "pwsh"), { file: "pwsh.exe", args: ["-NoProfile", "-NonInteractive", "-Command", "dir"] });
 });
 
 test("bubblewrap makes the world read-only before binding the writable roots", () => {
@@ -63,8 +64,8 @@ test("Landlock gets the roots and then the command", () => {
 test("the Seatbelt profile denies writes and allows the same roots", () => {
   const profile = seatbeltProfile(["/work/app", "/tmp"]);
   assert.match(profile, /\(deny file-write\*\)/);
-  assert.ok(profile.includes('(subpath "/work/app")'), profile);
-  assert.ok(profile.includes('(subpath "/tmp")'), profile);
+  assert.ok(profile.includes("(subpath " + JSON.stringify(path.resolve("/work/app")) + ")"), profile);
+  assert.ok(profile.includes("(subpath " + JSON.stringify(path.resolve("/tmp")) + ")"), profile);
   const argv = seatbeltArgv(layout, shell);
   assert.equal(argv[0], "-p");
   assert.match(argv[1], /file-write\*/);
@@ -80,7 +81,7 @@ test("each backend's argv starts with its own way in", () => {
   assert.equal(confinedArgv(seatbelt, layout, shell)[0], "-p");
 });
 
-test("a launcher is only found where a shell would find it", () => {
+test("a launcher is only found where a shell would find it", { skip: process.platform === "win32" }, () => {
   assert.equal(findExecutable("definitely-not-a-program-here", { PATH: "/usr/bin:/bin" }), undefined);
   assert.equal(findExecutable("/nonexistent/bwrap", {}), undefined);
   assert.equal(findExecutable("sh", { PATH: "/usr/bin:/bin" }), path.join("/usr/bin", "sh"));
@@ -88,7 +89,7 @@ test("a launcher is only found where a shell would find it", () => {
 });
 
 test("only the platforms with a kernel mechanism offer a backend", () => {
-  assert.deepEqual(staticLaunchers("win32", { PATH: "/usr/bin" }), []);
+  assert.equal(staticLaunchers("win32")[0].backend, "appcontainer");
   assert.deepEqual(staticLaunchers("freebsd", { PATH: "/usr/bin" }), []);
   assert.deepEqual(staticLaunchers("linux", { PATH: "/nonexistent" }), []);
   assert.deepEqual(staticLaunchers("darwin", { PATH: "/nonexistent" }), []);

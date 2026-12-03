@@ -10,6 +10,7 @@ package main
 //	              and the toolchain scratch areas bound back writable
 //	landlock      the same write boundary applied as an LSM rule by this very
 //	              binary, for hosts where namespaces are unavailable
+//	appcontainer  Windows package SID with explicit writable directory grants
 //	sandbox-exec  the macOS equivalent of the mount-namespace backend
 //
 // A launcher that fails to start is reported and the next one is tried — a
@@ -22,13 +23,16 @@ package main
 // workspace for administrator-managed cloud sandbox hosts.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"time"
 )
 
 // sandboxRefusalHint is appended to a command whose write the kernel refused.
@@ -39,6 +43,7 @@ type sandboxLauncher struct {
 	backend  string
 	launcher string
 	args     []string
+	prepare  []string
 }
 
 // isSandboxSession reports whether the host asked for kernel confinement.
@@ -62,8 +67,8 @@ func isSandboxSession(payload map[string]interface{}) bool {
 // no credentials) and the device nodes a shell writes without thinking about it.
 // VELOCE_SANDBOX_WRITABLE adds more, one path per line.
 func writableRoots(workspace string) []string {
-	roots := []string{workspace, os.TempDir()}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+	roots := []string{workspace}
+	if home, err := os.UserHomeDir(); runtime.GOOS != "windows" && err == nil && strings.TrimSpace(home) != "" {
 		roots = append(roots, filepath.Join(home, ".cache"))
 	}
 	if runtime.GOOS != "windows" {
@@ -129,7 +134,9 @@ func bwrapArgs(workspace string, roots []string, temp string, command string) []
 		"--tmpfs", temp,
 	}
 	for _, root := range roots {
-		args = append(args, "--bind", root, root)
+		if root != temp {
+			args = append(args, "--bind", root, root)
+		}
 	}
 	return append(args,
 		"--unshare-pid",
@@ -159,19 +166,25 @@ func seatbeltArgs(roots []string, command string) []string {
 
 // sandboxLaunchers lists the ways this host could confine the command, strongest
 // first, together with why any of them could not even be prepared.
-func sandboxLaunchers(workspace string, command string) ([]sandboxLauncher, []string, error) {
+func sandboxLaunchers(workspace, command, temp, shell string) ([]sandboxLauncher, []string, error) {
 	abs, err := sandboxWorkspace(workspace)
 	if err != nil {
 		return nil, nil, err
 	}
-	temp := os.TempDir()
-	roots := distinctRoots(writableRoots(abs), temp)
+	extraRoots := distinctRoots(writableRoots(abs), abs)
+	roots := append([]string{abs, temp}, extraRoots...)
 	var launchers []sandboxLauncher
 	var reasons []string
 	switch runtime.GOOS {
+	case "windows":
+		launcher, err := appContainerLauncher(abs, temp, command, shell, extraRoots)
+		if err != nil {
+			return nil, nil, err
+		}
+		launchers = append(launchers, launcher)
 	case "linux":
 		if launcher, err := exec.LookPath("bwrap"); err == nil {
-			launchers = append(launchers, sandboxLauncher{"bwrap", launcher, bwrapArgs(abs, roots, temp, command)})
+			launchers = append(launchers, sandboxLauncher{backend: "bwrap", launcher: launcher, args: bwrapArgs(abs, roots, temp, command)})
 		} else {
 			reasons = append(reasons, "bwrap: not installed")
 		}
@@ -182,11 +195,11 @@ func sandboxLaunchers(workspace string, command string) ([]sandboxLauncher, []st
 			// ruleset to itself and then becomes the command.
 			args := append([]string{"-sandbox-landlock"}, roots...)
 			args = append(append(args, "--"), "sh", "-c", command)
-			launchers = append(launchers, sandboxLauncher{"landlock", self, args})
+			launchers = append(launchers, sandboxLauncher{backend: "landlock", launcher: self, args: args})
 		}
 	case "darwin":
 		if launcher, err := exec.LookPath("sandbox-exec"); err == nil {
-			launchers = append(launchers, sandboxLauncher{"sandbox-exec", launcher, seatbeltArgs(roots, command)})
+			launchers = append(launchers, sandboxLauncher{backend: "sandbox-exec", launcher: launcher, args: seatbeltArgs(roots, command)})
 		} else {
 			reasons = append(reasons, "sandbox-exec: not installed")
 		}
@@ -232,7 +245,7 @@ func launcherFailed(candidate sandboxLauncher, result commandResult, execErr err
 func looksLikeSandboxRefusal(output string) bool {
 	lower := strings.ToLower(output)
 	for _, marker := range []string{
-		"read-only file system", "operation not permitted", "permission denied", "erofs", "eperm",
+		"access is denied", "拒绝访问", "アクセスが拒否", "read-only file system", "operation not permitted", "permission denied", "erofs", "eperm",
 		"只读文件系统", "权限不够", "不允许的操作", "読み取り専用", "許可されていません",
 	} {
 		if strings.Contains(lower, marker) {
@@ -244,17 +257,22 @@ func looksLikeSandboxRefusal(output string) bool {
 
 // runSandboxedCommand runs one command with the kernel holding the boundary,
 // falling back to the next launcher when the strongest one cannot start.
-func runSandboxedCommand(workspace string, command string, timeoutSec int) (commandResult, error) {
+func runSandboxedCommand(workspace string, command string, timeoutSec int, shell string) (commandResult, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return commandResult{}, errors.New("command is required")
 	}
-	launchers, reasons, err := sandboxLaunchers(workspace, command)
+	temp, err := newSandboxTemp()
+	if err != nil {
+		return commandResult{}, err
+	}
+	defer os.RemoveAll(temp)
+	launchers, reasons, err := sandboxLaunchers(workspace, command, temp, shell)
 	if err != nil {
 		return commandResult{}, err
 	}
 	for _, candidate := range launchers {
-		result, execErr := execCommand(candidate.launcher, candidate.args, workspace, timeoutSec)
+		result, execErr := runSandboxLauncher(candidate, workspace, temp, timeoutSec)
 		if reason := launcherFailed(candidate, result, execErr); reason != "" {
 			reasons = append(reasons, reason)
 			continue
@@ -269,4 +287,78 @@ func runSandboxedCommand(workspace string, command string, timeoutSec int) (comm
 		"permission denied: no kernel sandbox could confine this command on this host (%s)",
 		strings.Join(reasons, "; "),
 	)
+}
+
+// The instance root is independent of the selected project. Desktop passes its
+// writable server directory, while standalone installations use the startup cwd.
+func newSandboxTemp() (string, error) {
+	base, err := filepath.Abs(filepath.Join(os.Getenv("VELOCE_ROOT"), ".tmp"))
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(base, 0700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(base, "run-")
+}
+
+func appContainerLauncher(workspace, temp, command, shell string, extraRoots []string) (sandboxLauncher, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return sandboxLauncher{}, err
+	}
+	candidate := sandboxLauncher{backend: "appcontainer", launcher: self}
+	if shell == "pwsh" {
+		candidate.prepare = append([]string{"-sandbox-prepare-pwsh", workspace, temp}, extraRoots...)
+	}
+	args := []string{"-sandbox-appcontainer"}
+	if shell != "" {
+		args = append(args, "--shell", shell)
+	}
+	candidate.args = append(append(args, workspace, temp, command), extraRoots...)
+	return candidate, nil
+}
+
+// Managed workspaces grant exactly their workspace and scratch directory.
+func runAppContainerCommand(workspace string, command string, timeoutSec int, shell string) (commandResult, error) {
+	temp, err := newSandboxTemp()
+	if err != nil {
+		return commandResult{}, err
+	}
+	defer os.RemoveAll(temp)
+	launcher, err := appContainerLauncher(workspace, temp, command, shell, nil)
+	if err != nil {
+		return commandResult{}, err
+	}
+	return runSandboxLauncher(launcher, workspace, temp, timeoutSec)
+}
+
+// The parent owns revocation so timing out a Windows process tree cannot leave
+// a live profile or an ACL grant behind.
+func runSandboxLauncher(candidate sandboxLauncher, workspace, temp string, timeoutSec int) (commandResult, error) {
+	if len(candidate.prepare) > 0 {
+		// First-use installation has its own deadline, separate from user code.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		prep := exec.CommandContext(ctx, candidate.launcher, candidate.prepare...)
+		prep.Dir = temp
+		output, err := prep.CombinedOutput()
+		if ctx.Err() != nil {
+			return commandResult{}, fmt.Errorf("prepare PowerShell: %w", ctx.Err())
+		}
+		if err != nil {
+			return commandResult{}, fmt.Errorf("prepare PowerShell: %s: %w", strings.TrimSpace(decodeCommandOutput(output)), err)
+		}
+		if pkg := strings.TrimSpace(string(output)); pkg != "" {
+			candidate.args = slices.Insert(candidate.args, 3, "--prepared-package", pkg)
+		}
+	}
+	result, err := execCommand(candidate.launcher, candidate.args, workspace, timeoutSec, "TMPDIR="+temp, "TEMP="+temp, "TMP="+temp)
+	if candidate.backend == "appcontainer" {
+		args := append([]string{"-sandbox-appcontainer-cleanup"}, candidate.args[1:]...)
+		if cleanup, cleanupErr := execCommand(candidate.launcher, args, temp, 120); cleanupErr != nil {
+			return result, fmt.Errorf("release AppContainer: %s: %w", cleanup.Stderr, cleanupErr)
+		}
+	}
+	return result, err
 }

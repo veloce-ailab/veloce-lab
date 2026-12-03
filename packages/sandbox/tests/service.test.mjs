@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { chmodSync } from "node:fs";
@@ -43,15 +43,16 @@ test("a command writes inside its workspace and the kernel refuses the rest", as
   const root = await workspace();
   const escape = path.join(homedir(), `vl-sbx-escape-${process.pid}.txt`);
   const writableOutside = await writeFile(escape, "probe").then(() => true, () => false);
+  if (writableOutside) await rm(escape);
   try {
-    const inside = await sandbox.run({ workspace: root, command: "printf hi > inside.txt" });
+    const inside = await sandbox.run({ workspace: root, command: "echo hi > inside.txt" });
     assert.equal(inside.exit_code, 0, inside.output);
-    assert.equal(await readFile(path.join(root, "inside.txt"), "utf8"), "hi");
+    assert.equal((await readFile(path.join(root, "inside.txt"), "utf8")).trim(), "hi");
     assert.ok(inside.backend, "the outcome names the backend that confined it");
 
     const outside = await sandbox.run({
       workspace: root,
-      command: `printf nope > ${JSON.stringify(escape)}`,
+      command: `echo nope > "${escape}"`,
     });
     assert.notEqual(outside.exit_code, 0);
     assert.match(outside.output, /Sandbox:/);
@@ -59,6 +60,7 @@ test("a command writes inside its workspace and the kernel refuses the rest", as
 
     // Reads and execs outside the workspace stay available: the boundary is
     // about writes, which is what the bubblewrap and Seatbelt backends do too.
+    if (process.platform === "win32") return;
     const reading = await sandbox.run({ workspace: root, command: "head -c 4 /etc/hostname >/dev/null; echo read-ok" });
     assert.equal(reading.exit_code, 0, reading.output);
     assert.match(reading.output, /read-ok/);
@@ -167,7 +169,7 @@ test("a broken bubblewrap is skipped instead of failing the command", async (t) 
   }
 });
 
-test("a host with no backend refuses unless the deployment allows it", async () => {
+test("a host with no backend refuses unless the deployment allows it", { skip: process.platform === "win32" }, async () => {
   // Nothing on PATH and no compiler: neither kernel mechanism can be provided.
   const empty = await pathWith({});
   const cacheRoot = await mkdtemp(path.join(tmpdir(), "vl-none-cache-"));
@@ -202,4 +204,37 @@ test("a session without a workspace has no boundary to hold", async () => {
   const sandbox = new Sandbox();
   await assert.rejects(sandbox.run({ workspace: "", command: "echo hi" }), /workspace folder/);
   await assert.rejects(sandbox.run({ workspace: "/", command: "echo hi" }), /below the filesystem root/);
+});
+
+test("each Windows command uses AppContainer and its own instance scratch", { skip: process.platform !== "win32" }, async () => {
+  const instance = await workspace();
+  const root = await workspace();
+  const sandbox = new Sandbox({ env: { ...process.env, VELOCE_ROOT: instance }, allowUnsandboxed: true });
+  try {
+    const [first, second] = await Promise.all(["one", "two"].map((name) => sandbox.run({
+      workspace: root,
+      command: `mkdir "${name} folder" && echo ok > "%TEMP%\\quoted file.txt" && echo %TEMP%`,
+    })));
+    for (const result of [first, second]) {
+      assert.equal(result.backend, "appcontainer");
+      assert.equal(result.exit_code, 0, result.output);
+      assert.equal(path.dirname(result.output.trim()), path.join(instance, ".tmp"));
+    }
+    assert.notEqual(first.output, second.output);
+    assert.deepEqual((await readdir(root)).sort(), ["one folder", "two folder"]);
+    assert.equal((await sandbox.run({ workspace: root, command: "exit /b 29" })).exit_code, 29);
+    const overflow = await sandbox.run({
+      workspace: root,
+      command: "echo once>>count.txt & for /l %i in (1,1,1000) do @echo overflow",
+      maxBufferBytes: 100,
+    });
+    assert.equal(overflow.backend, "appcontainer");
+    assert.notEqual(overflow.exit_code, 0);
+    assert.equal(overflow.timed_out, false);
+    assert.equal((await readFile(path.join(root, "count.txt"), "utf8")).trim(), "once");
+    assert.deepEqual(await readdir(path.join(instance, ".tmp")), []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(instance, { recursive: true, force: true });
+  }
 });

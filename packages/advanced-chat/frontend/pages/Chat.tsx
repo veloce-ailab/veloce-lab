@@ -279,6 +279,7 @@ interface ChatSession {
   cloud_sandbox_id?: string
   connector_auto_approve: boolean
   connector_approval_mode: ConnectorApprovalMode
+  connector_windows_shell?: "cmd" | "pwsh"
   connector_command_prefixes: string[]
   model_name?: string
   user_channel_id?: number
@@ -894,6 +895,8 @@ export default function Chat() {
   const [pendingConnectorDeviceID, setPendingConnectorDeviceID] = useState("")
   const [pendingConnectorWorkspace, setPendingConnectorWorkspace] = useState("")
   const [pendingCloudSandboxID, setPendingCloudSandboxID] = useState("")
+  const [savingConnectorShell, setSavingConnectorShell] = useState(false)
+  const [pendingConnectorWindowsShell, setPendingConnectorWindowsShell] = useState<"cmd" | "pwsh">("cmd")
   const [pendingConnectorApprovalMode, setPendingConnectorApprovalMode] = useState<ConnectorApprovalMode>("sandbox")
   const [pendingConnectorCommandPrefixes, setPendingConnectorCommandPrefixes] = useState("")
   const [isWorkspacePickerOpen, setIsWorkspacePickerOpen] = useState(false)
@@ -1530,6 +1533,8 @@ export default function Chat() {
     [assistantConnectorToolsEnabled, connectorDevices, isSharedSession, sharedPoolDeviceIDs]
   )
   const currentConnectorDeviceID = currentSession?.connector_device_id || ""
+  const pendingConnectorOS = selectableConnectorDevices.find((device) => device.id === pendingConnectorDeviceID)?.os?.toLowerCase()
+  const pendingConnectorIsWindows = pendingConnectorOS === "windows" || pendingConnectorOS === "win32"
   const currentConnectorDevice = connectorDevices.find((device) => device.id === currentConnectorDeviceID)
   const localDesktopConnectorDevice = useMemo(
     () => connectorDevices.find((device) => device.kind === "desktop" && Boolean(desktopInstanceID) && device.desktop_instance_id === desktopInstanceID),
@@ -2325,7 +2330,10 @@ export default function Chat() {
     saveAdvancedSessionSnapshot(session)
       .then((saved) => {
         if (saved) {
-          setSessions((current) => upsertSession(current, saved))
+          setSessions((current) => {
+            const local = current.find((row) => row.id === saved.id)
+            return upsertSession(current, local ? { ...saved, connector_windows_shell: local.connector_windows_shell } : saved)
+          })
           if (selectedSharedPoolID) {
             void api.post(`/user/enterprise/shared-pools/${encodeURIComponent(selectedSharedPoolID)}/sessions`, { id: saved.id })
               .then(() => queryClient.invalidateQueries({ queryKey: ["enterprise-shared-pool-sessions", selectedSharedPoolID] }))
@@ -2590,6 +2598,40 @@ export default function Chat() {
     }), { persist: true })
   }
 
+  const selectConnectorWindowsShell = async (shell: "cmd" | "pwsh") => {
+    if (!currentSession || savingConnectorShell) return
+    const sessionID = currentSession.id
+    const previous = currentSession.connector_windows_shell || "cmd"
+    setPendingConnectorWindowsShell(shell)
+    const applyShell = (session: ChatSession) => ({ ...session, connector_windows_shell: shell })
+    if (!isAdvanced || (!activeSession && draftSession.id === sessionID)) {
+      updateSession(sessionID, applyShell)
+      return
+    }
+    setSavingConnectorShell(true)
+    try {
+      const url = '/user/advanced-chat/sessions/' + encodeURIComponent(sessionID) + '/windows-shell'
+      const payload = { connector_windows_shell: shell }
+      try {
+        await api.put(url, payload)
+      } catch (err) {
+        // A locally materialized session may not have reached the server yet.
+        if (!isRecord(err) || !isRecord(err.response) || err.response.status !== 404 ||
+            currentSession.messages.length || !await saveAdvancedSessionSnapshot(applyShell(currentSession))) throw err
+        await api.put(url, payload)
+      }
+      await queryClient.cancelQueries({ queryKey: advancedSessionsQueryKey })
+      queryClient.setQueryData<ChatSession[]>(advancedSessionsQueryKey, (list) =>
+        list?.map((session) => session.id === sessionID ? applyShell(session) : session))
+      updateSession(sessionID, applyShell)
+    } catch (err) {
+      setPendingConnectorWindowsShell(previous)
+      error(apiErrorMessage(err, copy.sendFailed))
+    } finally {
+      setSavingConnectorShell(false)
+    }
+  }
+
   const setSessionConnector = (deviceID: string, workspacePath: string, approvalMode: ConnectorApprovalMode, commandPrefixes: string[]) => {
     if (!currentSession) {
       return
@@ -2844,6 +2886,8 @@ export default function Chat() {
     }
     if (tab === "device") {
       void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })
+      setPendingCloudSandboxID(currentSession?.cloud_sandbox_id || "")
+      setPendingConnectorWindowsShell(currentSession?.connector_windows_shell || "cmd")
       setPendingConnectorDeviceID(currentSession?.connector_device_id || "")
       setPendingConnectorWorkspace(currentSession?.connector_workspace_path || "")
       setPendingConnectorApprovalMode(connectorApprovalModeFor(currentSession))
@@ -3086,6 +3130,7 @@ export default function Chat() {
   // rawText comes from interactive cards (e.g. ask_user answers); it bypasses
   // the composer draft and leaves staged attachments untouched.
   const sendMessageWithContent = async (rawText: string | null, baseMessages?: ChatMessage[], compactSession = false) => {
+    if (savingConnectorShell) return
     const content = (rawText ?? promptRef.current).trim()
     const activeAttachments = rawText == null ? attachments : []
     const activeComposerBlocks = rawText == null ? [...composerBlocks] : []
@@ -3244,6 +3289,7 @@ export default function Chat() {
               workspace_id: session.workspace_id || "",
               cloud_sandbox_id: session.cloud_sandbox_id || "",
               connector_auto_approve: session.connector_auto_approve,
+              connector_windows_shell: session.connector_windows_shell || "cmd",
               connector_approval_mode: connectorApprovalModeFor(session),
               connector_command_prefixes: session.connector_command_prefixes,
               max_tokens: session.max_tokens || 0,
@@ -5196,7 +5242,7 @@ export default function Chat() {
         />
       )}
       {isAdvanced && (
-        <Dialog open={isConfigOpen} onOpenChange={setIsConfigOpen}>
+        <Dialog open={isConfigOpen} onOpenChange={(open) => { if (!savingConnectorShell) setIsConfigOpen(open) }}>
           <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{copy.advancedConfig}</DialogTitle>
@@ -5218,15 +5264,7 @@ export default function Chat() {
                   <button
                     key={tab}
                     type="button"
-                    onClick={() => {
-                      if (tab === "device") {
-                        void queryClient.invalidateQueries({ queryKey: connectorDevicesQueryKey })
-                        setPendingConnectorDeviceID(currentSession?.connector_device_id || "")
-                        setPendingConnectorWorkspace(currentSession?.connector_workspace_path || "")
-                        setPendingCloudSandboxID(currentSession?.cloud_sandbox_id || "")
-                      }
-                      setConfigTab(tab)
-                    }}
+                    onClick={() => openAdvancedConfig(tab)}
                     className={cn(
                       "inline-flex h-9 items-center justify-center gap-2 rounded-md border px-3 text-sm transition-colors hover:bg-muted",
                       configTab === tab && "border-primary bg-primary/5 text-primary"
@@ -5703,6 +5741,15 @@ export default function Chat() {
                       className="min-h-24 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
                       value={pendingConnectorCommandPrefixes}
                       placeholder={copy.connectorCommandPrefixesPlaceholder}
+                  {pendingConnectorIsWindows && pendingConnectorApprovalMode === "sandbox" && (
+                    <label className="block space-y-1 text-sm">
+                      <span className="font-medium">{language === "zh" ? "沙箱终端环境" : language === "ja" ? "サンドボックスのシェル" : "Sandbox shell"}</span>
+                      <Select disabled={savingConnectorShell} value={pendingConnectorWindowsShell} onValueChange={(value) => void selectConnectorWindowsShell(value === "pwsh" ? "pwsh" : "cmd")}>
+                        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="cmd">cmd.exe</SelectItem><SelectItem value="pwsh">PowerShell 7 (pwsh)</SelectItem></SelectContent>
+                      </Select>
+                    </label>
+                  )}
                       onChange={(event) => setPendingConnectorCommandPrefixes(event.target.value)}
                     />
                     <span className="block text-xs text-muted-foreground">{copy.connectorCommandPrefixesHint}</span>
@@ -5712,7 +5759,7 @@ export default function Chat() {
             </div>
 
             <DialogFooter>
-              <Button onClick={() => setIsConfigOpen(false)}>{copy.done}</Button>
+              <Button disabled={savingConnectorShell} onClick={() => setIsConfigOpen(false)}>{copy.done}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -7287,6 +7334,7 @@ async function saveAdvancedSessionSnapshot(session: ChatSession): Promise<ChatSe
     user_channel_id: safeSession.user_channel_id || 0,
     max_tokens: safeSession.max_tokens || 0,
     temperature: safeSession.temperature ?? null,
+    connector_windows_shell: safeSession.connector_windows_shell || "cmd",
     reasoning_effort: safeSession.reasoning_effort || "",
     auto_compress_context: safeSession.auto_compress_context,
     disabled_tool_groups: safeSession.disabled_tool_groups || [],
@@ -7813,6 +7861,7 @@ function normalizeSession(value: unknown): ChatSession | null {
     user_channel_id: Number(value.user_channel_id || 0) || undefined,
     max_tokens: Number(value.max_tokens || 0) || 0,
     temperature: value.temperature === null || value.temperature === undefined ? null : Number(value.temperature),
+    connector_windows_shell: value.connector_windows_shell === "pwsh" ? "pwsh" : "cmd",
     reasoning_effort: stringFromUnknown(value.reasoning_effort) || "",
     auto_compress_context: value.auto_compress_context !== false,
     disabled_tool_groups: normalizeDisabledToolGroups(value.disabled_tool_groups),

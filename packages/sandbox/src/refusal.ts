@@ -8,7 +8,7 @@
 import type { SandboxBackend } from "./backends.js";
 
 const REFUSAL_MARKERS =
-  /read-only file system|operation not permitted|permission denied|eperm|erofs|只读文件系统|权限不够|不允许的操作|読み取り専用|許可されていません/i;
+  /access is denied|拒绝访问|アクセスが拒否|read-only file system|operation not permitted|permission denied|eperm|erofs|只读文件系统|权限不够|不允许的操作|読み取り専用|許可されていません/i;
 
 /** One line that turns "Read-only file system" into a statement about policy. */
 export const SANDBOX_HINT =

@@ -23,7 +23,8 @@ async function localConnector(sandbox = new Sandbox()) {
           async select() {
             return [];
           },
-          async selectOne() {
+          async selectOne(table) {
+            if (table === "users") return { is_admin: true };
             return { id: "task-1", status: "completed", result: "ok", error_message: "" };
           },
         },
@@ -118,12 +119,12 @@ test("a sandboxed task keeps its command inside the workspace", async (t) => {
         device_id: "local",
         action: "run_command",
         workspace_path: workspace,
-        payload: JSON.stringify({ command: "printf hi > inside.txt", approval_mode: "sandbox" }),
+        payload: JSON.stringify({ command: "echo hi > inside.txt", approval_mode: "sandbox" }),
       },
       { id: "local" },
     );
     assert.equal(inside.success, true, inside.error_message);
-    assert.equal(await readFile(path.join(workspace, "inside.txt"), "utf8"), "hi");
+    assert.equal((await readFile(path.join(workspace, "inside.txt"), "utf8")).trim(), "hi");
 
     const outside = await connector.type.runTask(
       {
@@ -132,7 +133,7 @@ test("a sandboxed task keeps its command inside the workspace", async (t) => {
         device_id: "local",
         action: "run_command",
         workspace_path: workspace,
-        payload: JSON.stringify({ command: `printf nope > ${JSON.stringify(escape)}`, approval_mode: "sandbox" }),
+        payload: JSON.stringify({ command: `echo nope > "${escape}"`, approval_mode: "sandbox" }),
       },
       { id: "local" },
     );
