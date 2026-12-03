@@ -2903,7 +2903,7 @@ export default function Chat() {
     }
     setIsStopping(true)
     abortControllerRef.current?.abort()
-    if (isAdvanced && activeRunID && currentSession) {
+    if (isAdvanced && isActiveRunRunning && activeRunID && currentSession) {
       try {
         const res = await api.post(`/user/advanced-chat/runs/${encodeURIComponent(activeRunID)}/stop`)
         const stoppedRun = normalizeRun(res.data)
@@ -3932,18 +3932,24 @@ export default function Chat() {
 
   const advancedComposerActionButton = (className = "") => {
     if (isStreamActive || isActiveRunRunning || isSending) {
+      // Background completions get their server run ID from the session poll.
+      const waitingForRun = activeRunMode !== "chat" && !isStreamActive && !(isActiveRunRunning && activeRunID)
+      const label = waitingForRun ? copy.taskStarting : copy.stopTask
       return (
-        <Button
-          type="button"
-          size="icon"
-          className={className}
-          disabled={isStopping}
-          onClick={stopActiveTask}
-          title={copy.stopTask}
-          aria-label={copy.stopTask}
-        >
-          <span className="h-2.5 w-2.5 rounded-[1px] bg-current" />
-        </Button>
+        <span className="inline-flex items-center gap-1">
+          {waitingForRun && <span role="status" className="whitespace-nowrap text-xs text-muted-foreground">{label}</span>}
+          <Button
+            type="button"
+            size="icon"
+            className={className}
+            disabled={isStopping || waitingForRun}
+            onClick={stopActiveTask}
+            title={label}
+            aria-label={label}
+          >
+            {waitingForRun ? <Loader2 size={12} className="animate-spin" /> : <span className="h-2.5 w-2.5 rounded-[1px] bg-current" />}
+          </Button>
+        </span>
       )
     }
     const title = activeRunMode === "assistant" ? copy.runAssistant : activeRunMode === "agent_group" ? agentGroupCopy.runAgentGroup : copy.send
@@ -9431,6 +9437,7 @@ const chatCopyKeys = {
   stopped: "chat.stopped",
   stop: "chat.stop",
   stopTask: "chat.stopTask",
+  taskStarting: "chat.taskStarting",
   stopFailed: "chat.stopFailed",
   streamStarted: "chat.streamStarted",
   streamLoadingTools: "chat.streamLoadingTools",
