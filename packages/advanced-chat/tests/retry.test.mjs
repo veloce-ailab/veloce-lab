@@ -118,6 +118,32 @@ test("a network error is retried and can still succeed", async () => {
   assert.equal(result.status, 200);
 });
 
+test("caller cancellation reaches a response body after headers have arrived", async () => {
+  const { ctx } = harness();
+  const caller = new AbortController();
+  globalThis.fetch = async (_url, { signal }) => new Response(new ReadableStream({
+    start(body) {
+      signal.addEventListener("abort", () => body.error(signal.reason), { once: true });
+    },
+  }));
+  const reply = await fetchCompletionWithRetry(ctx, "https://example.test", {}, "chat", options({ signal: caller.signal }));
+  const reader = reply.body.getReader();
+  const pending = reader.read();
+  caller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
+test("the attempt timeout still aborts a request waiting for headers", async () => {
+  const { ctx } = harness();
+  globalThis.fetch = (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  await assert.rejects(
+    fetchCompletionWithRetry(ctx, "https://example.test", {}, "chat", options({ retryAttempts: 1, requestTimeoutMs: 5 })),
+    /upstream request timed out/,
+  );
+});
+
 test("a persistent network error surfaces the last failure", async () => {
   const { ctx } = harness();
   let attempt = 0;
