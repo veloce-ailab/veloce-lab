@@ -1032,6 +1032,7 @@ export function registerAdvancedChatRoutes(
         session.respond({ error: "Streaming is unavailable" }, "json");
         return;
       }
+      if (stream.closed) return;
       try {
         await service.complete(current.id, payload, {
           signal: stream.signal,

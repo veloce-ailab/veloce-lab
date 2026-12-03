@@ -49,32 +49,39 @@ export function openChatStream(session: Session): ChatStream | undefined {
   };
   if (session.client.req?.headers?.origin) head["Access-Control-Allow-Origin"] = "*";
   session.responseHandled = true;
-  res.writeHead(200, head);
-  res.flushHeaders?.();
 
   const controller = new AbortController();
   let closed = false;
   const stream: ChatStream = {
     signal: controller.signal,
     get closed() {
-      return closed || res.writableEnded;
+      return closed || res.destroyed || res.writableEnded;
     },
     send(event) {
-      if (closed || res.writableEnded) return;
+      if (stream.closed) return;
       res.write(
         `event: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`,
       );
     },
     close() {
-      if (closed) return;
+      if (stream.closed) return;
       closed = true;
-      if (!res.writableEnded) res.end();
+      res.end();
     },
   };
   // `close` also fires for an ordinary end, so only a response that goes away
   // before the handler finished it means the client disconnected.
-  res.once("close", () => {
-    if (!closed) controller.abort();
-  });
+  const disconnect = () => {
+    if (closed) return;
+    closed = true;
+    controller.abort();
+  };
+  if (stream.closed) {
+    disconnect();
+  } else {
+    res.once("close", disconnect);
+    res.writeHead(200, head);
+    res.flushHeaders?.();
+  }
   return stream;
 }
