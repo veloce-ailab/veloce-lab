@@ -5735,12 +5735,6 @@ export default function Chat() {
                       <span className="block text-xs text-destructive">{approvalModeCopy.agentRequired}</span>
                     )}
                   </label>
-                  <label className="space-y-1 text-sm">
-                    <span className="font-medium">{copy.connectorCommandPrefixes}</span>
-                    <textarea
-                      className="min-h-24 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-                      value={pendingConnectorCommandPrefixes}
-                      placeholder={copy.connectorCommandPrefixesPlaceholder}
                   {pendingConnectorIsWindows && pendingConnectorApprovalMode === "sandbox" && (
                     <label className="block space-y-1 text-sm">
                       <span className="font-medium">{language === "zh" ? "沙箱终端环境" : language === "ja" ? "サンドボックスのシェル" : "Sandbox shell"}</span>
@@ -5750,6 +5744,12 @@ export default function Chat() {
                       </Select>
                     </label>
                   )}
+                  <label className="space-y-1 text-sm">
+                    <span className="font-medium">{copy.connectorCommandPrefixes}</span>
+                    <textarea
+                      className="min-h-24 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+                      value={pendingConnectorCommandPrefixes}
+                      placeholder={copy.connectorCommandPrefixesPlaceholder}
                       onChange={(event) => setPendingConnectorCommandPrefixes(event.target.value)}
                     />
                     <span className="block text-xs text-muted-foreground">{copy.connectorCommandPrefixesHint}</span>
