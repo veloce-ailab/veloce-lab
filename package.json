@@ -17,7 +17,7 @@
     "start": "cross-env NODE_ENV=production yumeri start --auto-install --override yumeri.override.json"
   },
   "dependencies": {
-    "yumeri": "^3.2.0"
+    "yumeri": "^3.2.1"
   },
   "devDependencies": {
     "@hirarijs/loader": "^1.0.20",

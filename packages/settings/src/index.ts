@@ -3,7 +3,7 @@ import "@velocelab/dashboard";
 import "@velocelab/user";
 import type { UserService } from "@velocelab/user";
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -64,9 +64,13 @@ interface PluginLoader {
   configLayers?: ConfigLayerMeta[];
   pluginStatus: Record<string, string>;
   plugins: Record<string, PluginModuleMeta>;
-  getPluginEntry?(pluginId: string): PluginConfigEntry | undefined;
-  setPluginConfig?(pluginId: string, config: Record<string, unknown>): boolean;
-  saveConfig(): Promise<void>;
+  getPluginEntry(pluginId: string): PluginConfigEntry | undefined;
+  getPluginConfig(pluginId: string): Record<string, unknown> | undefined;
+  setPluginConfig(pluginId: string, config: Record<string, unknown>, merge?: boolean): boolean;
+  setPluginEnabled(pluginId: string, enabled: boolean): boolean;
+  addPluginConfig(pluginId: string, options?: { module?: string; config?: Record<string, unknown>; enabled?: boolean }): boolean;
+  removePluginConfig(pluginId: string): boolean;
+  saveConfig(options?: { target?: "override" | "main" }): Promise<void>;
   reloadPlugin(name: string): Promise<void>;
   unloadPlugin(name: string): Promise<void>;
   loadSinglePlugin(name: string, triggerPendingCheck?: boolean, onlypending?: boolean, requireOptionalDependencies?: boolean): Promise<boolean>;
@@ -111,20 +115,30 @@ function getOverrideState(loader: PluginLoader, entry: PluginConfigEntry): { inB
   };
 }
 
+function resolveOverridePath(loader: PluginLoader): string | undefined {
+  if (loader.overridePath) return loader.overridePath;
+  if (!loader.configPath) return undefined;
+  const dir = dirname(loader.configPath);
+  const ext = extname(loader.configPath);
+  const base = basename(loader.configPath, ext);
+  return join(dir, `${base}.override.json`);
+}
+
 /**
- * Copy-on-Write override persistence: when layered config is active, only write
- * the specifically modified plugin(s) into `overridePath`, never dumping other
- * plugins whose in-memory defaults were populated by `fallback()`.
+ * Copy-on-Write override persistence: always write only the specifically
+ * modified plugin(s) into `overridePath`, never mutating the base `yumeri.json`
+ * and never dumping other plugins whose in-memory defaults were populated by
+ * `fallback()`.
  */
 async function savePluginChange(loader: PluginLoader, changedIds: string[]): Promise<void> {
-  if (!isLayeredConfig(loader) || !loader.overridePath) {
-    await loader.saveConfig();
-    return;
+  const targetOverridePath = resolveOverridePath(loader);
+  if (!targetOverridePath) {
+    throw new Error("Override configuration path is not available");
   }
   let override: Record<string, unknown> = {};
-  if (existsSync(loader.overridePath)) {
+  if (existsSync(targetOverridePath)) {
     try {
-      const parsed = JSON.parse(readFileSync(loader.overridePath, "utf8"));
+      const parsed = JSON.parse(readFileSync(targetOverridePath, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         override = parsed as Record<string, unknown>;
       }
@@ -159,8 +173,8 @@ async function savePluginChange(loader: PluginLoader, changedIds: string[]): Pro
   } else {
     delete override.plugins;
   }
-  mkdirSync(dirname(loader.overridePath), { recursive: true });
-  writeFileSync(loader.overridePath, `${JSON.stringify(override, null, 2)}\n`, "utf8");
+  mkdirSync(dirname(targetOverridePath), { recursive: true });
+  writeFileSync(targetOverridePath, `${JSON.stringify(override, null, 2)}\n`, "utf8");
 }
 
 function resolvePluginEntry(loader: PluginLoader, rawKey: string): PluginConfigEntry {
@@ -574,14 +588,13 @@ export function apply(ctx: Context) {
       session.respond({ error: (detail.stderr || detail.message || "Package installation failed").trim() }, "json");
       return;
     }
-    const plugins = current.config.plugins ?? (current.config.plugins = {});
-    const existingRaw = plugins[name] ?? plugins[`~${name}`];
-    const existingConfig = pluginEntryConfig(existingRaw);
-    delete plugins[name];
-    delete plugins[`~${name}`];
     // New plugins are deliberately disabled until the next worker starts. This
     // prevents a half-installed dependency graph from changing the live app.
-    plugins[`~${name}`] = { module: name, config: existingConfig };
+    if (current.getPluginEntry(name)) {
+      current.setPluginEnabled(name, false);
+    } else {
+      current.addPluginConfig(name, { module: name, config: {}, enabled: false });
+    }
     await savePluginChange(current, [name]);
     session.respond({ ok: true, name, version, manager: manager.command, restart: true }, "json");
     // yumeri/bin.js treats exit code 10 as a managed worker restart request.
@@ -599,8 +612,8 @@ export function apply(ctx: Context) {
       session.respond({ error: "name is required" }, "json");
       return;
     }
-    const key = configKey(current, name);
-    if (!key) {
+    const entry = current.getPluginEntry(name);
+    if (!entry) {
       session.status = 404;
       session.respond({ error: "Plugin is not listed in the configuration file" }, "json");
       return;
@@ -611,9 +624,9 @@ export function apply(ctx: Context) {
       session.respond({ error: "config must be an object" }, "json");
       return;
     }
-    setPluginEntryConfig(current, key, config as Record<string, unknown>);
+    current.setPluginConfig(name, config as Record<string, unknown>);
     await savePluginChange(current, [name]);
-    session.respond({ ok: true, name, enabled: !key.startsWith("~") }, "json");
+    session.respond({ ok: true, name, enabled: entry.enabled }, "json");
   });
 
   ctx.route("/api/settings/plugins/action").methods("POST").action(async (session: Session) => {
@@ -628,39 +641,36 @@ export function apply(ctx: Context) {
       session.respond({ error: "name is required" }, "json");
       return;
     }
-    const key = configKey(current, name);
-    if (!key) {
+    const entry = current.getPluginEntry(name);
+    if (!entry) {
       session.status = 404;
       session.respond({ error: "Plugin is not listed in the configuration file" }, "json");
       return;
     }
-    const plugins = current.config.plugins!;
     // Every action carries the edited configuration, so a state change never
     // loses what the form held.
     const config = body.config;
     if (config && typeof config === "object" && !Array.isArray(config)) {
-      setPluginEntryConfig(current, key, config as Record<string, unknown>);
+      current.setPluginConfig(name, config as Record<string, unknown>);
     }
     const before = { ...current.pluginStatus };
 
     if (action === "disable") {
-      if (key.startsWith("~")) {
+      if (!entry.enabled) {
         session.status = 409;
         session.respond({ error: "Plugin is already disabled" }, "json");
         return;
       }
-      plugins[`~${name}`] = plugins[key];
-      delete plugins[key];
+      current.setPluginEnabled(name, false);
       await savePluginChange(current, [name]);
       await current.unloadPlugin(name);
     } else if (action === "enable") {
-      if (!key.startsWith("~")) {
+      if (entry.enabled) {
         session.status = 409;
         session.respond({ error: "Plugin is already enabled" }, "json");
         return;
       }
-      plugins[name] = plugins[key];
-      delete plugins[key];
+      current.setPluginEnabled(name, true);
       await savePluginChange(current, [name]);
       // Try strict mode (including optional deps) first, then relaxed mode so
       // missing optional dependencies never block enabling a plugin.
@@ -669,7 +679,7 @@ export function apply(ctx: Context) {
         await current.loadSinglePlugin(name, true, false, false);
       }
     } else if (action === "reload") {
-      if (key.startsWith("~")) {
+      if (!entry.enabled) {
         session.status = 409;
         session.respond({ error: "Plugin is disabled and cannot be reloaded" }, "json");
         return;
@@ -682,14 +692,21 @@ export function apply(ctx: Context) {
         session.respond({ error: "Layered configuration is not active" }, "json");
         return;
       }
-      const wasEnabled = !key.startsWith("~");
+      const wasEnabled = entry.enabled;
       const basePlugins = current.baseConfig?.plugins;
       const baseKey = findPluginKeyInMap(basePlugins, name);
-      delete plugins[key];
+      current.removePluginConfig(name);
       if (baseKey) {
-        plugins[baseKey] = structuredClone(basePlugins![baseKey]);
-        await savePluginChange(current, [name]);
+        const baseRaw = basePlugins![baseKey] as Record<string, unknown>;
         const baseEnabled = !baseKey.startsWith("~");
+        const baseModule = typeof baseRaw?.module === "string" ? baseRaw.module : name;
+        const baseCfg = pluginEntryConfig(baseRaw);
+        current.addPluginConfig(name, {
+          module: baseModule,
+          config: structuredClone(baseCfg),
+          enabled: baseEnabled,
+        });
+        await savePluginChange(current, [name]);
         if (!baseEnabled) {
           if (wasEnabled) await current.unloadPlugin(name);
         } else if (wasEnabled) {

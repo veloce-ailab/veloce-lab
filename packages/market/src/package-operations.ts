@@ -107,13 +107,21 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
   function entries(loader = getLoader()) {
     return Object.keys(loader?.config?.plugins ?? {}).map((key) => loader!.getPluginEntry(key.replace(/^~/, ""))).filter((entry) => entry && validPackageName(entry.moduleName));
   }
+  function resolveOverridePath(loader: MarketLoader | undefined): string | undefined {
+    if (loader?.overridePath) return loader.overridePath;
+    if (!loader?.configPath) return undefined;
+    const dir = path.dirname(loader.configPath);
+    const ext = path.extname(loader.configPath);
+    const base = path.basename(loader.configPath, ext);
+    return path.join(dir, `${base}.override.json`);
+  }
   function availability() {
     try {
       if (host.busy || host.restartPending || host.recoveryRequired || existsSync(path.join(root, ".veloce-market.lock"))) throw new RegistryError(409, "Package operations are locked or awaiting a server restart/recovery");
       const manifest = project();
       if (!manifest) throw new RegistryError(409, "This deployment has no project package.json; package changes require an application update");
       const loader = getLoader();
-      const targetConfigPath = loader?.hasConfigLayers && loader.overridePath ? loader.overridePath : loader?.configPath;
+      const targetConfigPath = resolveOverridePath(loader);
       if (!loader?.config?.plugins || !targetConfigPath || !path.isAbsolute(targetConfigPath)) throw new RegistryError(409, "The loader does not expose a verifiable configuration file");
       const writableTarget = existsSync(targetConfigPath) ? targetConfigPath : path.dirname(targetConfigPath);
       for (const file of [root, path.join(root, "package.json"), writableTarget, ...["yarn.lock", "package-lock.json", "pnpm-lock.yaml"].map((file) => path.join(root, file)).filter(existsSync)]) accessSync(file, constants.W_OK);
@@ -160,45 +168,41 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
     return { state, localPackages };
   }
   async function save(loader: MarketLoader, changedKeys?: Iterable<string>) {
-    if (loader.hasConfigLayers && loader.overridePath) {
-      let override: Record<string, unknown> = {};
-      if (existsSync(loader.overridePath)) {
-        try {
-          const parsed = readJson<unknown>(loader.overridePath);
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) override = parsed as Record<string, unknown>;
-        } catch {
-          override = {};
-        }
+    const targetOverridePath = resolveOverridePath(loader);
+    if (!targetOverridePath) throw new Error("Override configuration path is not available");
+    let override: Record<string, unknown> = {};
+    if (existsSync(targetOverridePath)) {
+      try {
+        const parsed = readJson<unknown>(targetOverridePath);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) override = parsed as Record<string, unknown>;
+      } catch {
+        override = {};
       }
-      const overridePlugins: Record<string, unknown> =
-        override.plugins && typeof override.plugins === "object" && !Array.isArray(override.plugins)
-          ? { ...(override.plugins as Record<string, unknown>) }
-          : {};
-      const basePlugins = loader.baseConfig?.plugins ?? {};
-      const currentPlugins = loader.config.plugins;
-      const ids = new Set(Array.from(changedKeys ?? [], (k) => k.replace(/^~/, "")));
-      for (const id of ids) {
-        delete overridePlugins[id];
-        delete overridePlugins[`~${id}`];
-        const baseKey = Object.hasOwn(basePlugins, id) ? id : Object.hasOwn(basePlugins, `~${id}`) ? `~${id}` : undefined;
-        const currentKey = Object.hasOwn(currentPlugins, id) ? id : Object.hasOwn(currentPlugins, `~${id}`) ? `~${id}` : undefined;
-        if (!currentKey) {
-          if (baseKey) overridePlugins[id] = null;
-          continue;
-        }
-        if (baseKey === currentKey && JSON.stringify(basePlugins[baseKey]) === JSON.stringify(currentPlugins[currentKey])) continue;
-        overridePlugins[currentKey] = structuredClone(currentPlugins[currentKey]);
-      }
-      if (Object.keys(overridePlugins).length > 0) override.plugins = overridePlugins;
-      else delete override.plugins;
-      mkdirSync(path.dirname(loader.overridePath), { recursive: true });
-      writeFileSync(loader.overridePath, `${JSON.stringify(override, null, 2)}\n`, "utf8");
-      readJson<Record<string, unknown>>(loader.overridePath);
-      return;
     }
-    await loader.saveConfig();
-    const persisted = readJson<{ plugins: Record<string, unknown> }>(loader.configPath!);
-    if (JSON.stringify(persisted.plugins) !== JSON.stringify(loader.config.plugins)) throw new Error("Configuration persistence could not be verified");
+    const overridePlugins: Record<string, unknown> =
+      override.plugins && typeof override.plugins === "object" && !Array.isArray(override.plugins)
+        ? { ...(override.plugins as Record<string, unknown>) }
+        : {};
+    const basePlugins = loader.baseConfig?.plugins ?? {};
+    const currentPlugins = loader.config.plugins;
+    const ids = new Set(Array.from(changedKeys ?? [], (k) => k.replace(/^~/, "")));
+    for (const id of ids) {
+      delete overridePlugins[id];
+      delete overridePlugins[`~${id}`];
+      const baseKey = Object.hasOwn(basePlugins, id) ? id : Object.hasOwn(basePlugins, `~${id}`) ? `~${id}` : undefined;
+      const currentKey = Object.hasOwn(currentPlugins, id) ? id : Object.hasOwn(currentPlugins, `~${id}`) ? `~${id}` : undefined;
+      if (!currentKey) {
+        if (baseKey) overridePlugins[id] = null;
+        continue;
+      }
+      if (baseKey === currentKey && JSON.stringify(basePlugins[baseKey]) === JSON.stringify(currentPlugins[currentKey])) continue;
+      overridePlugins[currentKey] = structuredClone(currentPlugins[currentKey]);
+    }
+    if (Object.keys(overridePlugins).length > 0) override.plugins = overridePlugins;
+    else delete override.plugins;
+    mkdirSync(path.dirname(targetOverridePath), { recursive: true });
+    writeFileSync(targetOverridePath, `${JSON.stringify(override, null, 2)}\n`, "utf8");
+    readJson<Record<string, unknown>>(targetOverridePath);
   }
   function referencedBy(name: string, manifest: Manifest, builtins = builtinNames(root, manifest), resolve = installed): string[] {
     const references = new Set<string>();
