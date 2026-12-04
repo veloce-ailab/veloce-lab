@@ -1079,7 +1079,10 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         prompt: "",
         default_model: "",
         user_channel_id: null,
-        stream: false,
+        // Streaming on by default: the default agent is what a chat starts
+        // from, and a non-streamed reply waits for the whole response before
+        // showing anything. Turning it off stays a per-agent choice.
+        stream: true,
         skill_ids: "[]",
         mcp_server_ids: "[]",
         knowledge_base_ids: "[]",
@@ -1103,7 +1106,9 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         prompt: input.prompt.trim(),
         default_model: input.defaultModel.trim(),
         user_channel_id: input.userChannelId || null,
-        stream: input.stream,
+        // Omitted means on: a newly created agent streams unless the caller
+        // explicitly asks for a buffered reply.
+        stream: input.stream !== false,
         skill_ids: JSON.stringify(input.skillIds ?? []),
         mcp_server_ids: JSON.stringify(input.mcpServerIds ?? []),
         knowledge_base_ids: "[]",

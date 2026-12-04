@@ -302,7 +302,9 @@ export function registerAdvancedChatRoutes(
         prompt: String(input.prompt ?? ""),
         defaultModel: String(input.default_model ?? ""),
         userChannelId: Number(input.user_channel_id ?? 0) || undefined,
-        stream: input.stream === true,
+        // Streaming is the default for a new agent; only an explicit `false`
+        // opts it out.
+        stream: input.stream !== false,
         skillIds: list(input.skill_ids),
         mcpServerIds: list(input.mcp_server_ids),
       });
