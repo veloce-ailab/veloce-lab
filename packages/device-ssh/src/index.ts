@@ -1,14 +1,20 @@
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { Context, Database, Schema } from "yumeri";
-import type {
-  ConnectorDeviceRecord,
-  ConnectorService,
-  ConnectorTaskRecord,
-  ConnectorType,
+import {
+  connectorTaskIsSandboxed,
+  connectorTaskNeedsApproval,
+  sandboxEscalation,
+  sandboxEscalationRequest,
+  type ConnectorDeviceRecord,
+  type ConnectorService,
+  type ConnectorTaskRecord,
+  type ConnectorType,
 } from "@velocelab/connector";
 import type { SSHService } from "@velocelab/ssh";
 import "@velocelab/advanced-chat";
+import { RemoteSshSandbox, shellQuote } from "./sandbox.js";
+export * from "./sandbox.js";
 
 export const depend = ["database", "dashboard", "advanced-chat", "connector", "ssh"];
 export const provide = ["device-ssh"];
@@ -18,12 +24,16 @@ export interface SshDeviceConfig {
   commandWaitMs: string;
   allowCommandExecution: boolean;
   allowFileWrite: boolean;
+  allowUnsandboxedCommands: boolean;
+  sandboxWritablePaths: string;
 }
 
 export const config: Schema<SshDeviceConfig> = Schema.object({
   commandWaitMs: Schema.string("Maximum time waiting for a remote SSH command").key("device-ssh.config.commandWaitMs").default("60000"),
   allowCommandExecution: Schema.boolean("Allow remote command execution on SSH devices").key("device-ssh.config.allowCommandExecution").default(true),
   allowFileWrite: Schema.boolean("Allow remote file writes on SSH devices").key("device-ssh.config.allowFileWrite").default(true),
+  allowUnsandboxedCommands: Schema.boolean("Run remote SSH commands unconfined when the remote host provides no kernel sandbox (bwrap)").key("device-ssh.config.allowUnsandboxedCommands").default(false),
+  sandboxWritablePaths: Schema.string("Extra directories a confined remote SSH command may write, one absolute path per line").key("device-ssh.config.sandboxWritablePaths").default(""),
 });
 
 declare module "yumeri" {
@@ -44,10 +54,6 @@ const CAPABILITIES = [
   "git_action",
   "run_command",
 ];
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
 
 function resolveScopedRemotePath(requested: string, workspacePath: string): string {
   const root = workspacePath.trim();
@@ -120,6 +126,13 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
   const db = ctx.component.database as Database;
   const connector = ctx.component.connector as ConnectorService;
   const ssh = ctx.component.ssh as SSHService;
+  const remoteSandbox = new RemoteSshSandbox({
+    allowUnsandboxed: cfg.allowUnsandboxedCommands === true,
+    writableRoots: String(cfg.sandboxWritablePaths ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean),
+  });
 
   const connectionIdFor = (device: ConnectorDeviceRecord): string => {
     const id = String(device.desktop_instance_id ?? "").trim();
@@ -389,17 +402,59 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
       }
       if (String(task.action) === "run_command") {
         if (!cfg.allowCommandExecution) return { success: false, error_message: "Remote SSH command execution is disabled" };
-        const outcome = await ssh.manager.exec(userId, connId, String(payload.command ?? ""), {
-          cwd: workspacePath || undefined,
-          timeout_ms: Math.max(1000, Number(cfg.commandWaitMs) || 60_000),
-          source: "ai",
-        });
+        const escalation = sandboxEscalation(payload);
+        if (escalation && escalation.approved !== true) {
+          return {
+            success: false,
+            error_message:
+              "This command asked to run outside the sandbox and the request was not approved, so it did not run",
+          };
+        }
+        if (escalation && !workspacePath) {
+          return {
+            success: false,
+            error_message:
+              "A command that runs outside the sandbox still needs a workspace folder; none is set for this session",
+          };
+        }
+        const confined = !escalation && connectorTaskIsSandboxed(payload);
+        const timeoutMs = Math.max(1000, Number(cfg.commandWaitMs) || 60_000);
+        const commandText = String(payload.command ?? "");
+        const execFn = (u: number, c: string, cmd: string, opts?: { cwd?: string; timeout_ms?: number; source?: "ai" | "user" }) =>
+          ssh.manager.exec(u, c, cmd, opts);
+        const outcome = confined
+          ? await remoteSandbox.run(
+              userId,
+              connId,
+              {
+                workspace: workspacePath,
+                cwd: workspacePath,
+                command: commandText,
+                timeoutMs,
+              },
+              execFn,
+            )
+          : await execFn(userId, connId, commandText, {
+              cwd: workspacePath || undefined,
+              timeout_ms: timeoutMs,
+              source: "ai",
+            });
         return {
           success: outcome.exit_code === 0,
           result: [
             `$ ${outcome.command}`,
             `cwd: ${outcome.cwd || "~"}`,
             `ssh: ${device.name}`,
+            ...("backend" in outcome && outcome.backend
+              ? [`sandbox: ${outcome.backend}`]
+              : []),
+            ...(escalation
+              ? [
+                  `sandbox: none (the user approved running outside the workspace${
+                    escalation.reason ? `: ${escalation.reason}` : ""
+                  })`,
+                ]
+              : []),
             `exit_code: ${outcome.exit_code ?? -1}`,
             ...(outcome.stdout ? [`stdout:\n${outcome.stdout}`] : []),
             ...(outcome.stderr ? [`stderr:\n${outcome.stderr}`] : []),
@@ -443,16 +498,45 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
       ja: "アクティブな SSH 接続で駆動するリモートデバイス。",
     },
     autoConnect: true,
-    creatable: false,
+    creatable: true,
     removable: true,
     capabilities: CAPABILITIES,
     ensureDevice: async (userId) => {
       const synced = await syncUserDevices(userId);
       return synced[0] as ConnectorDeviceRecord;
     },
+    createDevice: async (userId, input) => {
+      const host = String(input.host ?? "").trim();
+      const username = String(input.username ?? "").trim();
+      if (!host || !username) {
+        throw Error("Host and username are required");
+      }
+      const password = input.password !== undefined ? String(input.password) : undefined;
+      const privateKey = input.private_key !== undefined ? String(input.private_key) : undefined;
+      if (!password && !(privateKey && privateKey.trim())) {
+        throw Error("Password or private key is required");
+      }
+      const info = await ssh.manager.connect(userId, {
+        label: String(input.label ?? "").trim() || `${username}@${host}`,
+        host,
+        port: input.port !== undefined ? Number(input.port) : 22,
+        username,
+        password,
+        private_key: privateKey,
+        passphrase: input.passphrase !== undefined ? String(input.passphrase) : undefined,
+        cwd: input.cwd !== undefined && String(input.cwd).trim() ? String(input.cwd).trim() : undefined,
+      });
+      const synced = await syncUserDevices(userId);
+      const device = synced.find((entry) => entry.desktop_instance_id === info.id);
+      if (!device) {
+        throw Error("Failed to register connected SSH device");
+      }
+      return device;
+    },
     onRemove: async (userId, device) => {
       const connId = String(device.desktop_instance_id ?? "").trim();
       if (connId) {
+        remoteSandbox.forget(connId);
         ssh.manager.disconnect(userId, connId);
       }
     },
@@ -530,17 +614,20 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
           workspace_path: String(input.connector_workspace_path ?? input.workspace_path ?? ""),
           run_id: String(input.run_id ?? ""),
           payload: input,
-          requiresApproval: false,
+          requiresApproval: connectorTaskNeedsApproval(input),
         });
       },
       run_command: async (userId, input, device) => {
+        const escalation = sandboxEscalationRequest(input);
+        const requiresApproval = connectorTaskNeedsApproval(input) || Boolean(escalation);
         const task = await connector.createTask(userId, {
           device_id: String(device.id),
           action: "run_command",
           workspace_path: String(input.connector_workspace_path ?? input.workspace_path ?? ""),
           run_id: String(input.run_id ?? ""),
           payload: input,
-          requiresApproval: false,
+          requiresApproval,
+          ...(escalation ? { escalation } : {}),
         });
         return waitForTask(userId, String(task.id));
       },

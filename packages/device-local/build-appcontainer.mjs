@@ -13,7 +13,7 @@ if (all || (process.env.VELOCE_SERVER_NODE_PLATFORM || process.platform) === "wi
   for (const arch of targets) {
     if (!goArch[arch]) throw Error("Unsupported Windows architecture: " + arch);
     execFileSync("go", ["build", "-trimpath", "-o", path.join(output, `appcontainer-${arch}.exe`), "."], {
-      cwd: path.resolve(packageDir, "../../app"),
+      cwd: path.resolve(packageDir, "appcontainer"),
       env: { ...process.env, GOOS: "windows", GOARCH: goArch[arch], CGO_ENABLED: "0" },
       stdio: "inherit",
     });

@@ -96,7 +96,6 @@ const publicAPIPaths = new Set([
 const publicAPIPrefixes = [
   "/api/auth/provider/",
   "/api/auth/callback/",
-  "/api/advanced-chat/connectors/",
 ];
 const assetPattern = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx|css|map|json|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|wasm)$/i;
 

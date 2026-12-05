@@ -3,20 +3,14 @@ import test from "node:test";
 import { apply } from "../dist/index.js";
 
 /**
- * A connector plugin wired to a fake database and one external device: a kind
- * nobody registered a type for, which is what a separate connector program looks
- * like from this side.
+ * A connector plugin wired to an in-memory database so both registered
+ * ConnectorTypes and HTTP routes can be tested directly.
  */
-async function harness({
-  devicestatus = "online",
-  answer = { status: "completed", result: JSON.stringify({ path: "/work/a.txt", content: "hi" }) },
-} = {}) {
+async function harness({ initialDevices = [] } = {}) {
   const tasks = [];
   const created = [];
   const routes = [];
-  const devices = [
-    { id: "dev-1", user_id: 1, name: "desk", kind: "cli", status: devicestatus },
-  ];
+  const devices = initialDevices.map((d) => ({ ...d }));
   let service;
   await apply(
     {
@@ -31,179 +25,237 @@ async function harness({
         dashboard: { addEntry() {} },
         database: {
           async extend() {},
-          async select() {
-            return [];
+          async select(table, where = {}) {
+            const rows = table === "advanced_chat_connector_devices" ? devices : tasks;
+            return rows.filter((row) =>
+              Object.entries(where).every(([k, v]) => row[k] === v),
+            );
           },
           async create(table, values) {
             const row = { ...values };
-            // Keep the status it was created with: the answer below overwrites
-            // the live row, and the test is about what the host asked for.
             created.push({ table, values: { ...values } });
             if (table === "advanced_chat_connector_tasks") tasks.push(row);
             if (table === "advanced_chat_connector_devices") devices.push(row);
             return row;
           },
-          async selectOne(table, where) {
-            if (table === "advanced_chat_connector_devices") {
-              if (where.id)
-                return devices.find(
-                  (device) =>
-                    device.id === where.id &&
-                    (where.user_id === undefined || device.user_id === where.user_id),
-                );
-              // An installation asks for its own row by kind and instance id.
-              return devices.find(
-                (device) =>
-                  device.user_id === where.user_id &&
-                  device.kind === where.kind &&
-                  device.desktop_instance_id === where.desktop_instance_id,
-              );
-            }
-            if (table === "advanced_chat_connector_tasks") {
-              const row = tasks.find(
-                (task) =>
-                  task.id === where.id &&
-                  (where.user_id === undefined || task.user_id === where.user_id),
-              );
-              if (!row) return undefined;
-              // The agent answers between polls, which is the point being tested.
-              if (!row.answered) {
-                row.answered = true;
-                Object.assign(row, answer);
-              }
-              return { ...row };
-            }
-            return undefined;
+          async selectOne(table, where = {}) {
+            const rows = table === "advanced_chat_connector_devices" ? devices : tasks;
+            return rows.find((row) =>
+              Object.entries(where).every(([k, v]) => row[k] === v),
+            );
           },
-          async update(table, where, values) {
-            if (table !== "advanced_chat_connector_devices") return 1;
-            const device = devices.find((entry) => entry.id === where.id && entry.user_id === where.user_id);
-            if (!device) return 0;
-            Object.assign(device, values);
-            return 1;
+          async update(table, where = {}, values = {}) {
+            const rows = table === "advanced_chat_connector_devices" ? devices : tasks;
+            let count = 0;
+            for (const row of rows) {
+              if (Object.entries(where).every(([k, v]) => row[k] === v)) {
+                Object.assign(row, values);
+                count += 1;
+              }
+            }
+            return count;
           },
         },
       },
       route(path) {
-        // Routes are recorded so a test can call one the way the server would.
+        const entry = { path, methods: ["GET"], handler: null };
         const route = {
-          methods: () => route,
+          methods(...methods) {
+            entry.methods = methods.map((m) => m.toUpperCase());
+            return route;
+          },
           action(handler) {
-            routes.push({ path, handler });
+            entry.handler = handler;
+            for (const method of entry.methods) {
+              routes.push({ method, path, handler });
+            }
             return route;
           },
         };
         return route;
       },
     },
-    { maxTaskResultChars: "1000000", maxTaskErrorChars: "100000", taskWaitMs: "1000" },
+    { maxTaskResultChars: "1000000", maxTaskErrorChars: "100000" },
   );
-  const call = async (path, body = {}, userId = 1) => {
-    const route = routes.find((entry) => entry.path === path);
-    if (!route) throw new Error(`no route registered for ${path}`);
+
+  const call = async (method, path, body = {}, userId = 1) => {
+    const route = routes.find(
+      (entry) => entry.method === method.toUpperCase() && entry.path === path,
+    );
+    if (!route) throw new Error(`no route registered for ${method} ${path}`);
     let responded;
-    let status = 200;
-    await route.handler({
+    const session = {
       properties: { user: { id: userId } },
-      status,
+      status: 200,
       async parseRequestBody() {
         return body;
       },
       respond(value) {
         responded = value;
       },
-    });
-    return responded;
+    };
+    await route.handler(session);
+    return { status: session.status, body: responded };
   };
-  return { service, tasks, created, routes, call };
+
+  return { service, tasks, created, devices, routes, call };
 }
 
-test("an action a device serves itself is asked through its queue", async () => {
-  const { service, created } = await harness();
+test("registered ConnectorType action executes via service.execute and returns its result", async () => {
+  const { service, devices } = await harness({
+    initialDevices: [
+      { id: "dev-ssh-1", user_id: 1, name: "prod", kind: "ssh", status: "online" },
+    ],
+  });
+  service.registerType({
+    id: "ssh",
+    label: { zh: "SSH", en: "SSH" },
+    creatable: true,
+    actions: {
+      read_file: (_userId, input, device) => ({
+        device: device.id,
+        path: input.path,
+        content: "hello from ssh",
+      }),
+    },
+  });
+
   const result = await service.execute(1, "read_file", {
-    device_id: "dev-1",
+    device_id: "dev-ssh-1",
     path: "a.txt",
-    workspace_path: "/work",
-    approval_mode: "sandbox",
   });
-  assert.deepEqual(result, { path: "/work/a.txt", content: "hi" });
-  assert.equal(created.length, 1);
-  const task = created[0].values;
-  assert.equal(task.action, "read_file");
-  assert.equal(task.device_id, "dev-1");
-  assert.equal(task.workspace_path, "/work");
-  // Workspace-scoped work never waits for a decision, however the session is set.
-  assert.equal(task.status, "queued");
-  assert.equal(JSON.parse(task.payload).path, "a.txt");
+  assert.deepEqual(result, {
+    device: "dev-ssh-1",
+    path: "a.txt",
+    content: "hello from ssh",
+  });
 });
 
-test("a plain-text answer comes back as text, not as a parse failure", async () => {
-  const { service } = await harness({ answer: { status: "completed", result: "done" } });
-  assert.equal(await service.execute(1, "list_directory", { device_id: "dev-1" }), "done");
-});
+test("unregistered device kind is rejected by execute and pickDirectory instead of queueing", async () => {
+  const { service, created } = await harness({
+    initialDevices: [
+      { id: "dev-legacy", user_id: 1, name: "old-cli", kind: "cli", status: "online" },
+    ],
+  });
 
-test("a command only waits when the session says the assistant decides", async () => {
-  const { service, created } = await harness({ answer: { status: "completed", result: "ok" } });
-  await service.execute(1, "run_command", {
-    device_id: "dev-1",
-    command: "ls",
-    approval_mode: "sandbox",
-    workspace_path: "/work",
-  });
-  await service.execute(1, "run_command", {
-    device_id: "dev-1",
-    command: "ls",
-    approval_mode: "assistant",
-    workspace_path: "/work",
-  });
-  assert.deepEqual(
-    created.map((entry) => entry.values.status),
-    ["queued", "pending_approval"],
-  );
-});
-
-test("a rejected task surfaces the device's reason", async () => {
-  const { service } = await harness({
-    answer: { status: "rejected", error_message: "denied by the approval assistant" },
-  });
   await assert.rejects(
-    service.execute(1, "run_command", { device_id: "dev-1", command: "ls", approval_mode: "assistant" }),
-    /denied by the approval assistant/,
+    service.execute(1, "read_file", { device_id: "dev-legacy", path: "a.txt" }),
+    /not registered/,
   );
-});
-
-test("an offline device fails at once instead of hanging the call", async () => {
-  const { service, created } = await harness({ devicestatus: "offline" });
   await assert.rejects(
-    service.execute(1, "read_file", { device_id: "dev-1", path: "a.txt", workspace_path: "/work" }),
-    /offline/,
+    service.pickDirectory(1, "dev-legacy", {}),
+    /not registered/,
   );
   assert.equal(created.length, 0);
 });
 
-test("a desktop installation keeps one device row and gets a fresh token", async () => {
-  const { call, created } = await harness();
-  const input = {
-    name: "workstation",
-    kind: "desktop",
-    desktop_instance_id: "install-1",
-    hostname: "workstation",
-    os: "linux",
-    arch: "x64",
-    version: "0.1.0",
-  };
-  const first = await call("/api/user/advanced-chat/devices/token", input);
-  assert.equal(first.kind, "desktop");
-  assert.equal(first.desktop_instance_id, "install-1");
-  assert.ok(first.token);
-  const devices = created.filter((entry) => entry.table === "advanced_chat_connector_devices");
-  assert.equal(devices.length, 1);
+test("GET /api/user/advanced-chat/devices only returns devices whose kind is registered", async () => {
+  const { service, call } = await harness({
+    initialDevices: [
+      { id: "dev-cli", user_id: 1, name: "legacy-cli", kind: "cli", status: "online" },
+      { id: "dev-desktop", user_id: 1, name: "legacy-desktop", kind: "desktop", status: "online" },
+      { id: "dev-ssh", user_id: 1, name: "prod-ssh", kind: "ssh", status: "online" },
+    ],
+  });
+  service.registerType({
+    id: "ssh",
+    label: { zh: "SSH", en: "SSH" },
+    creatable: true,
+  });
 
-  // The same installation asks again: the row is reused and only its token
-  // changes, so restarting the app does not pile up devices in the list.
-  const second = await call("/api/user/advanced-chat/devices/token", input);
-  assert.notEqual(second.token, first.token);
-  assert.equal(created.filter((entry) => entry.table === "advanced_chat_connector_devices").length, 1);
+  const res = await call("GET", "/api/user/advanced-chat/devices");
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].id, "dev-ssh");
+  assert.equal(res.body[0].kind, "ssh");
+});
+
+test("POST /api/user/advanced-chat/devices enforces registered creatable device types", async () => {
+  const { service, devices, call } = await harness();
+  service.registerType({
+    id: "local",
+    label: { zh: "本机", en: "Local" },
+    autoConnect: true,
+    creatable: false,
+  });
+  service.registerType({
+    id: "ssh",
+    label: { zh: "SSH 远程主机", en: "SSH Remote Host" },
+    creatable: true,
+    async createDevice(userId, input) {
+      const device = {
+        id: "sshdev_new",
+        user_id: userId,
+        name: `${input.label || input.host} (SSH)`,
+        kind: "ssh",
+        status: "online",
+      };
+      devices.push(device);
+      return device;
+    },
+  });
+
+  const missingKind = await call("POST", "/api/user/advanced-chat/devices", {});
+  assert.equal(missingKind.status, 400);
+  assert.match(missingKind.body.error, /required/i);
+
+  const unregistered = await call("POST", "/api/user/advanced-chat/devices", { kind: "cli" });
+  assert.equal(unregistered.status, 400);
+  assert.match(unregistered.body.error, /not registered/i);
+
+  const nonCreatable = await call("POST", "/api/user/advanced-chat/devices", { kind: "local" });
+  assert.equal(nonCreatable.status, 400);
+  assert.match(nonCreatable.body.error, /cannot be added/i);
+
+  const ok = await call("POST", "/api/user/advanced-chat/devices", {
+    kind: "ssh",
+    host: "10.0.0.5",
+    label: "box",
+  });
+  assert.equal(ok.status, 201);
+  assert.equal(ok.body.id, "sshdev_new");
+  assert.equal(ok.body.kind, "ssh");
+  assert.equal(ok.body.online, true);
+});
+
+test("GET /api/user/advanced-chat/connector-types defaults creatable to false", async () => {
+  const { service, call } = await harness();
+  service.registerType({
+    id: "local",
+    label: { zh: "本机", en: "Local" },
+    autoConnect: true,
+  });
+  service.registerType({
+    id: "ssh",
+    label: { zh: "SSH", en: "SSH" },
+    creatable: true,
+  });
+
+  const res = await call("GET", "/api/user/advanced-chat/connector-types");
+  assert.equal(res.status, 200);
+  assert.deepEqual(
+    res.body.map((t) => ({ id: t.id, creatable: t.creatable })),
+    [
+      { id: "local", creatable: false },
+      { id: "ssh", creatable: true },
+    ],
+  );
+});
+
+test("legacy app-connector token and polling routes are removed", async () => {
+  const { routes } = await harness();
+  const paths = new Set(routes.map((r) => `${r.method} ${r.path}`));
+  for (const removed of [
+    "POST /api/user/advanced-chat/devices/token",
+    "POST /api/user/advanced-chat/devices/:id/token",
+    "POST /api/user/advanced-chat/desktop/connector/ensure",
+    "POST /api/advanced-chat/connectors/register",
+    "POST /api/advanced-chat/connectors/heartbeat",
+    "GET /api/advanced-chat/connectors/tasks/next",
+    "POST /api/advanced-chat/connectors/tasks/:id/result",
+  ]) {
+    assert.equal(paths.has(removed), false, `${removed} should not be registered`);
+  }
 });
 
 test("with no device to ask the seam still reports what it cannot serve", async () => {

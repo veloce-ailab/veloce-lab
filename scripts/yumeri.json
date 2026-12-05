@@ -220,7 +220,6 @@
     "@velocelab/advanced-chat": {
       "module": "@velocelab/advanced-chat",
       "config": {
-        "connectorOnlineWindowSeconds": "60",
         "retryAttempts": 3,
         "assistantRetryAttempts": 10,
         "retryDelayMs": 500,
@@ -261,10 +260,6 @@
     },
     "@velocelab/connector": {
       "module": "@velocelab/connector",
-      "config": {}
-    },
-    "@velocelab/sandbox": {
-      "module": "@velocelab/sandbox",
       "config": {}
     },
     "@velocelab/device-local": {

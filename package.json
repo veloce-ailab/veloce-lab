@@ -13,7 +13,7 @@
   },
   "scripts": {
     "build": "yarn workspaces foreach -Apt run build",
-    "dev": "node packages/sandbox/build-appcontainer.mjs && cross-env NODE_ENV=development yumeri --import @hirarijs/loader/import start --auto-install --override yumeri.override.json",
+    "dev": "node packages/device-local/build-appcontainer.mjs && cross-env NODE_ENV=development yumeri --import @hirarijs/loader/import start --auto-install --override yumeri.override.json",
     "start": "cross-env NODE_ENV=production yumeri start --auto-install --override yumeri.override.json"
   },
   "dependencies": {

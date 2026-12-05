@@ -8,6 +8,7 @@ export interface ConversationToolCall {
   status: string;
   arguments?: Record<string, unknown>;
   result?: string;
+  error?: string;
 }
 
 export interface ConversationOperation {
@@ -53,10 +54,12 @@ export function mergeConversationTools(current: ConversationToolCall[], incoming
     if (index < 0) result.push(call);
     else {
       const previous = result[index];
+      const mergedError = call.error === undefined ? previous.error : call.error;
       result[index] = {
         ...previous, ...call,
         arguments: call.arguments ? { ...previous.arguments, ...call.arguments } : previous.arguments,
         result: call.result === undefined ? previous.result : call.result,
+        ...(mergedError !== undefined ? { error: mergedError } : {}),
       };
     }
   }
@@ -110,6 +113,7 @@ export function toolCallToOperation(call: ConversationToolCall): ConversationOpe
       arguments: call.arguments ?? {},
     },
     ...(call.result !== undefined ? { output: { name: call.name, result: call.result } } : {}),
+    ...(call.error ? { error: call.error } : {}),
   };
 }
 

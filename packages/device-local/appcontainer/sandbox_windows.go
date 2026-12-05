@@ -36,13 +36,6 @@ var (
 	deriveAppContainerSid     = userenv.NewProc("DeriveAppContainerSidFromAppContainerName")
 )
 
-func defaultSandboxBackend() string {
-	if appContainerAvailable() {
-		return "appcontainer"
-	}
-	return "portable-copy"
-}
-
 func appContainerAvailable() bool {
 	return createAppContainerProfile.Find() == nil && deriveAppContainerSid.Find() == nil
 }

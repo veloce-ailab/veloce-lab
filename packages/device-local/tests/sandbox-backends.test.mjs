@@ -10,7 +10,7 @@ import {
   seatbeltProfile,
   shellFor,
   staticLaunchers,
-} from "../dist/backends.js";
+} from "../dist/sandbox/backends.js";
 
 const layout = {
   workspace: "/work/app",

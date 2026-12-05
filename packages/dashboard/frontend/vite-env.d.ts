@@ -49,10 +49,6 @@ interface Window {
     setTitleBarTheme: (theme: "light" | "dark") => Promise<{ ok: boolean }>
     checkDesktopUpdate: () => Promise<DesktopUpdateResult>
     installPreparedDesktopUpdate: () => Promise<{ ok: boolean; message: string }>
-      serverURL: string
-      token: string
-      mode: "platform"
-    }) => Promise<{ ok: boolean; message: string; version: string }>
     onBuiltinServerStatus: (callback: (status: BuiltinServerStatus) => void) => () => void
     onConnectorApprovalDecision: (callback: (input: { taskID: string; approved: boolean }) => void) => () => void
   }

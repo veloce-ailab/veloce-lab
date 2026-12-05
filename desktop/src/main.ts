@@ -1003,20 +1003,6 @@ function escapeToastXML(value: string) {
 
 
 
-/**
- * Starts the connector for the desktop app's own server.
- *
- * The page does the part that needs credentials — it asks the server for a
- * device token of kind `desktop` — and hands the token here; the shell only
- * supervises the process. Nothing in this path assumes an authentication plugin:
- * a server without one answers the same request.
- */
-
-
-
-
-
-
 async function chooseDesktopFolder(initialPath: unknown) {
   const defaultPath = typeof initialPath === "string" && initialPath.trim() ? initialPath.trim() : undefined
   const options = {

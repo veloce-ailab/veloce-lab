@@ -6,7 +6,7 @@ It does not bundle a frontend. On start it launches the Yumeri server that ships
 with it (from `resources/server`), and every window then loads that server's own
 dashboard — the same panel a browser would get from the same server, plugins
 included. So the shell owns only what a browser cannot: the window, the tray, OS
-notifications, the connector process and the update check, exposed to the page
+notifications, and the update check, exposed to the page
 through `window.veloceDesktop`.
 
 Consequences worth knowing:
@@ -72,7 +72,7 @@ the window.
 
 | What | Where |
 |---|---|
-| Settings (proxy, connector path, developer mode) | `<userData>/desktop-settings.json` |
+| Settings (proxy, builtin server path, developer mode) | `<userData>/desktop-settings.json` |
 | Server enable flag and port | `<userData>/desktop-server.json` |
 | Generated server config | `<userData>/desktop-server/yumeri.json` |
 | Server database, data root, log | `<userData>/desktop-server/{veloce.db,data/server.log}` |
@@ -103,8 +103,8 @@ A release build only talks to the server it started. Settings → *Developer mod
 allows another server instead:
 
 - it is off by default and enabling it asks for confirmation, because a page
-  served by another machine gets this app's abilities (opening files, starting a
-  connector, showing notifications);
+  served by another machine gets this app's abilities (opening files, showing
+  notifications);
 - the shell pins that one origin: navigation elsewhere is handed to the system
   browser, and every IPC call checks the origin of the frame that made it;
 - the window title says *external server* for as long as it is in use.
@@ -123,8 +123,6 @@ of the types lives in `packages/dashboard/frontend/vite-env.d.ts`. Notably:
 
 - Desktop updates: the check button reports "not available" and the installer
   path is still there, but nothing is fetched (`desktopUpdateCheckEnabled`).
-- The bundled connector is built by `scripts/build-runtimes.mjs` (needs Go); the
-  built-in server does not start one on its own.
 
 ## Special thanks
 

@@ -119,10 +119,8 @@ yumeri -c yumeri.json
 ## 仓库结构
 
 ```text
-app/         Go 侧工具与平台辅助代码
 packages/    Yumeri 核心包、插件与适配器
 desktop/     桌面端应用
-mobile/      移动端应用
 scripts/     配置模板与辅助脚本
 data/        运行时数据、文件与记忆
 ```

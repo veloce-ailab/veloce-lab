@@ -154,6 +154,9 @@ function GenericToolDetail({ operation, language, open }: DashboardOperationDeta
           <div className="rounded bg-muted px-3 py-2 text-xs text-muted-foreground">{zh ? "无返回内容" : "Empty response"}</div>
         )}
       </div>
+      {operation.error && (
+        <div className="mt-2 rounded bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">{operation.error}</div>
+      )}
     </Collapse>
   )
 }

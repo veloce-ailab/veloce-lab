@@ -20,12 +20,12 @@ const run = promisify(execFile);
 const COMPILE_TIMEOUT_MS = 60_000;
 
 /**
- * The launcher source. It sits at the package root, one level above both
- * `src/landlock.ts` and the compiled `dist/landlock.js`, so the same relative
+ * The launcher source. It sits at the package root, two levels above both
+ * `src/sandbox/landlock.ts` and `dist/sandbox/landlock.js`, so the same relative
  * lookup works whether the plugin was loaded from source or from a build.
  */
 export function landlockSourcePath(): string {
-  return fileURLToPath(new URL("../landlock-exec.c", import.meta.url));
+  return fileURLToPath(new URL("../../landlock-exec.c", import.meta.url));
 }
 
 const isExecutable = (candidate: string): boolean => {

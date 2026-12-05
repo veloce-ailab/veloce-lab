@@ -1,13 +1,14 @@
 import { useState } from "react"
-import { KeyRound, Loader2, Lock, Plus, Server } from "lucide-react"
+import { KeyRound, Loader2, Lock, Plus } from "lucide-react"
 import { api } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { useToast } from "@/components/ui/toast"
 
 type AddDeviceSlotProps = {
+  connectorTypes?: Array<{ id?: string; creatable?: boolean }>
+  selectedTypeId?: string
   refreshDevices?: () => Promise<unknown> | void
 }
 
@@ -17,7 +18,7 @@ function apiErrorMessage(err: unknown, fallback: string): string {
 }
 
 export default function SshDeviceAddCard(props: Record<string, unknown>) {
-  const { refreshDevices } = props as AddDeviceSlotProps
+  const { connectorTypes, selectedTypeId, refreshDevices } = props as AddDeviceSlotProps
   const { language } = useI18n()
   const { success, error } = useToast()
   const zh = language === "zh"
@@ -32,6 +33,13 @@ export default function SshDeviceAddCard(props: Record<string, unknown>) {
   const [passphrase, setPassphrase] = useState("")
   const [cwd, setCwd] = useState("")
   const [connecting, setConnecting] = useState(false)
+
+  if (Array.isArray(connectorTypes) && !connectorTypes.some((type) => type?.id === "ssh" && type?.creatable === true)) {
+    return null
+  }
+  if (typeof selectedTypeId === "string" && selectedTypeId && selectedTypeId !== "ssh") {
+    return null
+  }
 
   const handleConnect = async () => {
     const trimmedHost = host.trim()
@@ -51,7 +59,8 @@ export default function SshDeviceAddCard(props: Record<string, unknown>) {
 
     setConnecting(true)
     try {
-      await api.post("/user/ssh/connect", {
+      await api.post("/user/advanced-chat/devices", {
+        kind: "ssh",
         label: label.trim() || `${trimmedUser}@${trimmedHost}`,
         host: trimmedHost,
         port: Number(port) || 22,
@@ -75,14 +84,7 @@ export default function SshDeviceAddCard(props: Record<string, unknown>) {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Server size={18} />
-          {zh ? "添加 SSH 远程设备" : "Add SSH Remote Device"}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <div className="space-y-4">
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           <label className="space-y-1 text-sm">
             <span className="font-medium">{zh ? "设备名称（可选）" : "Device name (optional)"}</span>
@@ -217,7 +219,6 @@ export default function SshDeviceAddCard(props: Record<string, unknown>) {
             </div>
           </div>
         )}
-      </CardContent>
-    </Card>
+    </div>
   )
 }

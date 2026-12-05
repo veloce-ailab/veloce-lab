@@ -19,7 +19,8 @@ import {
   sandboxEscalation,
   sandboxEscalationRequest,
 } from "@velocelab/connector";
-import type { SandboxService } from "@velocelab/sandbox";
+import { Sandbox, type SandboxService } from "./sandbox/index.js";
+export * from "./sandbox/index.js";
 import type {
   ConnectorDeviceRecord,
   ConnectorService,
@@ -76,21 +77,31 @@ async function openLocalPath(input: Record<string, unknown>, kind: "file-manager
 }
 
 // `advanced-chat` owns the device and task tables, so it has to have run first.
-export const depend = ["database", "advanced-chat", "connector", "sandbox"];
+export const depend = ["database", "advanced-chat", "connector"];
 export const provide = ["device-local"];
-export interface LocalDeviceConfig { commandWaitMs: string; allowCommandExecution: boolean; allowFileWrite: boolean; allowMcpProcesses: boolean; adminOnly: boolean; }
+export interface LocalDeviceConfig {
+  commandWaitMs: string;
+  allowCommandExecution: boolean;
+  allowFileWrite: boolean;
+  allowMcpProcesses: boolean;
+  adminOnly: boolean;
+  allowUnsandboxedCommands: boolean;
+  sandboxWritablePaths: string;
+}
 export const config: Schema<LocalDeviceConfig> = Schema.object({
   commandWaitMs: Schema.string("Maximum time waiting for a local command").key("device-local.config.commandWaitMs").default("60000"),
   allowCommandExecution: Schema.boolean("Allow local command execution").key("device-local.config.allowCommandExecution").default(true),
   allowFileWrite: Schema.boolean("Allow local file writes").key("device-local.config.allowFileWrite").default(true),
   allowMcpProcesses: Schema.boolean("Allow local MCP processes").key("device-local.config.allowMcpProcesses").default(true),
   adminOnly: Schema.boolean("Restrict local host connector to administrators").key("device-local.config.adminOnly").default(true),
+  allowUnsandboxedCommands: Schema.boolean("Run local commands unconfined on hosts that provide no kernel sandbox").key("device-local.config.allowUnsandboxedCommands").default(false),
+  sandboxWritablePaths: Schema.string("Extra directories a confined local command may write, one absolute path per line").key("device-local.config.sandboxWritablePaths").default(""),
 });
 /** The connector type id, which is also the device's `kind`. */
 export const LOCAL_TYPE = "local";
 declare module "yumeri" {
   interface Components {
-    "device-local": { type(): ConnectorType };
+    "device-local": { type(): ConnectorType; sandbox: SandboxService };
   }
 }
 
@@ -168,9 +179,14 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
   });
   const db = ctx.component.database as Database;
   const connector = ctx.component.connector as ConnectorService;
-  // Confinement is the sandbox plugin's business; this connector only decides
-  // that a session asked for it.
-  const sandbox = ctx.component.sandbox as SandboxService;
+  // Confinement is owned by device-local's built-in Sandbox.
+  const sandbox = new Sandbox({
+    writableRoots: String(cfg.sandboxWritablePaths ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean),
+    allowUnsandboxed: cfg.allowUnsandboxedCommands === true,
+  });
   const mcp = new LocalMCPManager();
   ctx.affect(() => mcp.dispose());
   const terminals = new LocalTerminalManager();
@@ -486,7 +502,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
     runTask,
   };
   connector.registerType(type);
-  ctx.registerComponent("device-local", { type: () => type });
+  ctx.registerComponent("device-local", { type: () => type, sandbox });
 
   /**
    * Tasks queued by the chat runtime go straight into the table, and this

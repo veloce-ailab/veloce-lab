@@ -4,9 +4,9 @@ import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/prom
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { chmodSync } from "node:fs";
-import { Sandbox } from "../dist/service.js";
-import { landlockLauncher } from "../dist/landlock.js";
-import { findExecutable } from "../dist/backends.js";
+import { Sandbox } from "../dist/sandbox/service.js";
+import { landlockLauncher } from "../dist/sandbox/landlock.js";
+import { findExecutable } from "../dist/sandbox/backends.js";
 
 async function workspace(prefix = "vl-sbx-") {
   return await mkdtemp(path.join(tmpdir(), prefix));

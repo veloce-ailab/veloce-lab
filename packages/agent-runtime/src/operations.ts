@@ -1,5 +1,49 @@
 import { randomUUID } from "node:crypto";
 
+const ERROR_TEXT_FIELDS = ["error", "error_message", "stderr", "message", "reason", "output"] as const;
+
+function firstErrorField(record: Record<string, unknown>): string | undefined {
+  for (const key of ERROR_TEXT_FIELDS) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts a human-readable error message from any thrown or returned value.
+ */
+export function formatErrorMessage(error: unknown, fallback = "Unknown error"): string {
+  if (error instanceof Error) {
+    const msg = error.message.trim();
+    if (msg) return msg;
+    if ("cause" in error && error.cause !== undefined) {
+      const causeMsg = formatErrorMessage(error.cause, "");
+      if (causeMsg) return causeMsg;
+    }
+    return error.name?.trim() || fallback;
+  }
+  if (typeof error === "string") {
+    return error.trim() || fallback;
+  }
+  if (error && typeof error === "object") {
+    const extracted = firstErrorField(error as Record<string, unknown>);
+    if (extracted) return extracted;
+    try {
+      const json = JSON.stringify(error);
+      if (json && json !== "{}") return json;
+    } catch {
+      /* ignore non-serializable objects */
+    }
+    return fallback;
+  }
+  if (error === undefined || error === null) return fallback;
+  const text = String(error).trim();
+  return text || fallback;
+}
+
 /**
  * Who initiated an operation. Open string union so external integrations
  * and plugins can tag custom origins without editing core types.
@@ -144,6 +188,9 @@ export abstract class Operation<TInput = unknown, TOutput = unknown> {
   /** Optional hook to derive a non-default settled status from the output. */
   resolveStatus?(_output: TOutput): OperationStatus;
 
+  /** Optional hook to extract a concrete error description from a failed/cancelled output. */
+  resolveError?(_output: TOutput): string | undefined;
+
   /**
    * Optional hook describing whether and how this operation's outcome should
    * be appended to the model conversation for the next round.
@@ -245,12 +292,45 @@ export class ToolCallOperation extends Operation<ToolCallOperationInput, ToolCal
     return "completed";
   }
 
+  resolveError(output: ToolCallOperationOutput): string | undefined {
+    if (typeof output?.error === "string" && output.error.trim()) {
+      return output.error.trim();
+    }
+    let payload: unknown =
+      output?.raw && typeof output.raw === "object" && !Array.isArray(output.raw)
+        ? output.raw
+        : undefined;
+    if (!payload && typeof output?.result === "string" && output.result) {
+      try {
+        const parsed = JSON.parse(output.result);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          payload = parsed;
+        }
+      } catch {
+        /* plain text result */
+      }
+    }
+    if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+      const record = payload as Record<string, unknown>;
+      const extracted = firstErrorField(record);
+      if (extracted) return extracted;
+      if (record.status === "rejected") return "Tool call was rejected";
+      if (record.status === "failed") return 'Tool returned status "failed" without error details';
+    }
+    return undefined;
+  }
+
   toModelFeedback(output: ToolCallOperationOutput, error?: string): ModelFeedback {
+    const resolvedError =
+      (typeof error === "string" && error.trim() ? error.trim() : undefined) ||
+      (typeof output?.error === "string" && output.error.trim() ? output.error.trim() : undefined) ||
+      (output ? this.resolveError(output) : undefined) ||
+      "Unknown tool execution error";
     return {
       kind: "tool_result",
       toolCallId: this.id,
       name: this.input.name,
-      content: output?.result ?? JSON.stringify({ error: error ?? output?.error ?? "tool execution failed" }),
+      content: output?.result ?? JSON.stringify({ error: resolvedError }),
     };
   }
 }

@@ -95,10 +95,8 @@ options still need to be defined in `yumeri.json`.
 ## Repository Structure
 
 ```text
-app/         Go-side tools and platform helpers
 packages/    Yumeri core packages, plugins and adapters
 desktop/     Desktop application
-mobile/      Mobile application
 scripts/     Configuration templates and helper scripts
 data/        Runtime data, files and memories
 ```

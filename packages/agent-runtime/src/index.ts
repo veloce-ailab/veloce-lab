@@ -7,6 +7,7 @@ import {
   ReasoningOperation,
   ToolCallOperation,
   createOperationRegistry,
+  formatErrorMessage,
   type ContextInjectOperationInput,
   type JobOutputOperationInput,
   type ModelFeedback,
@@ -31,6 +32,7 @@ export {
   ReasoningOperation,
   ToolCallOperation,
   createOperationRegistry,
+  formatErrorMessage,
 };
 export type {
   ContextInjectOperationInput,
@@ -221,18 +223,23 @@ export function apply(ctx: Context) {
       }
       const output = await op.execute({ ...opCtx, emitUpdate });
       const status = op.resolveStatus ? op.resolveStatus(output) : "completed";
+      const resolvedError =
+        status === "failed" || status === "cancelled"
+          ? op.resolveError?.(output)
+          : undefined;
       current = op.toSnapshot({
         ...current,
         round: opCtx.round,
         createdAt,
         status,
         output,
+        ...(resolvedError ? { error: resolvedError } : {}),
       });
       await onUpdate?.(current, "settled");
-      const feedback = op.toModelFeedback ? op.toModelFeedback(output) : null;
+      const feedback = op.toModelFeedback ? op.toModelFeedback(output, resolvedError) : null;
       return { snapshot: current, feedback };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatErrorMessage(error, "Tool execution threw an unknown error");
       current = op.toSnapshot({
         ...current,
         round: opCtx.round,
@@ -395,24 +402,35 @@ export function apply(ctx: Context) {
             (snap, phase) => emitOperation(snap, phase, round),
           );
           const output = snapshot.output as ToolCallOperationOutput | undefined;
-          const result: AgentToolCallResult =
-            snapshot.status === "failed" || snapshot.status === "cancelled"
-              ? {
-                  id,
-                  round,
-                  name,
-                  status: "error",
-                  arguments: args,
-                  error: snapshot.error ?? "tool execution failed",
-                }
-              : {
-                  id,
-                  round,
-                  name,
-                  status: "ok",
-                  arguments: args,
-                  result: output?.result ?? JSON.stringify(output ?? null),
-                };
+          const isFailed = snapshot.status === "failed" || snapshot.status === "cancelled";
+          const resolvedError = isFailed
+            ? (
+                snapshot.error ||
+                output?.error ||
+                (output ? op.resolveError?.(output) : undefined) ||
+                (snapshot.status === "cancelled"
+                  ? "tool execution cancelled"
+                  : `tool "${name}" failed without error details`)
+              )
+            : undefined;
+          const result: AgentToolCallResult = isFailed
+            ? {
+                id,
+                round,
+                name,
+                status: "error",
+                arguments: args,
+                ...(output?.result !== undefined ? { result: output.result } : {}),
+                error: resolvedError,
+              }
+            : {
+                id,
+                round,
+                name,
+                status: "ok",
+                arguments: args,
+                result: output?.result ?? JSON.stringify(output ?? null),
+              };
           calls.push(result);
           await input.onToolCall?.(result, "settled", round);
         }

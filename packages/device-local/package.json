@@ -6,14 +6,22 @@
   "dev": "src/index.ts",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "../../node_modules/.bin/tsc -p tsconfig.json"
+    "build": "node build-appcontainer.mjs && ../../node_modules/.bin/tsc -p tsconfig.json",
+    "prepack": "node build-appcontainer.mjs --all"
   },
   "dependencies": {
     "@velocelab/connector": "^0.1.3",
-    "@velocelab/sandbox": "^0.1.0",
     "node-pty": "^1.1.0"
   },
   "peerDependencies": {
     "yumeri": "^3.0.0"
-  }
+  },
+  "files": [
+    "dist",
+    "src",
+    "appcontainer",
+    "landlock-exec.c",
+    "pick-folder.cs",
+    "pick-folder.ps1"
+  ]
 }

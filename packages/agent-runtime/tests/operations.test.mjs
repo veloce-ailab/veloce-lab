@@ -133,3 +133,58 @@ test("runTurn executes adapter-emitted reasoning and externally injected operati
   assert.equal(modelRequests.length, 1);
   assert.equal(modelRequests[0].at(-1).content, "Typecheck passed (from the previous job).");
 });
+
+test("dispatchOperation captures concrete error from failed/rejected tool payloads and thrown objects/causes", async () => {
+  const runtime = createRuntime();
+
+  const failedOut = {
+    task_id: "t1",
+    status: "failed",
+    output: "$ npm test\nexit code: 1\nFAIL",
+    error: "exit code 1",
+  };
+  const failedRes = await runtime.dispatchOperation(
+    { id: "op-fail", type: "tool_call", source: "model", input: { name: "run_command", arguments: {} } },
+    {
+      round: 1,
+      tools: [{ name: "run_command", execute: async () => failedOut }],
+      executeTool: async (tool, args) => tool.execute(args),
+    },
+  );
+  assert.equal(failedRes.snapshot.status, "failed");
+  assert.equal(failedRes.snapshot.error, "exit code 1");
+  assert.deepEqual(JSON.parse(failedRes.feedback.content), failedOut);
+
+  const rejectedRes = await runtime.dispatchOperation(
+    { id: "op-rej", type: "tool_call", source: "model", input: { name: "run_command", arguments: {} } },
+    {
+      round: 1,
+      tools: [{ name: "run_command", execute: async () => ({ status: "rejected", reason: "User rejected" }) }],
+      executeTool: async (tool, args) => tool.execute(args),
+    },
+  );
+  assert.equal(rejectedRes.snapshot.status, "failed");
+  assert.equal(rejectedRes.snapshot.error, "User rejected");
+
+  const thrownObjRes = await runtime.dispatchOperation(
+    { id: "op-throw-obj", type: "tool_call", source: "model", input: { name: "run_command", arguments: {} } },
+    {
+      round: 1,
+      tools: [{ name: "run_command", execute: async () => { throw { error_message: "EACCES: permission denied" }; } }],
+      executeTool: async (tool, args) => tool.execute(args),
+    },
+  );
+  assert.equal(thrownObjRes.snapshot.status, "failed");
+  assert.equal(thrownObjRes.snapshot.error, "EACCES: permission denied");
+
+  const thrownCauseRes = await runtime.dispatchOperation(
+    { id: "op-throw-cause", type: "tool_call", source: "model", input: { name: "run_command", arguments: {} } },
+    {
+      round: 1,
+      tools: [{ name: "run_command", execute: async () => { throw new Error("", { cause: new Error("ECONNREFUSED") }); } }],
+      executeTool: async (tool, args) => tool.execute(args),
+    },
+  );
+  assert.equal(thrownCauseRes.snapshot.status, "failed");
+  assert.equal(thrownCauseRes.snapshot.error, "ECONNREFUSED");
+});

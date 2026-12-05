@@ -8,7 +8,7 @@
 //   is confined to `workspace_path` when one is given, so a path coming from a
 //   model or a stale session cannot reach outside the folder the user picked;
 // - running a command is confined by the kernel instead, through
-//   `@velocelab/sandbox`: `runCommand` below is the unconfined path a sandbox-mode
+//   `./sandbox`: `runCommand` below is the unconfined path a sandbox-mode
 //   session never takes.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -326,7 +326,7 @@ export interface CommandResult {
  * This is the one action that can do anything on this machine, so it is only
  * reached for a task that was approved, or for a session with full access. A
  * session in sandbox mode does not come through here at all: its commands run
- * under `@velocelab/sandbox`, which holds the workspace boundary in the kernel.
+ * under `device-local`'s built-in sandbox (`./sandbox`), which holds the workspace boundary in the kernel.
  * A non-zero exit is a result rather than a failure — the whole point of the
  * tool is showing the model what the command printed.
  */

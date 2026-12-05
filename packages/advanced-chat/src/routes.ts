@@ -30,74 +30,21 @@ export function registerAdvancedChatRoutes(
     action: string,
     payload: Record<string, unknown>,
   ) => {
-    // Host-provided connectors answer PTY I/O in-process. External agents use
-    // the task queue below; neither path waits behind ordinary command tasks.
+    const connector = ctx.getComponent("connector") as {
+      execute(userId: number, action: string, input: Record<string, unknown>): Promise<unknown>;
+    } | undefined;
+    if (!connector) {
+      session.status = 502;
+      session.respond({ error: "Connector service is not available" }, "json");
+      return;
+    }
     try {
-      const connector = ctx.getComponent("connector") as {
-        execute(userId: number, action: string, input: Record<string, unknown>): Promise<unknown>;
-      } | undefined;
-      if (connector) {
-        const result = await connector.execute(userId, action, { ...payload, device_id: deviceId.trim() });
-        session.respond(result, "json");
-        return;
-      }
+      const result = await connector.execute(userId, action, { ...payload, device_id: deviceId.trim() });
+      session.respond(result, "json");
     } catch (error) {
-      if (!(error instanceof Error) || !error.message.startsWith("No connector runtime serves the action")) {
-        session.status = 502;
-        session.respond({ error: error instanceof Error ? error.message : String(error) }, "json");
-        return;
-      }
+      session.status = 502;
+      session.respond({ error: error instanceof Error ? error.message : String(error) }, "json");
     }
-    const task = await service.createConnectorTask(
-      userId,
-      deviceId.trim(),
-      action,
-      payload,
-    );
-    const deadline = Date.now() + 25_000;
-    while (Date.now() < deadline) {
-      const current: any = await db.selectOne("advanced_chat_connector_tasks", {
-        id: task.id,
-        user_id: userId,
-      });
-      if (current?.status === "completed") {
-        try {
-          session.respond(JSON.parse(String(current.result || "{}")), "json");
-        } catch {
-          session.status = 502;
-          session.respond(
-            { error: "Invalid connector terminal response" },
-            "json",
-          );
-        }
-        return;
-      }
-      if (current?.status === "failed") {
-        session.status = 502;
-        session.respond(
-          {
-            error: String(
-              current.error_message || "Connector terminal task failed",
-            ),
-          },
-          "json",
-        );
-        return;
-      }
-      await new Promise((resolve) => ctx.setTimeout(resolve, 150));
-    }
-    await db.update(
-      "advanced_chat_connector_tasks",
-      { id: task.id, user_id: userId },
-      {
-        status: "failed",
-        error_message: "Connector terminal task timed out",
-        finished_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      },
-    );
-    session.status = 502;
-    session.respond({ error: "Connector terminal task timed out" }, "json");
   };
   const terminalDevice = async (session: Session, value: unknown) => {
     const current = await user(session);

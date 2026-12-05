@@ -8,12 +8,11 @@ export { McpClient } from "./client.js";
 import { ensureTables } from "./tables.js";
 export const depend = ["dashboard", "advanced-chat", "database"];
 export const provide = ["mcp"];
-export interface McpConfig { allowPrivateNetworkTargets: boolean; requestTimeoutMs: string; maxResponseBytes: string; connectorWaitMs: string; maxToolsPerServer: string; }
+export interface McpConfig { allowPrivateNetworkTargets: boolean; requestTimeoutMs: string; maxResponseBytes: string; maxToolsPerServer: string; }
 export const config: Schema<McpConfig> = Schema.object({
   allowPrivateNetworkTargets: Schema.boolean("Allow private network MCP targets").key("mcp.config.allowPrivateNetworkTargets").default(false),
   requestTimeoutMs: Schema.string("MCP request timeout milliseconds").key("mcp.config.requestTimeoutMs").default("30000"),
   maxResponseBytes: Schema.string("Maximum MCP response bytes").key("mcp.config.maxResponseBytes").default("4194304"),
-  connectorWaitMs: Schema.string("Connector MCP wait milliseconds").key("mcp.config.connectorWaitMs").default("30000"),
   maxToolsPerServer: Schema.string("Maximum tools per MCP server").key("mcp.config.maxToolsPerServer").default("100"),
 });
 export interface McpServer {
@@ -111,14 +110,17 @@ export async function apply(ctx: Context, cfg: McpConfig) {
           config.device_id ?? config.connector_device_id ?? "",
         );
         if (!deviceId) throw Error("Connector MCP server requires a device");
-        const chat = ctx.component["advanced-chat"];
-        const task = await chat.createConnectorTask(
+        const connector = ctx.getComponent("connector") as {
+          execute(userId: number, action: string, input: Record<string, unknown>): Promise<unknown>;
+        } | undefined;
+        if (!connector) throw Error("Connector service is not available");
+        return connector.execute(
           context.userId,
-          deviceId,
           String(value.method) === "tools/list"
             ? "mcp_list_tools"
             : "mcp_call_tool",
           {
+            device_id: deviceId,
             server: {
               id: server.id,
               name: server.name,
@@ -138,29 +140,6 @@ export async function apply(ctx: Context, cfg: McpConfig) {
               : {}),
           },
         );
-        const deadline = Date.now() + Math.max(1000, Number(cfg.connectorWaitMs) || 30000);
-        while (Date.now() < deadline) {
-          const completed: any = await db.selectOne(
-            "advanced_chat_connector_tasks",
-            {
-              id: task.id,
-              user_id: context.userId,
-            },
-          );
-          if (completed?.status === "completed") {
-            try {
-              return JSON.parse(String(completed.result || "{}"));
-            } catch {
-              return completed.result;
-            }
-          }
-          if (completed?.status === "failed")
-            throw Error(
-              String(completed.error_message || "Connector MCP task failed"),
-            );
-          await new Promise((resolve) => ctx.setTimeout(resolve, 200));
-        }
-        throw Error("Connector MCP task timed out");
       }
       const config = JSON.parse(String(server.config ?? "{}"));
       const headers =

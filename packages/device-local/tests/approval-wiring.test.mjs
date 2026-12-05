@@ -3,10 +3,10 @@ import test from "node:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { Sandbox } from "@velocelab/sandbox";
+import { Sandbox } from "../dist/sandbox/index.js";
 import { apply } from "../dist/index.js";
 
-async function localConnector(sandbox = new Sandbox()) {
+async function localConnector() {
   const cleanup = [];
   const tasks = [];
   let type;
@@ -28,9 +28,6 @@ async function localConnector(sandbox = new Sandbox()) {
             return { id: "task-1", status: "completed", result: "ok", error_message: "" };
           },
         },
-        // The real plugin service: what "confined" means is the sandbox's
-        // business, and this test is about whether the connector asks for it.
-        sandbox,
         connector: {
           registerType(value) {
             type = value;
@@ -108,7 +105,7 @@ test("a sandboxed task keeps its command inside the workspace", async (t) => {
     t.skip("this host provides no kernel sandbox");
     return;
   }
-  const connector = await localConnector(sandbox);
+  const connector = await localConnector();
   const workspace = await mkdtemp(path.join(tmpdir(), "vl-local-sandbox-"));
   const escape = path.join(homedir(), `vl-local-escape-${process.pid}.txt`);
   try {

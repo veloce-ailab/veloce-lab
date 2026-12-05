@@ -47,10 +47,6 @@ interface Window {
     checkDesktopUpdate: () => Promise<DesktopUpdateResult>
     installPreparedDesktopUpdate: () => Promise<{ ok: boolean; message: string }>
     setBuiltinServerEnabled: (enabled: boolean) => Promise<BuiltinServerStatus>
-      serverURL: string
-      token: string
-      mode: "platform"
-    }) => Promise<{ ok: boolean; message: string; version: string }>
     onBuiltinServerStatus: (callback: (status: BuiltinServerStatus) => void) => () => void
     onConnectorApprovalDecision: (callback: (input: { taskID: string; approved: boolean }) => void) => () => void
   }

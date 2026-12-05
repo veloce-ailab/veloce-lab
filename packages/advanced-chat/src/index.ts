@@ -1,4 +1,4 @@
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Context, Schema } from "yumeri";
@@ -95,7 +95,6 @@ declare module "@yumerijs/types" {
 }
 
 export interface AdvancedChatConfig {
-  connectorOnlineWindowSeconds: string;
   retryAttempts: number;
   maxToolRounds: number;
   maxAssistantToolRounds: number;
@@ -156,11 +155,6 @@ export interface AdvancedChatService {
     target: { runId?: string; sessionId?: string },
     opOrIntent: Operation | OperationIntent,
   ): Promise<OperationSnapshot | undefined>;
-  createConnector(
-    userId: number,
-    name: string,
-    remark: string,
-  ): Promise<{ device: HarnessConnectorDevice; token: string }>;
   listConnectors(userId: number): Promise<HarnessConnectorDevice[]>;
   listAgents(userId: number): Promise<HarnessAgent[]>;
   /** Creates the agent that always exists, if this user does not have it yet. */
@@ -240,12 +234,6 @@ export interface AdvancedChatService {
     userId: number,
     runId: string,
   ): Promise<Record<string, unknown>[]>;
-  createConnectorTask(
-    userId: number,
-    deviceId: string,
-    action: string,
-    payload: Record<string, unknown>,
-  ): Promise<ModelTypes.HarnessConnectorTask>;
   listScheduledTasks(
     userId: number,
   ): Promise<ModelTypes.AdvancedChatScheduledTask[]>;
@@ -253,23 +241,6 @@ export interface AdvancedChatService {
     userId: number,
     input: ScheduledTaskInput,
   ): Promise<ModelTypes.AdvancedChatScheduledTask>;
-  authenticateConnector(
-    token: string,
-  ): Promise<HarnessConnectorDevice | undefined>;
-  heartbeatConnector(
-    token: string,
-    input: ConnectorRegistration,
-  ): Promise<HarnessConnectorDevice | undefined>;
-  nextConnectorTask(
-    token: string,
-  ): Promise<ModelTypes.HarnessConnectorTask | undefined>;
-  completeConnectorTask(
-    token: string,
-    taskId: string,
-    success: boolean,
-    result: string,
-    errorMessage: string,
-  ): Promise<boolean>;
   complete(
     userId: number,
     input: ChatInput,
@@ -556,21 +527,7 @@ export interface ScheduledTaskInput {
   runAt?: string;
 }
 
-export interface ConnectorRegistration {
-  name?: string;
-  hostname?: string;
-  os?: string;
-  arch?: string;
-  version?: string;
-  mode?: string;
-  kind?: string;
-  desktopInstanceId?: string;
-}
-
 export const config: Schema<AdvancedChatConfig> = Schema.object({
-  connectorOnlineWindowSeconds: Schema.string(
-    "Connector online window seconds",
-  ).key("advanced-chat.config.connectorOnlineWindowSeconds").default("60"),
   retryAttempts: Schema.number("Chat retry attempts").key("advanced-chat.config.retryAttempts").default(5),
   maxToolRounds: Schema.number("Chat tool rounds per turn").key("advanced-chat.config.maxToolRounds").default(20),
   maxAssistantToolRounds: Schema.number("Assistant tool rounds per turn").key("advanced-chat.config.maxAssistantToolRounds").default(50),
@@ -592,10 +549,6 @@ declare module "yumeri" {
 
 function newID(prefix: string) {
   return `${prefix}-${randomBytes(16).toString("hex")}`;
-}
-
-function hashToken(token: string) {
-  return createHash("sha256").update(token).digest("hex");
 }
 
 function decodeList(value: unknown) {
@@ -641,7 +594,6 @@ const inFlightRuns = new Map<string, AbortController>();
 
 export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
   ctx.i18n({ "advanced-chat": { config: {
-    connectorOnlineWindowSeconds: { zh: "连接器在线窗口（秒）", en: "Connector online window seconds", ja: "コネクターオンライン時間（秒）" },
     retryAttempts: { zh: "聊天重试次数", en: "Chat retry attempts", ja: "チャット再試行回数" },
     maxToolRounds: { zh: "每轮工具调用上限", en: "Tool rounds per turn", ja: "1ターンのツール回数上限" },
     maxAssistantToolRounds: { zh: "助手工具调用上限", en: "Assistant tool rounds per turn", ja: "アシスタントのツール回数上限" },
@@ -989,32 +941,6 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           : undefined;
       if (!entry) return undefined;
       return entry.dispatch(opOrIntent);
-    },
-    async createConnector(userId, name, remark) {
-      if (!adapters) throw Error("upstream adapters are not enabled");
-      const trimmedName = name.trim();
-      if (userId === undefined || !trimmedName) throw Error("connector name is required");
-      const token = randomBytes(32).toString("base64url");
-      const now = new Date().toISOString();
-      const device = await db.create("advanced_chat_connector_devices", {
-        id: newID("acd"),
-        user_id: userId,
-        token_hash: hashToken(token),
-        name: trimmedName.slice(0, 120),
-        remark: remark.trim().slice(0, 200),
-        hostname: "",
-        os: "",
-        arch: "",
-        version: "",
-        kind: "cli",
-        desktop_instance_id: "",
-        mode: "platform",
-        status: "offline",
-        last_seen_at: null,
-        created_at: now,
-        updated_at: now,
-      });
-      return { device, token };
     },
     async listConnectors(userId) {
       const devices = await db.select("advanced_chat_connector_devices", {
@@ -1566,30 +1492,6 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           return { ...task, payload };
         });
     },
-    async createConnectorTask(userId, deviceId, action, payload) {
-      const device = await db.selectOne("advanced_chat_connector_devices", {
-        id: deviceId,
-        user_id: userId,
-      });
-      if (!device || device.status !== "online")
-        throw Error("A connected device is required");
-      return db.create("advanced_chat_connector_tasks", {
-        id: newID("act"),
-        user_id: userId,
-        device_id: deviceId,
-        run_id: "",
-        action: action.trim(),
-        workspace_path: String(payload.workspace_path ?? ""),
-        payload: JSON.stringify(payload),
-        status: "queued",
-        result: "",
-        error_message: "",
-        started_at: null,
-        finished_at: null,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      } as any);
-    },
     async listScheduledTasks(userId) {
       const tasks = await db.select("advanced_chat_scheduled_tasks", {
         user_id: userId,
@@ -1637,79 +1539,6 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         created_at: now,
         updated_at: now,
       });
-    },
-    async authenticateConnector(token) {
-      const normalized = token.trim();
-      if (!normalized) return undefined;
-      return db.selectOne("advanced_chat_connector_devices", {
-        token_hash: hashToken(normalized),
-      });
-    },
-    async heartbeatConnector(token, input) {
-      const device = await service.authenticateConnector(token);
-      if (!device) return undefined;
-      const now = new Date().toISOString();
-      await db.update(
-        "advanced_chat_connector_devices",
-        { id: device.id },
-        {
-          name: input.name?.trim().slice(0, 120) || device.name,
-          hostname: input.hostname?.trim().slice(0, 120) || "",
-          os: input.os?.trim().slice(0, 40) || "",
-          arch: input.arch?.trim().slice(0, 40) || "",
-          version: input.version?.trim().slice(0, 80) || "",
-          mode: input.mode?.trim() || "platform",
-          kind: input.kind?.trim() || device.kind,
-          desktop_instance_id: input.desktopInstanceId?.trim() || "",
-          status: "online",
-          last_seen_at: now,
-          updated_at: now,
-        },
-      );
-      return db.selectOne("advanced_chat_connector_devices", { id: device.id });
-    },
-    async nextConnectorTask(token) {
-      const device = await service.authenticateConnector(token);
-      if (!device) return undefined;
-      const task = await db.selectOne("advanced_chat_connector_tasks", {
-        device_id: device.id,
-        user_id: device.user_id,
-        status: "queued",
-      });
-      if (!task) return undefined;
-      const now = new Date().toISOString();
-      const changed = await db.update(
-        "advanced_chat_connector_tasks",
-        { id: task.id, status: "queued" },
-        {
-          status: "running",
-          started_at: now,
-          updated_at: now,
-        },
-      );
-      if (!changed) return undefined;
-      return db.selectOne("advanced_chat_connector_tasks", { id: task.id });
-    },
-    async completeConnectorTask(token, taskId, success, result, errorMessage) {
-      const device = await service.authenticateConnector(token);
-      if (!device || !taskId.trim()) return false;
-      const changed = await db.update(
-        "advanced_chat_connector_tasks",
-        {
-          id: taskId,
-          device_id: device.id,
-          user_id: device.user_id,
-          status: "running",
-        },
-        {
-          status: success ? "completed" : "failed",
-          result: result.slice(0, 1_000_000),
-          error_message: errorMessage.slice(0, 100_000),
-          finished_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-      );
-      return changed > 0;
     },
     async compactSession(userId, sessionId, options = {}) {
       if (!adapters) throw Error("upstream adapters are not enabled");
@@ -2748,7 +2577,10 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
             const next = {
               id: call.id, name: call.name, status, round,
               arguments: call.arguments && typeof call.arguments === "object" ? call.arguments as Record<string, unknown> : undefined,
-              ...(phase === "running" ? {} : { result: call.result ?? JSON.stringify({ error: call.error }) }),
+              ...(phase === "running" ? {} : {
+                result: call.result ?? JSON.stringify({ error: call.error }),
+                ...(call.error ? { error: call.error } : {}),
+              }),
             };
             liveCalls = mergeConversationTools(liveCalls, [next]);
             await persistProgress();

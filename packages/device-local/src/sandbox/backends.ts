@@ -89,7 +89,7 @@ export function staticLaunchers(
 ): SandboxBackendInfo[] {
   const found: SandboxBackendInfo[] = [];
   if (platformName === "win32") {
-    const launcher = fileURLToPath(new URL("../dist/appcontainer-" + process.arch + ".exe", import.meta.url));
+    const launcher = fileURLToPath(new URL("../../dist/appcontainer-" + process.arch + ".exe", import.meta.url));
     found.push({ backend: "appcontainer", launcher });
   }
   if (platformName === "linux") {

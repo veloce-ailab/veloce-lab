@@ -102,3 +102,31 @@ test("accepts Anthropic tool_use input objects", async () => {
   });
   assert.deepEqual(received, { path: "src" });
 });
+
+test("preserves structured tool output and concrete error when a tool returns status failed", async () => {
+  const service = runtime();
+  const seenMessages = [];
+  const toolPayload = {
+    task_id: "t1",
+    status: "failed",
+    output: "$ npm test\nexit code: 1\nFAIL",
+    error: "exit code 1",
+  };
+  const result = await service.runTurn({
+    initial: step("", [{ id: "call-fail", function: { name: "run_command", arguments: '{"command":"npm test"}' } }]),
+    messages: [],
+    tools: [{ name: "run_command", execute: async () => toolPayload }],
+    maxToolRounds: 2,
+    executeTool: (tool, input) => tool.execute(input),
+    requestNext: async messages => {
+      seenMessages.push(messages);
+      return step("done");
+    },
+  });
+
+  assert.equal(result.toolCallDetails[0].status, "error");
+  assert.equal(result.toolCallDetails[0].error, "exit code 1");
+  assert.deepEqual(JSON.parse(result.toolCallDetails[0].result), toolPayload);
+  const toolMessage = seenMessages[0].find(m => m.role === "tool" && m.toolCallId === "call-fail");
+  assert.deepEqual(JSON.parse(toolMessage.content), toolPayload);
+});

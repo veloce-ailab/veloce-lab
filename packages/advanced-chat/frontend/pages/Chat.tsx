@@ -582,8 +582,8 @@ interface EnterprisePoolDevice {
 
 type ChatRunMode = "chat" | "assistant" | "agent_group"
 // The approval level is a value chat stores and shows; what it *means* belongs
-// to the connector device (see `@velocelab/connector` and
-// `@velocelab/sandbox`). `manual` is a retired name for the sandbox bargain.
+// to the connector device plugin (`@velocelab/connector`, `@velocelab/device-local`,
+// `@velocelab/device-ssh`). `manual` is a retired name for the sandbox bargain.
 type ConnectorApprovalMode = "sandbox" | "full_access" | "assistant"
 type SessionConfigTab = "basic" | "advanced" | "skills" | "knowledge" | "mcp" | "device"
 type SessionCapabilityPicker = "skills" | "knowledge" | "mcp" | null
@@ -873,7 +873,6 @@ export default function Chat() {
   const [selectedUserChannelID, setSelectedUserChannelID] = useState(() => Number(localStorage.getItem(storeKeys.userChannel) || 0))
   const [selectedAgentID, setSelectedAgentID] = useState(() => (isAdvanced ? localStorage.getItem(selectedAgentStoreKey) || "" : ""))
   const [recentAgentIDs, setRecentAgentIDs] = useState(() => (isAdvanced ? readRecentAgentIDs() : []))
-  const [desktopInstanceID, setDesktopInstanceID] = useState("")
   const [isConfigOpen, setIsConfigOpen] = useState(false)
   const [isAgentWorkOpen, setIsAgentWorkOpen] = useState(false)
   const [selectedWorkAgentID, setSelectedWorkAgentID] = useState("")
@@ -1537,24 +1536,14 @@ export default function Chat() {
   const pendingConnectorIsWindows = pendingConnectorOS === "windows" || pendingConnectorOS === "win32"
   const currentConnectorDevice = connectorDevices.find((device) => device.id === currentConnectorDeviceID)
   const localDesktopConnectorDevice = useMemo(
-    () => connectorDevices.find((device) => device.kind === "desktop" && Boolean(desktopInstanceID) && device.desktop_instance_id === desktopInstanceID),
-    [connectorDevices, desktopInstanceID]
+    () => connectorDevices.find((device) => device.kind === "local"),
+    [connectorDevices]
   )
   const isCurrentConnectorLocal = Boolean(
     isDesktop &&
-    currentConnectorDevice?.kind === "desktop" &&
-    desktopInstanceID &&
-    currentConnectorDevice.desktop_instance_id === desktopInstanceID
+    currentConnectorDevice?.kind === "local"
   )
   const canOpenWorkspaceInVSCode = Boolean(isAdvanced && isCurrentConnectorLocal && currentSession?.connector_workspace_path)
-  useEffect(() => {
-    if (!isDesktop || typeof window === "undefined" || !window.veloceDesktop?.getDesktopSystemInfo) {
-      return
-    }
-    void window.veloceDesktop.getDesktopSystemInfo()
-      .then((info) => setDesktopInstanceID(info.instanceID.trim()))
-      .catch(() => setDesktopInstanceID(""))
-  }, [isDesktop])
   const workspacePickerDevice = connectorDevices.find((device) => device.id === workspacePickerDeviceID)
   // A connector can offer its own folder window — the local one opens a native
   // dialog on the machine running the instance. Which connectors can is the
@@ -2760,7 +2749,7 @@ export default function Chat() {
     const currentPath = target === "new_workspace"
       ? newWorkspacePath
       : target === "session" ? currentSession?.connector_workspace_path || "" : pendingConnectorWorkspace.trim()
-    const isCurrentDesktopDevice = Boolean(device && isDesktop && device.kind === "desktop" && desktopInstanceID && device.desktop_instance_id === desktopInstanceID)
+    const isCurrentDesktopDevice = Boolean(device && isDesktop && device.kind === "local")
     if (isCurrentDesktopDevice && window.veloceDesktop?.chooseDesktopFolder) {
       try {
         const selectedPath = (await window.veloceDesktop.chooseDesktopFolder(currentPath)).trim()
@@ -7476,7 +7465,7 @@ function normalizeConnectorType(value: unknown): ConnectorTypeInfo | null {
     id,
     label: { zh: stringFromUnknown(label.zh) || id, en: stringFromUnknown(label.en) || id },
     auto_connect: value.auto_connect === true,
-    creatable: value.creatable !== false,
+    creatable: value.creatable === true,
     capabilities: stringArrayFromUnknown(value.capabilities),
   }
 }
@@ -7497,7 +7486,7 @@ function normalizeConnectorDevice(value: unknown): ConnectorDevice | null {
     os: stringFromUnknown(value.os) || undefined,
     arch: stringFromUnknown(value.arch) || undefined,
     version: stringFromUnknown(value.version) || undefined,
-    kind: stringFromUnknown(value.kind) || "cli",
+    kind: stringFromUnknown(value.kind),
     desktop_instance_id: stringFromUnknown(value.desktop_instance_id) || undefined,
     status: stringFromUnknown(value.status) || "offline",
     online: value.online === true,
@@ -9355,12 +9344,6 @@ const chatCopyKeys = {
   noCloudSandboxes: "chat.noCloudSandboxes",
   useCloudSandbox: "chat.useCloudSandbox",
   cloudSandboxHint: "chat.cloudSandboxHint",
-  createConnectorToken: "chat.createConnectorToken",
-  creatingConnectorToken: "chat.creatingConnectorToken",
-  connectorToken: "chat.connectorToken",
-  connectorCommand: "chat.connectorCommand",
-  connectorTokenCreated: "chat.connectorTokenCreated",
-  connectorTokenCreateFailed: "chat.connectorTokenCreateFailed",
   connectorApprovalTitle: "chat.connectorApprovalTitle",
   connectorApprovalDescription: "chat.connectorApprovalDescription",
   connectorApprovalFailed: "chat.connectorApprovalFailed",

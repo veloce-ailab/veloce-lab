@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Copy, KeyRound, Laptop, Play, Plus, RefreshCcw, Save, Server, Settings, Square, Terminal, Trash2, XCircle } from "lucide-react"
+import { ArrowLeft, KeyRound, Laptop, Plus, RefreshCcw, Save, Server, Settings, Square, Terminal, Trash2, XCircle } from "lucide-react"
 import { Link, useNavigate, useParams } from "react-router-dom"
-import { api, getDesktopServerURL, isDesktopTarget } from "@/lib/api"
+import { api } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -13,11 +13,17 @@ import { useToast } from "@/components/ui/toast"
 import { useConfirmDialog } from "@/components/ui/confirm-dialog"
 import { cn } from "@/lib/utils"
 import { DashboardSlot } from "@/lib/slots"
-import { withPublicSettingsDefaults, type PublicSettings } from "@/lib/public-settings"
+
+interface LocalizedText {
+  zh: string
+  en: string
+  ja?: string
+}
 
 interface ConnectorTypeInfo {
   id: string
-  label: { zh: string; en: string }
+  label: LocalizedText
+  description?: LocalizedText | null
   auto_connect: boolean
   creatable: boolean
   removable: boolean
@@ -31,7 +37,7 @@ interface ConnectorDevice {
   os?: string
   arch?: string
   version?: string
-  kind?: "cli" | "desktop" | string
+  kind?: string
   desktop_instance_id?: string
   status: string
   online: boolean
@@ -85,16 +91,23 @@ interface ConnectorDeviceCredentialsResponse {
 const devicesQueryKey = ["advanced-chat-connector-devices"] as const
 const connectorTypesQueryKey = ["advanced-chat-connector-types"] as const
 
-/** The type's own label, falling back to the kind's historic wording. */
+function pickLocalizedText(text: LocalizedText | null | undefined, language: string, fallback = "") {
+  if (!text) return fallback
+  if (language === "zh") return text.zh || text.en || fallback
+  if (language === "ja") return text.ja || text.en || text.zh || fallback
+  return text.en || text.zh || fallback
+}
+
+/** The type's own label, falling back to the raw device kind. */
 function connectorTypeLabel(types: ConnectorTypeInfo[], device: ConnectorDevice, language: string) {
   const type = types.find((entry) => entry.id === device.kind)
   if (type) {
-    return (language === "zh" ? type.label.zh : type.label.en) || type.id
+    return pickLocalizedText(type.label, language, type.id)
   }
-  return device.kind === "desktop" ? (language === "zh" ? "桌面端设备" : "Desktop device") : (language === "zh" ? "CLI 设备" : "CLI device")
+  return device.kind || "-"
 }
 
-/** Auto-connecting types are online by themselves and need no token. */
+/** Auto-connecting types are online by themselves. */
 function connectorTypeAutoConnect(types: ConnectorTypeInfo[], kind?: string) {
   return types.find((entry) => entry.id === kind)?.auto_connect === true
 }
@@ -102,6 +115,24 @@ function connectorTypeAutoConnect(types: ConnectorTypeInfo[], kind?: string) {
 /** A connector the host provides for itself is not the user's to remove. */
 function connectorTypeRemovable(types: ConnectorTypeInfo[], kind?: string) {
   return types.find((entry) => entry.id === kind)?.removable !== false
+}
+
+function normalizeLocalizedText(value: unknown, fallback = ""): LocalizedText | null {
+  if (typeof value !== "object" || value === null) {
+    return null
+  }
+  const item = value as Record<string, unknown>
+  const zh = typeof item.zh === "string" ? item.zh : ""
+  const en = typeof item.en === "string" ? item.en : ""
+  const ja = typeof item.ja === "string" ? item.ja : undefined
+  if (!zh && !en && !ja && !fallback) {
+    return null
+  }
+  return {
+    zh: zh || en || fallback,
+    en: en || zh || fallback,
+    ...(ja ? { ja } : {}),
+  }
 }
 
 function normalizeConnectorType(value: unknown): ConnectorTypeInfo | null {
@@ -113,17 +144,12 @@ function normalizeConnectorType(value: unknown): ConnectorTypeInfo | null {
   if (!id) {
     return null
   }
-  const label = typeof item.label === "object" && item.label !== null ? (item.label as Record<string, unknown>) : {}
   return {
     id,
-    label: {
-      zh: typeof label.zh === "string" ? label.zh : id,
-      en: typeof label.en === "string" ? label.en : id,
-    },
+    label: normalizeLocalizedText(item.label, id) ?? { zh: id, en: id },
+    description: normalizeLocalizedText(item.description),
     auto_connect: item.auto_connect === true,
-    creatable: item.creatable !== false,
-    // Absent means the server predates the flag: fall back to "not removable"
-    // for auto-connecting connectors, which is what it enforces anyway.
+    creatable: item.creatable === true,
     removable: typeof item.removable === "boolean" ? item.removable : item.auto_connect !== true,
     capabilities: Array.isArray(item.capabilities) ? item.capabilities.filter((entry): entry is string => typeof entry === "string") : [],
   }
@@ -137,11 +163,7 @@ export default function AdvancedChatDevices() {
   const queryClient = useQueryClient()
   const { success, error } = useToast()
   const { confirm, confirmDialog } = useConfirmDialog()
-  const [deviceName, setDeviceName] = useState(copy.defaultDeviceName)
-  const [token, setToken] = useState("")
-  const [isCreating, setIsCreating] = useState(false)
-  const [generatingDeviceID, setGeneratingDeviceID] = useState("")
-  const [connectingDeviceID, setConnectingDeviceID] = useState("")
+  const [selectedAddTypeID, setSelectedAddTypeID] = useState("")
   const [deletingDeviceID, setDeletingDeviceID] = useState("")
   const [editingDeviceID, setEditingDeviceID] = useState("")
   const [editingDeviceName, setEditingDeviceName] = useState("")
@@ -155,8 +177,8 @@ export default function AdvancedChatDevices() {
     },
   })
 
-  // Which connector kinds exist, and what each of them can do, is decided by
-  // whichever plugin registered the type.
+  // Which connector kinds exist, and which of them may be added manually, is
+  // decided by whichever plugin registered the type.
   const { data: connectorTypes = [] } = useQuery<ConnectorTypeInfo[]>({
     queryKey: connectorTypesQueryKey,
     staleTime: 5 * 60 * 1000,
@@ -166,123 +188,18 @@ export default function AdvancedChatDevices() {
     },
   })
 
-  const { data: publicSettings } = useQuery<Partial<PublicSettings>>({
-    queryKey: ["public-settings"],
-    queryFn: async () => {
-      const res = await api.get("/public/settings")
-      return res.data
-    },
-  })
-
-  const baseURL = useMemo(() => {
-    if (isDesktopTarget()) {
-      return getDesktopServerURL()
-    }
-    const value = withPublicSettingsDefaults(publicSettings).base_url.trim()
-    return value || (typeof window !== "undefined" ? window.location.origin : "http://localhost:8080")
-  }, [publicSettings])
+  const creatableTypes = useMemo(() => connectorTypes.filter((type) => type.creatable), [connectorTypes])
 
   useEffect(() => {
-    setDeviceName(copy.defaultDeviceName)
-  }, [copy.defaultDeviceName])
+    setSelectedAddTypeID((current) => (
+      creatableTypes.some((type) => type.id === current) ? current : (creatableTypes[0]?.id ?? "")
+    ))
+  }, [creatableTypes])
 
-  const commands = useMemo(() => {
-    if (!token) {
-      return { windows: "", unix: "" }
-    }
-    const server = quoteArg(baseURL)
-    const rawToken = quoteArg(token)
-    return {
-      windows: `app.exe -server ${server} -token ${rawToken}`,
-      unix: `./app -server ${server} -token ${rawToken}`,
-    }
-  }, [baseURL, token])
-
-  const createToken = async () => {
-    const name = deviceName.trim() || copy.defaultDeviceName
-    setIsCreating(true)
-    try {
-      const res = await api.post("/user/advanced-chat/devices/token", {
-        name,
-        mode: "platform",
-      })
-      const nextToken = typeof res.data?.token === "string" ? res.data.token : ""
-      if (!nextToken) {
-        throw new Error(copy.createFailed)
-      }
-      setToken(nextToken)
-      success(copy.created)
-      await queryClient.invalidateQueries({ queryKey: devicesQueryKey })
-    } catch (err) {
-      error(apiErrorMessage(err, copy.createFailed))
-    } finally {
-      setIsCreating(false)
-    }
-  }
-
-  const copyValue = async (value: string) => {
-    if (!value) {
-      return
-    }
-    await navigator.clipboard.writeText(value)
-    success(copy.copied)
-  }
-
-  const regenerateDeviceCommand = async (device: ConnectorDevice) => {
-    setGeneratingDeviceID(device.id)
-    try {
-      const res = await api.post(`/user/advanced-chat/devices/${encodeURIComponent(device.id)}/token`)
-      const nextToken = typeof res.data?.token === "string" ? res.data.token : ""
-      if (!nextToken) {
-        throw new Error(copy.regenerateFailed)
-      }
-      setDeviceName(device.name)
-      setToken(nextToken)
-      success(copy.commandRegenerated)
-      await queryClient.invalidateQueries({ queryKey: devicesQueryKey })
-    } catch (err) {
-      error(apiErrorMessage(err, copy.regenerateFailed))
-    } finally {
-      setGeneratingDeviceID("")
-    }
-  }
-
-  const connectToken = async ({
-    connectionToken,
-    deviceID,
-  }: {
-    connectionToken: string
-    deviceID: string
-  }) => {
-    if (!window.veloceDesktop) {
-      error(copy.desktopOnly)
-      return
-    }
-    setConnectingDeviceID(deviceID)
-    try {
-      const result = await window.veloceDesktop.startConnector({
-        serverURL: baseURL,
-        token: connectionToken,
-        mode: "platform",
-      })
-      if (!result.ok) {
-        throw new Error(result.message || copy.connectFailed)
-      }
-      success(result.version ? copy.connectedWithVersion.replace("{version}", result.version) : copy.connected)
-      await queryClient.invalidateQueries({ queryKey: devicesQueryKey })
-    } catch (err) {
-      error(err instanceof Error ? err.message : copy.connectFailed)
-    } finally {
-      setConnectingDeviceID("")
-    }
-  }
-
-  const connectCurrentToken = async () => {
-    await connectToken({
-      connectionToken: token,
-      deviceID: "__new__",
-    })
-  }
+  const selectedAddType = useMemo(
+    () => creatableTypes.find((type) => type.id === selectedAddTypeID) ?? null,
+    [creatableTypes, selectedAddTypeID]
+  )
 
   const deleteDevice = async (device: ConnectorDevice) => {
     if (!await confirm({ description: copy.deleteConfirm.replace("{name}", device.name) })) {
@@ -291,9 +208,6 @@ export default function AdvancedChatDevices() {
     setDeletingDeviceID(device.id)
     try {
       await api.delete(`/user/advanced-chat/devices/${encodeURIComponent(device.id)}`)
-      if (generatingDeviceID === device.id) {
-        setGeneratingDeviceID("")
-      }
       success(copy.deleted)
       await queryClient.invalidateQueries({ queryKey: devicesQueryKey })
     } catch (err) {
@@ -347,62 +261,50 @@ export default function AdvancedChatDevices() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Terminal size={18} />
-            {copy.commandTitle}
+            <Plus size={18} />
+            {copy.addDevice}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1fr_auto]">
-            <label className="space-y-1 text-sm">
-              <span className="font-medium">{copy.deviceName}</span>
-              <Input
-                className="h-10 w-full rounded-md border bg-background px-3 text-sm"
-                value={deviceName}
-                onChange={(event) => {
-                  setDeviceName(event.target.value)
-                  setToken("")
+          {creatableTypes.length === 0 ? (
+            <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+              {copy.noCreatableTypes}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-2">
+                {creatableTypes.map((type) => (
+                  <Button
+                    key={type.id}
+                    type="button"
+                    variant={selectedAddTypeID === type.id ? "default" : "outline"}
+                    size="sm"
+                    onClick={() => setSelectedAddTypeID(type.id)}
+                  >
+                    {pickLocalizedText(type.label, language, type.id)}
+                  </Button>
+                ))}
+              </div>
+              {selectedAddType?.description && (
+                <p className="text-xs text-muted-foreground">
+                  {pickLocalizedText(selectedAddType.description, language)}
+                </p>
+              )}
+              <DashboardSlot
+                name="connector.devices.add"
+                scope="/settings/devices"
+                data={{
+                  devices,
+                  connectorTypes,
+                  creatableTypes,
+                  selectedTypeId: selectedAddTypeID,
+                  refreshDevices: () => queryClient.invalidateQueries({ queryKey: devicesQueryKey }),
                 }}
               />
-            </label>
-            <label className="space-y-1 text-sm">
-              <span className="font-medium">Base URL</span>
-              <Input className="h-10 w-full bg-muted text-muted-foreground" value={baseURL} readOnly />
-            </label>
-            <div className="flex items-end">
-              <Button className="w-full gap-2" onClick={createToken} disabled={isCreating}>
-                <Plus size={16} />
-                {isCreating ? copy.creating : copy.generateCommand}
-              </Button>
-            </div>
-          </div>
-
-          {token && (
-            <div className="space-y-3 rounded-md border bg-muted/30 p-3 text-sm">
-              <CommandRow label={copy.token} value={token} copyText={copy.copy} onCopy={copyValue} />
-              <CommandRow label={copy.windowsCommand} value={commands.windows} copyText={copy.copy} onCopy={copyValue} />
-              <CommandRow label={copy.unixCommand} value={commands.unix} copyText={copy.copy} onCopy={copyValue} />
-              {window.veloceDesktop && (
-                <div className="flex justify-end">
-                  <Button className="gap-2" onClick={connectCurrentToken} disabled={connectingDeviceID === "__new__"}>
-                    <Play size={15} />
-                    {connectingDeviceID === "__new__" ? copy.connecting : copy.connectNow}
-                  </Button>
-                </div>
-              )}
-            </div>
+            </>
           )}
         </CardContent>
       </Card>
-
-      <DashboardSlot
-        name="connector.devices.add"
-        scope="/settings/devices"
-        data={{
-          devices,
-          connectorTypes,
-          refreshDevices: () => queryClient.invalidateQueries({ queryKey: devicesQueryKey }),
-        }}
-      />
 
       <Card>
         <CardHeader>
@@ -449,20 +351,6 @@ export default function AdvancedChatDevices() {
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2 lg:justify-end" onClick={(event) => event.stopPropagation()}>
-                      {device.kind !== "desktop" && !connectorTypeAutoConnect(connectorTypes, device.kind) && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-8 gap-2"
-                          onClick={() => regenerateDeviceCommand(device)}
-                          disabled={Boolean(generatingDeviceID) || deletingDeviceID === device.id}
-                          aria-label={copy.regenerateCommand}
-                          title={copy.regenerateCommand}
-                        >
-                          <KeyRound size={15} />
-                          {generatingDeviceID === device.id ? copy.regeneratingCommand : copy.regenerateCommand}
-                        </Button>
-                      )}
                       <Button
                         variant="outline"
                         size="icon"
@@ -795,19 +683,6 @@ export function AdvancedChatDeviceDetail() {
   )
 }
 
-function CommandRow({ label, value, copyText, onCopy }: { label: string; value: string; copyText: string; onCopy: (value: string) => void }) {
-  return (
-    <div className="grid gap-2 sm:grid-cols-[8rem_1fr_auto] sm:items-center">
-      <div className="text-xs font-medium text-muted-foreground">{label}</div>
-      <div className="min-w-0 break-all rounded-md bg-background p-2 font-mono text-xs">{value}</div>
-      <Button variant="outline" size="sm" className="gap-2" onClick={() => onCopy(value)}>
-        <Copy size={15} />
-        {copyText}
-      </Button>
-    </div>
-  )
-}
-
 function InfoField({ label, value, accent }: { label: string; value: string; accent?: string }) {
   return (
     <div className="rounded-md border bg-muted/20 p-3">
@@ -861,7 +736,7 @@ function normalizeDevice(value: unknown): ConnectorDevice | null {
     os: stringFromUnknown(value.os) || undefined,
     arch: stringFromUnknown(value.arch) || undefined,
     version: stringFromUnknown(value.version) || undefined,
-    kind: stringFromUnknown(value.kind) || "cli",
+    kind: stringFromUnknown(value.kind),
     desktop_instance_id: stringFromUnknown(value.desktop_instance_id) || undefined,
     status: stringFromUnknown(value.status) || "offline",
     online: value.online === true || stringFromUnknown(value.status) === "online",
@@ -976,13 +851,6 @@ function stringFromUnknown(value: unknown) {
   return typeof value === "string" ? value.trim() : ""
 }
 
-function quoteArg(value: string) {
-  if (!/[ \t"]/g.test(value)) {
-    return value
-  }
-  return `"${value.replace(/"/g, '\\"')}"`
-}
-
 function formatDateTime(value?: string) {
   if (!value) {
     return ""
@@ -1003,46 +871,27 @@ function apiErrorMessage(err: unknown, fallback: string) {
 
 const zhCopy = {
   title: "设备",
-  subtitle: "管理连接到助理聊天的本地设备，并生成本地连接器启动命令。",
-  commandTitle: "添加设备",
+  subtitle: "管理连接到助理聊天的设备，并仅支持添加已注册类型的设备。",
+  addDevice: "添加设备",
+  noCreatableTypes: "当前没有可手动添加的设备类型，请先启用对应设备插件。",
   deviceName: "设备名称",
-  defaultDeviceName: "本地设备",
-  generateCommand: "生成连接命令",
-  creating: "生成中...",
-  token: "令牌",
-  windowsCommand: "Windows",
-  unixCommand: "macOS / Linux",
-  copy: "复制",
-  copied: "已复制",
-  connectNow: "立即连接",
-  connecting: "连接中...",
-  connected: "连接器已启动",
-  connectedWithVersion: "连接器已启动（{version}）",
-  connectFailed: "连接失败",
-  desktopOnly: "立即连接仅在桌面应用中可用",
-  created: "连接命令已生成",
-  createFailed: "生成连接命令失败",
-  regenerateCommand: "重新生成连接命令",
-  regeneratingCommand: "生成中...",
-  commandRegenerated: "连接命令已重新生成",
-  regenerateFailed: "重新生成连接命令失败",
   deleteDevice: "删除设备",
   deleteConfirm: "确定删除设备“{name}”吗？",
   deleted: "设备已删除",
   deleteFailed: "删除设备失败",
   deviceList: "设备列表",
-  empty: "暂无设备，先生成命令并启动 app 连接器。",
+  empty: "暂无设备，请先添加已注册类型的设备或启用设备插件。",
   refresh: "刷新",
   online: "在线",
   offline: "离线",
   lastSeen: "最后在线",
   defaultConnector: "默认连接器",
-        cannotDelete: "由本机提供，不能删除",
+  cannotDelete: "由本机提供，不能删除",
   editDevice: "设备设置",
   deviceDetail: "设备详情",
-  deviceDetailSubtitle: "查看这个连接器正在执行的任务和它托管的 MCP 子进程。",
+  deviceDetailSubtitle: "查看这个设备正在执行的任务和它托管的 MCP 子进程。",
   backToDevices: "返回设备",
-  deviceOverview: "连接器概览",
+  deviceOverview: "设备概览",
   deviceNotFound: "设备不存在",
   loading: "加载中...",
   status: "状态",
@@ -1092,46 +941,27 @@ const zhCopy = {
 
 const enCopy: typeof zhCopy = {
   title: "Devices",
-  subtitle: "Manage local devices connected to agent chat and generate connector start commands.",
-  commandTitle: "Add device",
+  subtitle: "Manage devices connected to agent chat. Only registered device types can be added.",
+  addDevice: "Add device",
+  noCreatableTypes: "No creatable device types are currently registered. Enable a device plugin first.",
   deviceName: "Device name",
-  defaultDeviceName: "Local device",
-  generateCommand: "Generate command",
-  creating: "Generating...",
-  token: "Token",
-  windowsCommand: "Windows",
-  unixCommand: "macOS / Linux",
-  copy: "Copy",
-  copied: "Copied",
-  connectNow: "Connect now",
-  connecting: "Connecting...",
-  connected: "Connector started",
-  connectedWithVersion: "Connector started ({version})",
-  connectFailed: "Failed to connect",
-  desktopOnly: "Connect now is only available in the desktop app",
-  created: "Connector command generated",
-  createFailed: "Failed to generate connector command",
-  regenerateCommand: "Regenerate command",
-  regeneratingCommand: "Generating...",
-  commandRegenerated: "Connector command regenerated",
-  regenerateFailed: "Failed to regenerate connector command",
   deleteDevice: "Delete device",
   deleteConfirm: 'Delete device "{name}"?',
   deleted: "Device deleted",
   deleteFailed: "Failed to delete device",
   deviceList: "Device list",
-  empty: "No devices yet. Generate a command and start the app connector first.",
+  empty: "No devices yet. Add a registered device type or enable a device plugin.",
   refresh: "Refresh",
   online: "Online",
   offline: "Offline",
   lastSeen: "Last seen",
   defaultConnector: "Default connector",
-        cannotDelete: "Provided by the host",
+  cannotDelete: "Provided by the host",
   editDevice: "Device settings",
   deviceDetail: "Device detail",
-  deviceDetailSubtitle: "Inspect active connector tasks and MCP subprocesses managed by this connector.",
+  deviceDetailSubtitle: "Inspect active tasks and MCP subprocesses managed by this device.",
   backToDevices: "Back to devices",
-  deviceOverview: "Connector overview",
+  deviceOverview: "Device overview",
   deviceNotFound: "Device not found",
   loading: "Loading...",
   status: "Status",
@@ -1182,17 +1012,16 @@ const enCopy: typeof zhCopy = {
 const jaCopy: typeof zhCopy = {
   ...enCopy,
   title: "デバイス",
-  subtitle: "高度なチャットに接続するローカルデバイスを管理し、コネクター起動コマンドを生成します。",
-  commandTitle: "デバイスを追加",
+  subtitle: "チャットに接続するデバイスを管理します。登録済みのデバイス種別のみ追加できます。",
+  addDevice: "デバイスを追加",
+  noCreatableTypes: "手動で追加できるデバイス種別が登録されていません。デバイスプラグインを有効にしてください。",
   deviceName: "デバイス名",
-  defaultDeviceName: "ローカルデバイス",
-  generateCommand: "コマンドを生成",
   deviceList: "デバイス一覧",
-  empty: "デバイスがありません。先にコマンドを生成して app コネクターを起動してください。",
+  empty: "デバイスがありません。登録済みのデバイス種別を追加するか、デバイスプラグインを有効にしてください。",
   deviceDetail: "デバイス詳細",
-  deviceDetailSubtitle: "このコネクターの実行中タスクと管理中のMCPサブプロセスを確認します。",
+  deviceDetailSubtitle: "このデバイスの実行中タスクと管理中のMCPサブプロセスを確認します。",
   backToDevices: "デバイスに戻る",
-  deviceOverview: "コネクター概要",
+  deviceOverview: "デバイス概要",
   runningTasks: "実行中タスク",
   recentTasks: "最近のタスク",
   mcpProcesses: "MCPサブプロセス",
