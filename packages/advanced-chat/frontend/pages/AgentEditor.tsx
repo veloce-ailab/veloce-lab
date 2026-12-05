@@ -26,7 +26,7 @@ export default function AgentEditor() {
   const [prompt, setPrompt] = useState("")
   const [defaultModel, setDefaultModel] = useState("")
   const [channelID, setChannelID] = useState(0)
-  const [stream, setStream] = useState(false)
+  const [stream, setStream] = useState(true)
   const [skillIDs, setSkillIDs] = useState<string[]>([])
   const [mcpIDs, setMcpIDs] = useState<string[]>([])
   const [knowledgeIDs, setKnowledgeIDs] = useState<string[]>([])

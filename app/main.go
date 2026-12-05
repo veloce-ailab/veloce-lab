@@ -29,14 +29,30 @@ type connectorClient struct {
 	terminals *terminalManager
 }
 
-func main() {
-	// The sandbox launcher mode: this binary applies a Landlock ruleset to
-	// itself and then becomes the command, which is how a confined command is
-	// started on hosts where bubblewrap cannot run. Handled before the flags
-	// because the rest of the argument list belongs to the command.
-	if len(os.Args) > 1 && os.Args[1] == "-sandbox-landlock" {
-		os.Exit(runLandlockLauncher(os.Args[2:]))
+// The test binary also dispatches self-reexecuted native launchers.
+func dispatchSandboxLauncher() {
+	if len(os.Args) < 2 {
+		return
 	}
+	switch os.Args[1] {
+	case "-sandbox-prepare-pwsh":
+		pkg, err := prepareWindowsPowerShell(os.Args[2:])
+		if err != nil {
+			fatalf("%v", err)
+		}
+		if pkg != "" {
+			fmt.Println(pkg)
+		}
+		os.Exit(0)
+	case "-sandbox-landlock":
+		os.Exit(runLandlockLauncher(os.Args[2:]))
+	case "-sandbox-appcontainer", "-sandbox-appcontainer-cleanup":
+		os.Exit(runAppContainerLauncher(os.Args[2:], os.Args[1] == "-sandbox-appcontainer-cleanup"))
+	}
+}
+
+func main() {
+	dispatchSandboxLauncher()
 	server := flag.String("server", "http://localhost:8080", "Backend server URL")
 	token := flag.String("token", "", "Connector token generated from agent chat")
 	name := flag.String("name", "", "Device name shown in agent chat")

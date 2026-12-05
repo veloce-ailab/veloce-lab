@@ -136,7 +136,7 @@ func sandboxdImageAllowed(policy map[string]interface{}, image string) bool {
 	return false
 }
 
-func runSandboxdCommand(workspace, command string, timeoutSec int, spec sandboxdSpec) (commandResult, error) {
+func runSandboxdCommand(workspace, command string, timeoutSec int, spec sandboxdSpec, shell string) (commandResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return commandResult{}, errors.New("command is required")
 	}
@@ -158,7 +158,7 @@ func runSandboxdCommand(workspace, command string, timeoutSec int, spec sandboxd
 		if network := sandboxdStringPolicy(policy, "network", "none"); network != "none" {
 			return commandResult{}, errors.New("the appcontainer sandbox runtime does not permit network access")
 		}
-		return runAppContainerCommand(workspace, command, timeoutSec)
+		return runAppContainerCommand(workspace, command, timeoutSec, shell)
 	}
 	if runtimeName != "docker" {
 		return commandResult{}, fmt.Errorf("unsupported sandbox runtime %q", runtimeName)

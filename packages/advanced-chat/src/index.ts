@@ -325,6 +325,7 @@ export interface ChatToolDefinition {
       connectorDeviceId?: string;
       connectorWorkspacePath?: string;
       workspaceId?: string;
+      connectorWindowsShell?: "cmd" | "pwsh";
       connectorApprovalMode?: string;
       connectorAutoApprove?: boolean;
     },
@@ -410,6 +411,7 @@ export interface ChatInput {
   connectorWorkspacePath?: string;
   workspaceId?: string;
   connectorAutoApprove?: boolean;
+  connectorWindowsShell?: "cmd" | "pwsh";
   connectorApprovalMode?: string;
   connectorCommandPrefixes?: string[];
   autoCompressContext?: boolean;
@@ -530,6 +532,7 @@ export interface SessionSnapshotInput {
   connectorWorkspacePath?: string;
   workspaceId?: string;
   connectorAutoApprove?: boolean;
+  connectorWindowsShell?: "cmd" | "pwsh";
   connectorApprovalMode?: string;
   connectorCommandPrefixes?: unknown[];
   modelName?: string;
@@ -1076,7 +1079,10 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         prompt: "",
         default_model: "",
         user_channel_id: null,
-        stream: false,
+        // Streaming on by default: the default agent is what a chat starts
+        // from, and a non-streamed reply waits for the whole response before
+        // showing anything. Turning it off stays a per-agent choice.
+        stream: true,
         skill_ids: "[]",
         mcp_server_ids: "[]",
         knowledge_base_ids: "[]",
@@ -1100,7 +1106,9 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         prompt: input.prompt.trim(),
         default_model: input.defaultModel.trim(),
         user_channel_id: input.userChannelId || null,
-        stream: input.stream,
+        // Omitted means on: a newly created agent streams unless the caller
+        // explicitly asks for a buffered reply.
+        stream: input.stream !== false,
         skill_ids: JSON.stringify(input.skillIds ?? []),
         mcp_server_ids: JSON.stringify(input.mcpServerIds ?? []),
         knowledge_base_ids: "[]",
@@ -1188,6 +1196,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         connector_device_id: "",
         connector_workspace_path: "",
         connector_auto_approve: false,
+        connector_windows_shell: "cmd",
         connector_approval_mode: "sandbox",
         connector_command_prefixes: "[]",
         model_name: input.modelName?.trim() ?? "",
@@ -1348,6 +1357,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           archived: false,
           sort_order: Date.now(),
           ...fields,
+          connector_windows_shell: input.connectorWindowsShell ?? "cmd",
           created_at: now,
         });
       return service.getSession(userId, id);
@@ -2007,6 +2017,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
             connectorWorkspacePath: input.connectorWorkspacePath,
             workspaceId: input.workspaceId,
             connectorAutoApprove: input.connectorAutoApprove,
+            connectorWindowsShell: input.connectorWindowsShell,
             connectorApprovalMode: input.connectorApprovalMode,
             connectorCommandPrefixes: input.connectorCommandPrefixes,
             modelName: input.model,
@@ -2033,6 +2044,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
             connector_workspace_path: String(input.connectorWorkspacePath ?? ""),
             workspace_id: String(input.workspaceId ?? ""),
             connector_auto_approve: input.connectorAutoApprove === true,
+            connector_windows_shell: input.connectorWindowsShell === "pwsh" ? "pwsh" : "cmd",
             connector_approval_mode: String(input.connectorApprovalMode ?? "sandbox"),
             connector_command_prefixes: JSON.stringify(
               input.connectorCommandPrefixes ?? [],
@@ -2381,21 +2393,37 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           input.noTools === true
             ? []
             : filterToolsByDisabledGroups(service.sessionTools(sessionId), disabledToolGroups);
+        const availableTools = resolveAvailableTools();
+        emit("status", { message: "loading_tools" });
+        const approvalMode = input.connectorApprovalMode ?? session.connector_approval_mode ?? "sandbox";
+        const device = connectorDeviceId && mode !== "chat" && approvalMode === "sandbox" && !input.noTools
+          ? await db.selectOne("advanced_chat_connector_devices", { id: connectorDeviceId, user_id: userId })
+          : undefined;
+        const windowsShell = device && ["windows", "win32"].includes(String(device.os).toLowerCase())
+          ? session.connector_windows_shell ?? "cmd" : undefined;
+        // Keep every model round and tool call in this run on the same interpreter.
+        const shellGuidance = windowsShell && [
+          windowsShell === "pwsh"
+            ? "Windows sandbox run_command uses PowerShell 7 (pwsh). Use $env:NAME for environment variables and object pipelines such as Get-ChildItem | Select-Object Name. Read the running PowerShell version with $PSVersionTable.PSVersion.ToString()."
+            : "Windows sandbox run_command uses cmd.exe. Use %NAME% for environment variables and text pipelines such as dir /b | findstr /i pattern. Use echo %COMSPEC% to identify the interpreter and ver for the Windows version.",
+          "Write command arguments directly in this syntax, even if earlier messages used another shell. Only launch a nested interpreter when the task explicitly requires it.",
+        ].join(" ");
         const buildToolPayload = (list: ChatToolDefinition[]) =>
           list
             .filter((tool) => tool?.name)
             .map((tool) => ({
               name: String(tool.name),
-              description: String(tool.description ?? ""),
+              description: tool.name === "run_command" && shellGuidance
+                ? [tool.description, shellGuidance].filter(Boolean).join(" ")
+                : String(tool.description ?? ""),
               parameters: tool.parameters ?? {},
             }));
-        const availableTools = resolveAvailableTools();
-        emit("status", { message: "loading_tools" });
         const systemPrompt =
           [
             input.noTools === true ? "" : String(agent?.prompt ?? "").trim(),
             optionalContext,
             injectedContext,
+            shellGuidance,
           ]
             .filter(Boolean)
             .join("\n\n") || undefined;
@@ -2700,6 +2728,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
               connectorWorkspacePath: String(input.connectorWorkspacePath ?? session.connector_workspace_path ?? ""),
               // Forwarded as stored; an empty row (stored before the sandbox
               // existed) is resolved by the executor, not re-guessed here.
+              connectorWindowsShell: windowsShell,
               connectorApprovalMode: String(input.connectorApprovalMode ?? session.connector_approval_mode ?? ""),
               connectorAutoApprove: input.connectorAutoApprove === true || session.connector_auto_approve === true || Number(session.connector_auto_approve ?? 0) === 1,
             });

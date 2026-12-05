@@ -295,8 +295,17 @@ Write-Note "Repository: $Repo"
 Write-Note "Branch:     $Branch"
 if ($script:DryRun) { Write-Note "Mode:       dry run (nothing will be changed)" }
 
-Write-Step "Checking git, Node.js and Yarn"
+Write-Step "Checking Windows dependencies"
 Ensure-Git
+if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+  Write-Note "Building the Windows AppContainer launcher from source needs Go 1.26.3 or newer."
+  if (Confirm-Answer "Install Go with winget?" $true) {
+    if (Install-WithWinget "GoLang.Go" "Go") { Update-Path }
+  }
+  if (-not $script:DryRun -and -not (Get-Command go -ErrorAction SilentlyContinue)) {
+    throw "Install Go from https://go.dev/dl/ and rerun the installer."
+  }
+}
 Ensure-Node
 Ensure-Yarn
 

@@ -2,6 +2,12 @@
 
 package main
 
+import "errors"
+
+func prepareWindowsPowerShell([]string) (string, error) {
+	return "", errors.New("PowerShell preparation requires Windows")
+}
+
 func defaultSandboxBackend() string {
 	return "portable-copy"
 }
@@ -10,6 +16,4 @@ func appContainerAvailable() bool {
 	return false
 }
 
-func runAppContainerCommand(workspace string, command string, timeoutSec int) (commandResult, error) {
-	return runCommandInDir(workspace, command, timeoutSec)
-}
+func runAppContainerLauncher(args []string, cleanup bool) int { return 125 }

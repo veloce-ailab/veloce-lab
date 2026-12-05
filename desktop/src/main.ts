@@ -351,6 +351,7 @@ async function ensureBuiltinServerRunning() {
     const runtime = fs.existsSync(serverRuntimePath) ? serverRuntimePath : process.execPath
     const env: NodeJS.ProcessEnv = {
       ...desktopProcessEnv(),
+      VELOCE_ROOT: process.env.VELOCE_ROOT || desktopServerDir(),
       NODE_ENV: "production",
       PORT: String(port),
     }

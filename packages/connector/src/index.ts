@@ -316,7 +316,7 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
           message:
             status === "pending_approval"
               ? `"${action}" is waiting for your approval on the device page; approve it there and run the tool again.`
-              : `"${action}" is still running on the device; run the tool again to see the result.`,
+              : `"${action}" is still running. Check this task on the device page for its result.`,
         };
       await new Promise((resolve) => ctx.setTimeout(resolve, 200));
     }

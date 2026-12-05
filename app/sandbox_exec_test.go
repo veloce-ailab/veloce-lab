@@ -9,6 +9,11 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	dispatchSandboxLauncher()
+	os.Exit(m.Run())
+}
+
 // escapeTarget is somewhere this process may write but a confined command may
 // not: the repository directory itself, which is outside every writable root the
 // sandbox grants.
@@ -23,10 +28,10 @@ func escapeTarget(t *testing.T) string {
 
 func TestSandboxLaunchersOfferEveryMechanismThisHostHas(t *testing.T) {
 	workspace := t.TempDir()
-	if _, _, err := sandboxLaunchers(workspace, "true"); err != nil {
+	if _, _, err := sandboxLaunchers(workspace, "true", t.TempDir(), ""); err != nil {
 		t.Fatalf("sandboxLaunchers: %v", err)
 	}
-	launchers, _, err := sandboxLaunchers(workspace, "printf hi > a.txt")
+	launchers, _, err := sandboxLaunchers(workspace, "printf hi > a.txt", t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,19 +72,19 @@ func TestSandboxLaunchersOfferEveryMechanismThisHostHas(t *testing.T) {
 }
 
 func TestSandboxedCommandRefusesRootWorkspace(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("only hosts with a kernel sandbox reach this check")
 	}
-	if _, _, err := sandboxLaunchers(string(filepath.Separator), "true"); err == nil {
+	if _, _, err := sandboxLaunchers(filepath.VolumeName(t.TempDir())+string(filepath.Separator), "true", t.TempDir(), ""); err == nil {
 		t.Fatal("a sandbox rooted at the filesystem root grants the whole machine")
 	}
-	if _, _, err := sandboxLaunchers("", "true"); err == nil {
+	if _, _, err := sandboxLaunchers("", "true", t.TempDir(), ""); err == nil {
 		t.Fatal("a sandbox without a workspace has no boundary")
 	}
 	if runtime.GOOS != "windows" {
 		link := filepath.Join(t.TempDir(), "root-link")
 		if err := os.Symlink(string(filepath.Separator), link); err == nil {
-			if _, _, err := sandboxLaunchers(link, "true"); err == nil {
+			if _, _, err := sandboxLaunchers(link, "true", t.TempDir(), ""); err == nil {
 				t.Fatal("a workspace that links to the root grants the whole machine")
 			}
 		}
@@ -87,15 +92,15 @@ func TestSandboxedCommandRefusesRootWorkspace(t *testing.T) {
 }
 
 func TestRunSandboxedCommandWritesInsideAndRefusesOutside(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("no kernel sandbox on this platform")
 	}
 	workspace := t.TempDir()
-	if launchers, _, err := sandboxLaunchers(workspace, "true"); err != nil || len(launchers) == 0 {
+	if launchers, _, err := sandboxLaunchers(workspace, "true", t.TempDir(), ""); err != nil || len(launchers) == 0 {
 		t.Skip("this host provides no kernel sandbox")
 	}
 	inside := filepath.Join(workspace, "inside.txt")
-	result, err := runSandboxedCommand(workspace, "printf hi > inside.txt", 30)
+	result, err := runSandboxedCommand(workspace, "echo hi > inside.txt", 30, "")
 	if err != nil {
 		t.Fatalf("writing inside the workspace failed: %v (%s)", err, result.Output)
 	}
@@ -111,7 +116,11 @@ func TestRunSandboxedCommandWritesInsideAndRefusesOutside(t *testing.T) {
 	// still checked, only the attribution is skipped.
 	writable := os.WriteFile(escape, []byte("probe"), 0o644) == nil
 	_ = os.Remove(escape)
-	result, err = runSandboxedCommand(workspace, "printf nope > "+shellQuote(escape), 30)
+	target := shellQuote(escape)
+	if runtime.GOOS == "windows" {
+		target = `"` + escape + `"`
+	}
+	result, err = runSandboxedCommand(workspace, "echo nope > "+target, 30, "")
 	if err == nil {
 		t.Fatalf("an escaping write must fail, got %+v", result)
 	}

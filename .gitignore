@@ -15,6 +15,7 @@ log/
 /old/
 transfer.md
 /.cache/
+/.tmp/
 node_modules/
 .yarn/install-state.gz
 .tmp-koishi-webui/

@@ -12,6 +12,7 @@ export interface ConnectorContext {
   connectorDeviceId?: string;
   connectorWorkspacePath?: string;
   connectorApprovalMode?: string;
+  connectorWindowsShell?: "cmd" | "pwsh";
   connectorAutoApprove?: boolean;
 }
 
@@ -131,7 +132,7 @@ export function apply(ctx: Context) {
     // and it names the one way out of that boundary, which is to ask the user.
     [
       "run_command",
-      "Run a shell command in the workspace. In sandbox mode the command may write inside the workspace and the kernel refuses writes anywhere else. If a command genuinely cannot stay inside the workspace (a package manager writing a shared cache, a tool that needs a system path), pass request_full_access: true with a one-line full_access_reason: the user is asked to approve running this one command outside the sandbox, and it does not run unless they approve.",
+      "Run a shell command in the workspace. Windows sandbox commands use the shell selected for this session (cmd by default, or PowerShell 7). In sandbox mode the command may write inside the workspace and the kernel refuses writes anywhere else. If a command genuinely cannot stay inside the workspace (a package manager writing a shared cache, a tool that needs a system path), pass request_full_access: true with a one-line full_access_reason: the user is asked to approve running this one command outside the sandbox, and it does not run unless they approve.",
       "run_command",
       {
         command: { type: "string", description: "The command line to run, in a shell." },
@@ -163,7 +164,9 @@ export function apply(ctx: Context) {
         : connector.execute(
           context.userId,
           action,
-          connectorInput(input as Record<string, unknown>, context),
+          connectorInput(action === "run_command"
+            ? { ...(input as Record<string, unknown>), shell: context.connectorWindowsShell }
+            : input as Record<string, unknown>, context),
         ),
     });
   }
