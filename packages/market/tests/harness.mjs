@@ -5,8 +5,8 @@ import vm from "node:vm";
 import ts from "typescript";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-export async function loadModule(entry, { fetch, stubs = {} } = {}) {
-  const context = vm.createContext({ console, URL, URLSearchParams, Buffer, AbortController, AbortSignal, fetch });
+export async function loadModule(entry, { fetch, stubs = {}, globals = {} } = {}) {
+  const context = vm.createContext({ console, URL, URLSearchParams, Buffer, AbortController, AbortSignal, fetch, ...globals });
   const cache = new Map();
   async function load(file) {
     if (cache.has(file)) return cache.get(file);

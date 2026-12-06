@@ -28,11 +28,11 @@ import {
   useConfirmDialog,
   useSearchParams,
 } from "@velocelab/dashboard/frontend";
-import { categories, type RegistryIndex, type RegistryPackage } from "../src/types";
+import { categories, isInstanceAction, type PackageAction, type RegistryIndex, type RegistryPackage } from "../src/types";
 import { displayDate, filterPackages, localizedText, safeLink } from "./model";
 
 type RequestError = Error & { response?: { status?: number; data?: { error?: string } } };
-type PackageAction = "download" | "update" | "uninstall";
+type ActionRequest = { name: string; action: PackageAction; instanceId?: string };
 
 function ErrorState({ title, detail, retry }: { title: string; detail?: string; retry?: () => void }) {
   const { t } = useI18n();
@@ -49,11 +49,12 @@ function ErrorState({ title, detail, retry }: { title: string; detail?: string; 
   );
 }
 
-function PackageDetail({ item, canManage, busy, onAction }: {
+function PackageDetail({ item, canManage, canConfigure, busy, onAction }: {
   item: RegistryPackage;
   canManage: boolean;
+  canConfigure: boolean;
   busy: boolean;
-  onAction: (action: PackageAction, item: RegistryPackage) => void;
+  onAction: (action: PackageAction, item: RegistryPackage, instanceId?: string) => void;
 }) {
   const { t, language } = useI18n();
   const published = displayDate(item.publishedAt, language);
@@ -101,9 +102,8 @@ function PackageDetail({ item, canManage, busy, onAction }: {
           </Badge>
           {item.updateAvailable && <Badge>{t("market.updates")}</Badge>}
         </div>
-        {item.builtin ? (
-          <p className="text-xs text-muted-foreground">{t("market.builtinHint")}</p>
-        ) : canManage && (
+        {item.builtin && <p className="text-xs text-muted-foreground">{t("market.builtinHint")}</p>}
+        {canManage && !item.builtin && (
           <div className="flex flex-wrap gap-2">
             {!item.installed && !item.localOnly && (
               <Button disabled={busy} onClick={() => onAction("download", item)}>{t("market.download")}</Button>
@@ -115,9 +115,34 @@ function PackageDetail({ item, canManage, busy, onAction }: {
               <Button variant="destructive" disabled={busy} onClick={() => onAction("uninstall", item)}>{t("market.uninstall")}</Button>
             )}
             {item.installed && !item.canUninstall && (
-              <p className="text-xs text-muted-foreground">{t("market.transitiveHint")}</p>
+              <p className="text-xs text-muted-foreground">{t("market.transitiveHint")} {item.requiredBy?.join(", ")}</p>
             )}
+            {!!item.updateConflicts?.length && <p className="text-xs text-muted-foreground">{t("market.incompatible")} {item.updateConflicts.join(", ")}</p>}
           </div>
+        )}
+        {(item.installed || !!item.instances?.length) && (
+          <section className="space-y-2" aria-label={t("market.instances")}>
+            <h2 className="text-sm font-medium">{t("market.instances")}</h2>
+            {item.instances?.length ? item.instances.map(instance => (
+              <div key={instance.id} className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="break-all font-mono text-xs">{instance.id}</span>
+                  <Badge variant="outline">{t(instance.enabled ? "market.enabled" : "market.disabled")}</Badge>
+                  {canConfigure && <>
+                    <Button size="sm" variant="outline" disabled={busy || instance.requiredBy.length > 0 || (!instance.enabled && !item.installed)}
+                      onClick={() => onAction(instance.enabled ? "disable" : "enable", item, instance.id)}>
+                      {t(instance.enabled ? "market.disable" : "market.enable")}
+                    </Button>
+                    <Button size="sm" variant="destructive" disabled={busy || instance.requiredBy.length > 0}
+                      onClick={() => onAction("delete", item, instance.id)}>{t("market.delete")}</Button>
+                  </>}
+                </div>
+                {instance.requiredBy.length > 0 && <p className="text-xs text-muted-foreground">{t("market.requiredBy")} {instance.requiredBy.join(", ")}</p>}
+              </div>
+            )) : canConfigure ? (
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction("enable", item)}>{t("market.enableDefault")}</Button>
+            ) : <p className="text-xs text-muted-foreground">{t("market.noInstances")}</p>}
+          </section>
         )}
         {item.keywords.length > 0 && (
           <div aria-label={t("market.keywords")} className="flex flex-wrap gap-2">
@@ -244,19 +269,19 @@ export default function Market() {
     retry: (count, error) => ![400, 404].includes(error.response?.status ?? 0) && count < 1,
   });
   const detailStatus = detail.error?.response?.status;
-  const operation = useMutation<{ restartRequired: boolean }, RequestError, { name: string; action: PackageAction }>({
+  const operation = useMutation<{ restartRequired: boolean }, RequestError, ActionRequest>({
     mutationFn: async (body) => (await api.post("/market/package/action", body, { timeout: 360_000 })).data,
     onError: () => { void client.invalidateQueries({ queryKey: ["market"] }); },
   });
-  const onAction = async (action: PackageAction, item: RegistryPackage) => {
+  const onAction = async (action: PackageAction, item: RegistryPackage, instanceId?: string) => {
     if (operation.isPending || operation.isSuccess) return;
     const accepted = await confirm({
-      title: `${t(`market.${action}`)} · ${item.name}`,
-      description: t(action === "uninstall" ? "market.uninstallConfirm" : "market.operationConfirm"),
+      title: `${t(`market.${action}`)} · ${instanceId ?? item.name}`,
+      description: t(action === "uninstall" || isInstanceAction(action) ? `market.${action}Confirm` : "market.operationConfirm"),
       confirmLabel: t(`market.${action}`),
-      destructive: action === "uninstall",
+      destructive: action === "uninstall" || action === "delete",
     });
-    if (accepted) operation.mutate({ action, name: item.name });
+    if (accepted) operation.mutate({ action, name: item.name, instanceId });
   };
   const listBody = (
     <aside className="flex h-full min-h-0 w-full flex-col border-r bg-card">
@@ -440,7 +465,7 @@ export default function Market() {
             <p role="status" className="text-sm text-muted-foreground">{t("market.localFallback")}</p>
           )}
           {list.data && !list.data.canManage && (
-            <p className="text-sm text-muted-foreground">{t("market.readOnly")} {list.data.managementReason}</p>
+            <p className="text-sm text-muted-foreground">{list.data.canConfigure ? "" : t("market.readOnly")} {list.data.managementReason}</p>
           )}
           {operation.isPending && (
             <p role="status" className="text-sm">{t("market.operating")} {operation.variables.name}</p>
@@ -478,7 +503,7 @@ export default function Market() {
               retry={detailStatus === 404 || detailStatus === 400 ? undefined : () => { void detail.refetch(); }}
             />
           ) : detail.data ? (
-            <PackageDetail item={detail.data} canManage={list.data?.canManage === true} busy={operation.isPending || operation.isSuccess} onAction={(action, item) => { void onAction(action, item); }} />
+            <PackageDetail item={detail.data} canManage={list.data?.canManage === true} canConfigure={list.data?.canConfigure === true} busy={operation.isPending || operation.isSuccess} onAction={onAction} />
           ) : null}
         </div>
       </section>

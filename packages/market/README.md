@@ -3,8 +3,8 @@
 `@velocelab/market` is a built-in Yumeri workspace plugin for browsing the
 [Veloce Lab Registry](https://registry.veloce.flweb.cn). It provides search,
 category/source/download-state filters, package details, and administrator-only
-download, update and uninstall operations. Enabling and disabling plugins remain
-outside this plugin's scope.
+download, update and uninstall operations. Administrators can also enable,
+disable or delete individual plugin instances.
 
 ## Architecture
 
@@ -27,7 +27,8 @@ The frontend registers `/settings/market` in the existing settings frame and
 reuses the dashboard's React runtime, UI components, and theme. Both the page
 and its navigation entry require permission level 10. The backend applies the
 same check through `user.require(session, 10)`. Package mutations require level
-100; the list response's `canManage` also accounts for host capabilities/locks.
+100. The list reports `canManage` for package changes and `canConfigure` for
+instance changes, taking host capabilities and locks into account.
 
 The endpoints are:
 
@@ -35,7 +36,7 @@ The endpoints are:
 | --- | --- |
 | `GET /api/market/packages` | `/index.json` |
 | `GET /api/market/package?name=@scope/name` | `/v1/packages/<encoded-name>` |
-| `POST /api/market/package/action` | `{name, action: "download" \| "update" \| "uninstall"}` |
+| `POST /api/market/package/action` | `{name, action}` for download, update or uninstall. Use `{name, instanceId, action}` for enable, disable or delete. |
 
 Registry responses are normalized `RegistryIndex` / `RegistryPackage` objects,
 not full npm manifests or READMEs. Missing descriptions and optional metadata
@@ -61,7 +62,9 @@ Each request uses an inspection snapshot with local manifest caching. Download
 and update resolve a fresh exact version from the configured registry; clients
 cannot submit version ranges, tags, commands or target URLs. The host package
 manager uses its existing npm registry/authentication configuration to obtain
-that version. Uninstall does not require the remote registry.
+that version. Locally recognized plugins support offline instance management and
+uninstall. For installed packages identified solely by their registry listing,
+the market verifies that listing before changing them.
 
 ## Package operations and deployment limits
 
@@ -79,25 +82,34 @@ with the market. The supported model is one Yumeri server per project.
 - Actual workspace package identities are built-ins, regardless of npm scope or
   registry badges. Desktop packaging writes `veloce-builtins.json` with the exact
   bundled workspace names. Built-ins cannot be removed or overwritten; update
-  them with the application. The current desktop resource payload has no project
-  manifest and is therefore read-only; the market never creates one there.
+  them with the application. Desktop can still manage instances through its
+  writable user configuration, including when its server payload is read-only.
 - Updates preserve all configured instances and their enabled states. A new
   module is saved disabled unless it already has configured instances. Conflicting
   instance IDs are rejected without overwriting another module's configuration.
+- Update preflight checks resolved dependents' semver ranges, installed peers
+  against the target release's reported ranges, and required services reported
+  by that release for enabled instances. The market only knows the new
+  version's service declarations when supplied by the registry.
+- Disable keeps an instance's configuration. Delete removes that one instance.
+  The package and its business data remain available. Enable checks the
+  installed module's required services using the selected instance's config.
+  An installed plugin with no instances can create and enable a default one.
+  The market blocks removal of the last provider of a running instance's
+  required service. Optional service integrations do not block changes.
 - Uninstall is limited to recognized local plugin packages declared directly by
   the root project. Packages needed by another package and packages linked outside
   the project's `node_modules` are protected. Every instance of the removed module
   is removed from config before invoking the package manager, preventing Yumeri's
   `--auto-install` from restoring it at restart. Plugin business data is retained.
-- Yumeri 3.1.x's runtime `configPath` is read through a narrow adapter. Its
-  `saveConfig()` catches errors, so persistence is checked by reading that exact
-  file (including a `-c` file outside cwd). Failure recovery restores only touched
-  config keys, refusing to overwrite conflicting concurrent edits. This is not a
-  package-manager transaction: package/lock files or lifecycle processes can remain
-  changed after failure. The client refreshes inventory rather than claiming a
-  rollback.
+- Instance changes are persisted by atomically replacing the Yumeri 3.2
+  override beside the selected configuration (or at the loader's explicit
+  override path). Toggling preserves the original configuration patch.
+  Failure recovery restores touched keys and checks for concurrent edits.
+  Package files or lifecycle processes can remain changed after a CLI failure.
 - A process-wide lock shared by all market instances plus `.veloce-market.lock`
-  serializes operations. Successful commands verify actual installed state and
+  serializes operations. The lock lives beside the user override in desktop
+  deployments without a project manifest. Successful package commands verify actual installed state and
   schedule the existing managed-worker exit-code-10 restart. A package-command
   failure, timeout, output overflow, or failed config restoration keeps recovery
   locked. An administrator must inspect running package/lifecycle processes,
@@ -170,7 +182,5 @@ and unload cancellation, permission checks, registration, runtime sharing, and
 search/link handling. The source tests use Node's VM modules like the existing
 Lab plugin tests.
 
-Package-management behavior has been reviewed statically with TypeScript/noEmit
-and source review. The release artifacts were compiled with the market production
-build. No actual package operation, test suite, server or browser was run to
-validate this release's package-management behavior.
+The operation fixtures also cover per-instance actions, configuration overrides,
+desktop configuration-only management and dependency conflicts.
