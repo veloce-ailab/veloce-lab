@@ -3077,6 +3077,7 @@ __metadata:
     "@types/react": "npm:^19"
     "@types/react-dom": "npm:^19"
     "@types/react-is": "npm:^19"
+    "@velocelab/sandbox": "npm:0.1.0"
     "@xterm/addon-fit": "npm:^0.10.0"
     "@xterm/xterm": "npm:^5.3.0"
     class-variance-authority: "npm:^0.7.1"
@@ -3643,6 +3644,15 @@ __metadata:
     yumeri: ^3.0.0
   languageName: unknown
   linkType: soft
+
+"@velocelab/sandbox@npm:0.1.0":
+  version: 0.1.0
+  resolution: "@velocelab/sandbox@npm:0.1.0"
+  peerDependencies:
+    yumeri: ^3.0.0
+  checksum: 10c0/6e058099d8f45d60e1b9f1e6e533ec5c83173bcb9161917671850653ae4e7a427cf7f6c0fc557683c3965b5dde0dab3f8712164655859e569e937fdd3eacf34e
+  languageName: node
+  linkType: hard
 
 "@velocelab/scheduler@workspace:packages/scheduler":
   version: 0.0.0-use.local

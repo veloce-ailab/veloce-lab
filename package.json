@@ -17,6 +17,7 @@
     "start": "cross-env NODE_ENV=production yumeri start --auto-install --override yumeri.override.json"
   },
   "dependencies": {
+    "@velocelab/sandbox": "0.1.0",
     "yumeri": "^3.2.1"
   },
   "devDependencies": {
