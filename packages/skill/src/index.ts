@@ -1,12 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { Context, Database, Session } from "yumeri";
-import { createHash } from "node:crypto";
 import "@velocelab/dashboard";
-import "@velocelab/advanced-chat";
 import "@velocelab/advanced-chat";
 import "@velocelab/file";
 import { ensureTables } from "./tables.js";
-import { parseSkillArchive } from "./archive.js";
+import {
+  formatCompatibilitySummary,
+  isSkillCompatible,
+  normalizeAllowedTools,
+  normalizeCompatibility,
+  parseAllowedToolsJson,
+  parseCompatibilityJson,
+  parseSkillFrontmatter,
+} from "./metadata.js";
+import {
+  SkillStoreError,
+  deletePackageCompletely,
+  deleteSkillAndCleanup,
+  installSkillPackage,
+  listSkillFiles,
+  normalizeRelativeSkillPath,
+  readSkillFile,
+  skillContent,
+} from "./store.js";
+
 export const depend = [
   "dashboard",
   "advanced-chat",
@@ -17,34 +34,6 @@ export const provide = ["skill"];
 const communityAPI = "https://veloce-community.flweb.cn/api/v1";
 const maxSkillArchive = 64 << 20;
 const communityNotFound = Symbol("community-skill-not-found");
-
-function skillContent(row: any): string {
-  try {
-    const metadata = JSON.parse(String(row.metadata_json ?? "{}"));
-    return String(metadata.content ?? "");
-  } catch {
-    return String(row.metadata_json ?? "");
-  }
-}
-
-function skillFrontmatter(content: string, fallbackName: string) {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
-  const metadata: Record<string, string> = {};
-  for (const line of (match?.[1] ?? "").split(/\r?\n/)) {
-    const field = /^([\w-]+):\s*(.*)$/.exec(line);
-    if (field) metadata[field[1]] = field[2].trim().replace(/^(?:"([\s\S]*)"|'([\s\S]*)')$/, "$1$2");
-  }
-  const body = match ? content.slice(match[0].length) : content;
-  return {
-    name: metadata.name || fallbackName,
-    description: metadata.description || body.split(/\r?\n/).find((line) => line.trim())?.replace(/^#+\s*/, "") || "",
-    body,
-  };
-}
-
-function skillRoot(skillPath: string): string {
-  return skillPath.includes("/") ? skillPath.slice(0, skillPath.lastIndexOf("/")) : "";
-}
 
 async function fetchCommunitySkill<T>(route: string): Promise<T> {
   const response = await fetch(`${communityAPI}${route}`, {
@@ -58,22 +47,28 @@ async function fetchCommunitySkill<T>(route: string): Promise<T> {
     throw new Error("community response is too large");
   return JSON.parse(new TextDecoder().decode(bytes)) as T;
 }
+
 export interface SkillDefinition {
   id: string;
   name: string;
   description: string;
   content: string;
   enabled: boolean;
+  allowedTools?: string[];
+  compatibility?: Record<string, unknown>;
 }
+
 export interface SkillService {
   list(userId: number): Promise<SkillDefinition[]>;
   register(skill: SkillDefinition): () => void;
 }
+
 declare module "yumeri" {
   interface Components {
     skill: SkillService;
   }
 }
+
 export async function apply(ctx: Context) {
   ctx.component.dashboard.addEntry({
     dev: new URL("../frontend/index.tsx", import.meta.url).pathname,
@@ -84,23 +79,34 @@ export async function apply(ctx: Context) {
   const db = ctx.component.database as Database;
   await ensureTables(db);
   const files = ctx.component.file;
+
+  const toSkillDefinition = (row: any): SkillDefinition => ({
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description ?? ""),
+    content: skillContent(row),
+    enabled: row.enabled !== false,
+    allowedTools: parseAllowedToolsJson(row.allowed_tools),
+    compatibility: parseCompatibilityJson(row.compatibility),
+  });
+
   const service: SkillService = {
     list: async (userId) =>
       userId
         ? [
-            ...skills.filter((skill) => skill.enabled),
+            ...skills
+              .filter((skill) => skill.enabled)
+              .map((skill) => ({
+                ...skill,
+                allowedTools: normalizeAllowedTools(skill.allowedTools),
+                compatibility: normalizeCompatibility(skill.compatibility),
+              })),
             ...(
               await db.select("advanced_chat_packaged_skills", {
                 user_id: userId,
                 enabled: true,
               })
-            ).map((row: any) => ({
-              id: String(row.id),
-              name: String(row.name),
-              description: String(row.description ?? ""),
-              content: skillContent(row),
-              enabled: true,
-            })),
+            ).map(toSkillDefinition),
           ]
         : [],
     register(skill) {
@@ -112,26 +118,71 @@ export async function apply(ctx: Context) {
     },
   };
   ctx.registerComponent("skill", service);
+
+  const resolveScopedSkills = async (
+    userId: number,
+    skillIds?: string[],
+    mode?: string,
+  ): Promise<SkillDefinition[]> => {
+    const enabled = await service.list(userId);
+    const filtered = skillIds?.length
+      ? enabled.filter((skill) => skillIds.includes(String(skill.id)))
+      : enabled;
+    return filtered.filter((skill) =>
+      isSkillCompatible(skill.compatibility, { mode }),
+    );
+  };
+
+  const findScopedSkill = async (
+    userId: number,
+    skillRef: string,
+    skillIds?: string[],
+    mode?: string,
+  ): Promise<SkillDefinition> => {
+    const target = skillRef.trim();
+    if (!target) throw new Error("skill_id is required");
+    const scoped = await resolveScopedSkills(userId, skillIds, mode);
+    const byId = scoped.find((item) => String(item.id) === target);
+    if (byId) return byId;
+    const byName = scoped.filter(
+      (item) => item.name.toLowerCase() === target.toLowerCase(),
+    );
+    if (byName.length === 1) return byName[0];
+    if (byName.length > 1) {
+      throw new Error(`Multiple skills match "${target}"; specify skill_id`);
+    }
+    throw new Error("Skill not found or not enabled in this session");
+  };
+
   const chat = ctx.component["advanced-chat"];
   chat.registerContextProvider({
     id: "skill",
-    provide: async ({ userId, skillIds }) => {
-      const enabled = await service.list(userId);
-      // A selection narrows the prompt to the skills the session actually
-      // chose; without one every enabled skill is advertised.
-      const selected = skillIds?.length
-        ? enabled.filter((skill) => skillIds.includes(String(skill.id)))
-        : enabled;
+    provide: async ({ userId, skillIds, mode }) => {
+      const selected = await resolveScopedSkills(userId, skillIds, mode);
       if (!selected.length) return undefined;
-      return `Enabled skills:\n${selected
-        .map((skill) =>
-          skillIds?.length
-            ? `- ${skill.name}\n${String(skill.content ?? "").trim()}`
-            : `- ${skill.name}: ${skill.description}`,
-        )
-        .join("\n")}`;
+      const lines = selected.map((skill) => {
+        const meta: string[] = [];
+        if (skill.allowedTools?.length) {
+          meta.push(`Allowed tools: ${skill.allowedTools.join(", ")}`);
+        }
+        const compat = formatCompatibilitySummary(skill.compatibility);
+        if (compat) {
+          meta.push(`Compatibility: ${compat}`);
+        }
+        const metaBlock = meta.length ? `\n  ${meta.join(" | ")}` : "";
+        if (skillIds?.length) {
+          return `- ${skill.name} (id: \`${skill.id}\`)${metaBlock}\n${String(skill.content ?? "").trim()}`;
+        }
+        return `- ${skill.name} (id: \`${skill.id}\`): ${skill.description}${metaBlock}`;
+      });
+      return [
+        "Enabled skills:",
+        ...lines,
+        "Use `skill_list_files` to inspect bundled files inside a skill and `skill_read_file` to read SKILL.md or resource files on demand.",
+      ].join("\n");
     },
   });
+
   chat.registerTool({
     name: "skill_list",
     description: "List the skills available to this session",
@@ -140,14 +191,161 @@ export async function apply(ctx: Context) {
     // made the session's selection meaningless: the model could enumerate and
     // then read the skills that were deliberately left out.
     execute: async (_input, context) => {
-      const enabled = await service.list(context.userId);
-      const skillIds = context.skillIds;
-      return skillIds?.length
-        ? enabled.filter((skill) => skillIds.includes(String(skill.id)))
-        : enabled;
+      const selected = await resolveScopedSkills(
+        context.userId,
+        context.skillIds,
+        context.mode,
+      );
+      return selected.map((skill) => ({
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        content: skill.content,
+        allowed_tools: skill.allowedTools ?? [],
+        compatibility: skill.compatibility ?? {},
+        enabled: skill.enabled,
+      }));
     },
   });
-  const user = (s: Session) => (s.properties.user as { id?: number } | undefined)?.id;
+
+  chat.registerTool({
+    name: "skill_list_files",
+    description:
+      "List the internal files (SKILL.md and bundled resources) of an enabled skill",
+    parameters: {
+      type: "object",
+      properties: {
+        skill_id: {
+          type: "string",
+          description: "The skill id (or unique skill name) from skill_list",
+        },
+      },
+      required: ["skill_id"],
+    },
+    execute: async (input, context) => {
+      const skillRef = String(
+        (input as any)?.skill_id ?? (input as any)?.skill ?? "",
+      );
+      const skill = await findScopedSkill(
+        context.userId,
+        skillRef,
+        context.skillIds,
+        context.mode,
+      );
+      const row: any = await db.selectOne("advanced_chat_packaged_skills", {
+        id: skill.id,
+        user_id: context.userId,
+      });
+      if (!row) {
+        const bytes = Buffer.byteLength(skill.content ?? "", "utf8");
+        return {
+          skill_id: skill.id,
+          name: skill.name,
+          files: bytes
+            ? [{ path: "SKILL.md", size: bytes, is_skill_md: true }]
+            : [],
+        };
+      }
+      const entries = await listSkillFiles(db, context.userId, row);
+      return {
+        skill_id: skill.id,
+        name: skill.name,
+        files: entries.map((entry) => ({
+          path: entry.path,
+          size: entry.size,
+          is_skill_md: entry.skill,
+        })),
+      };
+    },
+  });
+
+  chat.registerTool({
+    name: "skill_read_file",
+    description:
+      "Read a file inside an enabled skill package (defaults to SKILL.md when path is omitted)",
+    parameters: {
+      type: "object",
+      properties: {
+        skill_id: {
+          type: "string",
+          description: "The skill id (or unique skill name) from skill_list",
+        },
+        path: {
+          type: "string",
+          description:
+            "Relative file path within the skill (from skill_list_files). Omit to read SKILL.md.",
+        },
+        offset: {
+          type: "integer",
+          description: "Byte offset to start reading from (default 0)",
+        },
+        limit: {
+          type: "integer",
+          description:
+            "Maximum bytes to return (default 65536, max 262144)",
+        },
+      },
+      required: ["skill_id"],
+    },
+    execute: async (input, context) => {
+      const payload = (input ?? {}) as Record<string, unknown>;
+      const skillRef = String(payload.skill_id ?? payload.skill ?? "");
+      const skill = await findScopedSkill(
+        context.userId,
+        skillRef,
+        context.skillIds,
+        context.mode,
+      );
+      const row: any = await db.selectOne("advanced_chat_packaged_skills", {
+        id: skill.id,
+        user_id: context.userId,
+      });
+      if (!row) {
+        const requested =
+          typeof payload.path === "string" && payload.path.trim()
+            ? normalizeRelativeSkillPath(payload.path)
+            : "SKILL.md";
+        if (requested !== "SKILL.md") {
+          throw new Error("Skill file not found");
+        }
+        const bytes = Buffer.from(skill.content ?? "", "utf8");
+        const offset = Math.max(0, Math.floor(Number(payload.offset) || 0));
+        const limit = Math.min(
+          256 * 1024,
+          Math.max(1, Math.floor(Number(payload.limit) || 64 * 1024)),
+        );
+        const slice = bytes.subarray(offset, offset + limit);
+        return {
+          skill_id: skill.id,
+          name: skill.name,
+          path: "SKILL.md",
+          content: slice.toString("utf8"),
+          size: bytes.length,
+          offset,
+          returned_bytes: slice.length,
+          truncated: offset + slice.length < bytes.length,
+        };
+      }
+      const result = await readSkillFile({
+        db,
+        files,
+        userId: context.userId,
+        row,
+        path: typeof payload.path === "string" ? payload.path : undefined,
+        offset: payload.offset as number | undefined,
+        limit: payload.limit as number | undefined,
+      });
+      return {
+        skill_id: skill.id,
+        name: skill.name,
+        ...result,
+      };
+    },
+  });
+
+  const user = (s: Session) =>
+    (s.properties.user as { id?: number } | undefined)?.id;
+
   ctx
     .route("/api/user/advanced-chat/community/skills/:id/import")
     .methods("POST")
@@ -189,35 +387,34 @@ export async function apply(ctx: Context) {
         );
         return;
       }
-      const sourceName = String(
+      const rawSourceName = String(
         metadata.source_name ?? metadata.name ?? `${id}.zip`,
       ).trim();
-      const packageId = randomUUID();
-      const storagePath = `skills/${userId}/packages/${packageId}.zip`;
-      const now = new Date().toISOString();
+      const sourceName = /\.(zip|tar\.gz|tgz)$/i.test(rawSourceName)
+        ? rawSourceName
+        : `${rawSourceName}.zip`;
       try {
-        await files.write(storagePath, archive);
-        const row = await db.create("advanced_chat_skill_packages", {
-          id: packageId,
-          user_id: userId,
-          name: String(metadata.name ?? id),
-          source_name: sourceName,
-          storage_path: storagePath,
-          size: archive.byteLength,
-          file_count: 0,
-          hash: createHash("sha256").update(archive).digest("hex"),
-          status: "stored",
-          error_text: "",
-          created_at: now,
-          updated_at: now,
-        } as any);
-        s.respond({ package: row }, "json");
-      } catch {
-        await files.remove(storagePath).catch(() => undefined);
+        const result = await installSkillPackage({
+          db,
+          files,
+          userId,
+          archive: Buffer.from(archive),
+          sourceName,
+          packageName: String(metadata.name ?? id),
+          source: "community",
+        });
+        s.respond(result, "json");
+      } catch (error) {
+        if (error instanceof SkillStoreError) {
+          s.status = error.status;
+          s.respond({ error: error.message }, "json");
+          return;
+        }
         s.status = 500;
         s.respond({ error: "Failed to import community skill" }, "json");
       }
     });
+
   ctx
     .route("/api/user/advanced-chat/skills")
     .methods("GET")
@@ -225,6 +422,7 @@ export async function apply(ctx: Context) {
       const id = user(s);
       if (id !== undefined) s.respond(await service.list(id), "json");
     });
+
   ctx
     .route("/api/user/advanced-chat/skills")
     .methods("POST")
@@ -232,21 +430,31 @@ export async function apply(ctx: Context) {
       const id = user(s);
       if (id === undefined) return;
       const input = (await s.parseRequestBody()) as any;
+      const content = String(input.content ?? "");
+      const parsed = parseSkillFrontmatter(content, String(input.name ?? "Skill"));
+      const allowedTools =
+        input.allowed_tools !== undefined || input.allowedTools !== undefined
+          ? normalizeAllowedTools(input.allowed_tools ?? input.allowedTools)
+          : parsed.allowedTools;
+      const compatibility =
+        input.compatibility !== undefined
+          ? normalizeCompatibility(input.compatibility)
+          : parsed.compatibility;
       const now = new Date().toISOString();
       const row = await db.create("advanced_chat_packaged_skills", {
         id: randomUUID(),
         user_id: id,
         package_id: "",
-        name: String(input.name ?? "Skill"),
-        description: String(input.description ?? ""),
+        name: String(input.name ?? parsed.name ?? "Skill"),
+        description: String(input.description ?? parsed.description ?? ""),
         source: "user",
         skill_path: "",
         root_path: "",
-        metadata_json: JSON.stringify({ content: input.content ?? "" }),
-        allowed_tools: "[]",
-        compatibility: "{}",
+        metadata_json: JSON.stringify({ content }),
+        allowed_tools: JSON.stringify(allowedTools),
+        compatibility: JSON.stringify(compatibility),
         enabled: input.enabled !== false,
-        size: Buffer.byteLength(String(input.content ?? "")),
+        size: Buffer.byteLength(content),
         hash: "",
         created_at: now,
         updated_at: now,
@@ -254,13 +462,14 @@ export async function apply(ctx: Context) {
       s.status = 201;
       s.respond(row, "json");
     });
+
   ctx
     .route("/api/user/advanced-chat/skills/:id")
     .methods("PUT")
     .action(async (s, _p, skillId) => {
       const id = user(s);
       if (id === undefined) return;
-      const existing = await db.selectOne("advanced_chat_packaged_skills", {
+      const existing: any = await db.selectOne("advanced_chat_packaged_skills", {
         id: skillId,
         user_id: id,
       });
@@ -270,7 +479,23 @@ export async function apply(ctx: Context) {
         return;
       }
       const input = (await s.parseRequestBody()) as any;
-      const content = String(input.content ?? "");
+      const content =
+        input.content !== undefined
+          ? String(input.content)
+          : skillContent(existing);
+      const parsed = parseSkillFrontmatter(content, String(existing.name ?? "Skill"));
+      const allowedTools =
+        input.allowed_tools !== undefined || input.allowedTools !== undefined
+          ? normalizeAllowedTools(input.allowed_tools ?? input.allowedTools)
+          : input.content !== undefined && parsed.allowedTools.length
+            ? parsed.allowedTools
+            : parseAllowedToolsJson(existing.allowed_tools);
+      const compatibility =
+        input.compatibility !== undefined
+          ? normalizeCompatibility(input.compatibility)
+          : input.content !== undefined && Object.keys(parsed.compatibility).length
+            ? parsed.compatibility
+            : parseCompatibilityJson(existing.compatibility);
       await db.update(
         "advanced_chat_packaged_skills",
         { id: skillId, user_id: id },
@@ -278,6 +503,8 @@ export async function apply(ctx: Context) {
           name: String(input.name ?? existing.name),
           description: String(input.description ?? existing.description),
           metadata_json: JSON.stringify({ content }),
+          allowed_tools: JSON.stringify(allowedTools),
+          compatibility: JSON.stringify(compatibility),
           enabled: input.enabled !== false,
           size: Buffer.byteLength(content),
           updated_at: new Date().toISOString(),
@@ -291,17 +518,19 @@ export async function apply(ctx: Context) {
         "json",
       );
     });
+
   ctx
     .route("/api/user/advanced-chat/skills/:id/content")
     .methods("GET")
     .action(async (s, _p, skillId) => {
       const id = user(s);
-      const row: any = id !== undefined
-        ? await db.selectOne("advanced_chat_packaged_skills", {
-            id: skillId,
-            user_id: id,
-          })
-        : undefined;
+      const row: any =
+        id !== undefined
+          ? await db.selectOne("advanced_chat_packaged_skills", {
+              id: skillId,
+              user_id: id,
+            })
+          : undefined;
       if (!row) {
         s.status = 404;
         s.respond({ error: "Skill not found" }, "json");
@@ -312,91 +541,109 @@ export async function apply(ctx: Context) {
         "json",
       );
     });
+
   ctx
     .route("/api/user/advanced-chat/skills/:id")
     .methods("GET")
     .action(async (s, _p, skillId) => {
       const id = user(s);
-      const row: any = id !== undefined
-        ? await db.selectOne("advanced_chat_packaged_skills", { id: skillId, user_id: id })
-        : undefined;
+      const row: any =
+        id !== undefined
+          ? await db.selectOne("advanced_chat_packaged_skills", {
+              id: skillId,
+              user_id: id,
+            })
+          : undefined;
       if (!row) {
         s.status = 404;
         s.respond({ error: "Skill not found" }, "json");
         return;
       }
-      const content = skillContent(row);
       const skillPackage: any = row.package_id
-        ? await db.selectOne("advanced_chat_skill_packages", { id: row.package_id, user_id: id })
+        ? await db.selectOne("advanced_chat_skill_packages", {
+            id: row.package_id,
+            user_id: id,
+          })
         : undefined;
-      const rootPath = String(row.root_path ?? "");
-      const packageFiles = row.package_id
-        ? await db.select("advanced_chat_skill_package_files", { package_id: row.package_id, user_id: id })
-        : [];
-      const filesList = packageFiles
-        .filter((file: any) => rootPath ? String(file.path).startsWith(`${rootPath}/`) : true)
-        .map((file: any) => {
-          const path = rootPath ? String(file.path).slice(rootPath.length + 1) : String(file.path);
-          return { path, size: Number(file.size) || 0, skill: String(file.path) === String(row.skill_path) };
-        });
-      s.respond({
-        ...row,
-        package_name: String(skillPackage?.name ?? ""),
-        package_source_name: String(skillPackage?.source_name ?? ""),
-        files: filesList.length ? filesList : (content ? [{ path: row.skill_path || "SKILL.md", size: Buffer.byteLength(content), skill: true }] : []),
-      }, "json");
+      const filesList = await listSkillFiles(db, id!, row);
+      s.respond(
+        {
+          ...row,
+          allowed_tools: parseAllowedToolsJson(row.allowed_tools),
+          compatibility: parseCompatibilityJson(row.compatibility),
+          package_name: String(skillPackage?.name ?? ""),
+          package_source_name: String(skillPackage?.source_name ?? ""),
+          files: filesList,
+        },
+        "json",
+      );
     });
+
   ctx
     .route("/api/user/advanced-chat/skills/:id/files")
     .methods("GET")
     .action(async (s, _p, skillId) => {
       const id = user(s);
-      const row: any = id !== undefined
-        ? await db.selectOne("advanced_chat_packaged_skills", { id: skillId, user_id: id })
-        : undefined;
+      const row: any =
+        id !== undefined
+          ? await db.selectOne("advanced_chat_packaged_skills", {
+              id: skillId,
+              user_id: id,
+            })
+          : undefined;
       const path = String(s.request.query?.path ?? "");
-      if (!row || !path || path.includes("..") || path.startsWith("/") || path.includes("\\")) {
+      if (!row || !path) {
         s.status = 404;
         s.respond({ error: "Skill file not found" }, "json");
         return;
       }
       try {
-        const packageRow: any = row.package_id
-          ? await db.selectOne("advanced_chat_skill_packages", { id: row.package_id, user_id: id })
-          : undefined;
-        let content: string;
-        if (packageRow?.storage_path && row.source === "upload") {
-          const relativePath = path.split("/").filter(Boolean).join("/");
-          const archivePath = [String(row.root_path ?? ""), relativePath].filter(Boolean).join("/");
-          const allowed = await db.selectOne("advanced_chat_skill_package_files", { package_id: row.package_id, user_id: id, path: archivePath });
-          if (!allowed) throw new Error("not found");
-          const storagePath = `skills/${id}/files/${row.package_id}/${archivePath}`;
-          content = (await files.read(storagePath)).toString("utf8");
-        } else {
-          if (path !== (row.skill_path || "SKILL.md")) throw new Error("not found");
-          content = skillContent(row);
-        }
-        const maxBytes = 256 * 1024;
-        const bytes = Buffer.from(content);
-        s.respond({ path, content: bytes.subarray(0, maxBytes).toString("utf8"), size: bytes.length, truncated: bytes.length > maxBytes }, "json");
+        const result = await readSkillFile({
+          db,
+          files,
+          userId: id!,
+          row,
+          path,
+          limit: 256 * 1024,
+        });
+        s.respond(
+          {
+            path: result.path,
+            content: result.content,
+            size: result.size,
+            truncated: result.truncated,
+          },
+          "json",
+        );
       } catch {
         s.status = 404;
         s.respond({ error: "Skill file not found" }, "json");
       }
     });
+
   ctx
     .route("/api/user/advanced-chat/skills/:id")
     .methods("DELETE")
     .action(async (s, _p, skillId) => {
       const id = user(s);
       if (id !== undefined) {
-        await db.remove("advanced_chat_packaged_skills", {
-          id: skillId,
-          user_id: id,
-        });
-        s.respond({ success: true }, "json");
+        const result = await deleteSkillAndCleanup(db, files, id, skillId);
+        if (!result.deleted) {
+          s.status = 404;
+          s.respond({ error: "Skill not found" }, "json");
+          return;
+        }
+        s.respond(
+          {
+            success: true,
+            package_deleted: result.packageDeleted,
+            removed_files: result.removedFiles,
+          },
+          "json",
+        );
       }
     });
+
   ctx
     .route("/api/user/advanced-chat/skill-packages")
     .methods("POST")
@@ -407,9 +654,15 @@ export async function apply(ctx: Context) {
         const input = (await s.parseRequestBody()) as any;
         const sourceName = String(input?.name ?? "skill.zip").trim();
         const lowerName = sourceName.toLowerCase();
-        if (!/\.(zip|tar\.gz|tgz)$/.test(lowerName) || /[\\/\0]/.test(sourceName)) {
+        if (
+          !/\.(zip|tar\.gz|tgz)$/.test(lowerName) ||
+          /[\\/\0]/.test(sourceName)
+        ) {
           s.status = 400;
-          s.respond({ error: "Skill package must be a zip, tar.gz, or tgz file" }, "json");
+          s.respond(
+            { error: "Skill package must be a zip, tar.gz, or tgz file" },
+            "json",
+          );
           return;
         }
         const raw = String(input?.data ?? input?.base64 ?? "").trim();
@@ -418,8 +671,14 @@ export async function apply(ctx: Context) {
           s.respond({ error: "Skill package data is required" }, "json");
           return;
         }
-        const encoded = raw.startsWith("data:") ? raw.slice(raw.indexOf(",") + 1) : raw;
-        if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+        const encoded = raw.startsWith("data:")
+          ? raw.slice(raw.indexOf(",") + 1)
+          : raw;
+        if (
+          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+            encoded,
+          )
+        ) {
           s.status = 400;
           s.respond({ error: "Invalid base64 package data" }, "json");
           return;
@@ -430,77 +689,28 @@ export async function apply(ctx: Context) {
           s.respond({ error: "Skill package is empty or too large" }, "json");
           return;
         }
-        let extracted: ReturnType<typeof parseSkillArchive>;
-        try {
-          extracted = parseSkillArchive(archive, sourceName);
-        } catch (error) {
-          s.status = 400;
-          s.respond({ error: error instanceof Error ? error.message : "Invalid skill package" }, "json");
+        const result = await installSkillPackage({
+          db,
+          files,
+          userId,
+          archive,
+          sourceName,
+          packageName: sourceName,
+          source: "upload",
+        });
+        s.status = 201;
+        s.respond(result, "json");
+      } catch (error) {
+        if (error instanceof SkillStoreError) {
+          s.status = error.status;
+          s.respond({ error: error.message }, "json");
           return;
         }
-        const skillFiles = extracted.filter((file) => file.path.toLowerCase().endsWith("skill.md"));
-        const packageId = randomUUID();
-        const storagePath = `skills/${userId}/packages/${packageId}.archive`;
-        const now = new Date().toISOString();
-        await files.write(storagePath, archive);
-        const writtenFiles: string[] = [];
-        try {
-          for (const file of extracted) {
-            const filePath = `skills/${userId}/files/${packageId}/${file.path}`;
-            await files.write(filePath, file.data);
-            writtenFiles.push(filePath);
-          }
-          const packageRow = await db.create("advanced_chat_skill_packages", {
-            id: packageId,
-            user_id: userId,
-            name: sourceName,
-            source_name: sourceName,
-            storage_path: storagePath,
-            size: archive.byteLength,
-            file_count: extracted.length,
-            hash: createHash("sha256").update(archive).digest("hex"),
-            status: "stored",
-            error_text: "",
-            created_at: now,
-            updated_at: now,
-          } as any);
-          for (const file of extracted) {
-            await db.create("advanced_chat_skill_package_files", {
-              id: randomUUID(), package_id: packageId, user_id: userId, path: file.path,
-              size: file.data.byteLength, hash: createHash("sha256").update(file.data).digest("hex"),
-            } as any);
-          }
-          const createdSkills = [];
-          for (const skillFile of skillFiles) {
-            const content = skillFile.data.toString("utf8");
-            const fallbackName = skillRoot(skillFile.path).split("/").filter(Boolean).at(-1) || sourceName.replace(/\.(tar\.gz|tgz|zip)$/i, "");
-            const metadata = skillFrontmatter(content, fallbackName);
-            createdSkills.push(await db.create("advanced_chat_packaged_skills", {
-              id: randomUUID(), user_id: userId, package_id: packageId,
-              name: metadata.name, description: metadata.description, source: "upload",
-              skill_path: skillFile.path, root_path: skillRoot(skillFile.path),
-              metadata_json: JSON.stringify({ content }), allowed_tools: "[]", compatibility: "{}",
-              enabled: true, size: skillFile.data.byteLength,
-              hash: createHash("sha256").update(skillFile.data).digest("hex"),
-              created_at: now, updated_at: now,
-            } as any));
-          }
-          s.status = 201;
-          s.respond({ package: packageRow, skills: createdSkills }, "json");
-        } catch {
-          for (const filePath of writtenFiles) await files.remove(filePath).catch(() => undefined);
-          await files.remove(storagePath).catch(() => undefined);
-          await db.remove("advanced_chat_packaged_skills", { package_id: packageId, user_id: userId }).catch(() => undefined);
-          await db.remove("advanced_chat_skill_package_files", { package_id: packageId, user_id: userId }).catch(() => undefined);
-          await db.remove("advanced_chat_skill_packages", { id: packageId, user_id: userId }).catch(() => undefined);
-          s.status = 500;
-          s.respond({ error: "Failed to save skill package" }, "json");
-        }
-      } catch {
         s.status = 500;
         s.respond({ error: "Failed to upload skill package" }, "json");
       }
     });
+
   ctx
     .route("/api/user/advanced-chat/skill-packages")
     .methods("GET")
@@ -522,17 +732,19 @@ export async function apply(ctx: Context) {
           "json",
         );
     });
+
   ctx
     .route("/api/user/advanced-chat/skill-packages/:id")
     .methods("GET")
     .action(async (s, _p, packageId) => {
       const id = user(s);
-      const row = id !== undefined
-        ? await db.selectOne("advanced_chat_skill_packages", {
-            id: packageId,
-            user_id: id,
-          })
-        : undefined;
+      const row =
+        id !== undefined
+          ? await db.selectOne("advanced_chat_skill_packages", {
+              id: packageId,
+              user_id: id,
+            })
+          : undefined;
       if (!row) {
         s.status = 404;
         s.respond({ error: "Skill package not found" }, "json");
@@ -544,17 +756,19 @@ export async function apply(ctx: Context) {
       });
       s.respond({ ...row, skills }, "json");
     });
+
   ctx
     .route("/api/user/advanced-chat/skill-packages/:id/archive")
     .methods("GET")
     .action(async (s, _p, packageId) => {
       const id = user(s);
-      const row: any = id !== undefined
-        ? await db.selectOne("advanced_chat_skill_packages", {
-            id: packageId,
-            user_id: id,
-          })
-        : undefined;
+      const row: any =
+        id !== undefined
+          ? await db.selectOne("advanced_chat_skill_packages", {
+              id: packageId,
+              user_id: id,
+            })
+          : undefined;
       if (!row) {
         s.status = 404;
         s.respond({ error: "Skill package not found" }, "json");
@@ -575,36 +789,23 @@ export async function apply(ctx: Context) {
         s.respond({ error: "Skill package archive not found" }, "json");
       }
     });
+
   ctx
     .route("/api/user/advanced-chat/skill-packages/:id")
     .methods("DELETE")
     .action(async (s, _p, packageId) => {
       const id = user(s);
       if (id !== undefined) {
-        const row: any = await db.selectOne("advanced_chat_skill_packages", {
-          id: packageId,
-          user_id: id,
-        });
-        if (!row) {
+        const deleted = await deletePackageCompletely(db, files, id, packageId);
+        if (!deleted) {
           s.status = 404;
           s.respond({ error: "Skill package not found" }, "json");
           return;
         }
-        await files.remove(String(row.storage_path)).catch(() => undefined);
-        const packageFiles = await db.select("advanced_chat_skill_package_files", { package_id: packageId, user_id: id });
-        for (const file of packageFiles) await files.remove(`skills/${id}/files/${packageId}/${file.path}`).catch(() => undefined);
-        await db.remove("advanced_chat_skill_package_files", { package_id: packageId, user_id: id });
-        await db.remove("advanced_chat_packaged_skills", {
-          package_id: packageId,
-          user_id: id,
-        });
-        await db.remove("advanced_chat_skill_packages", {
-          id: packageId,
-          user_id: id,
-        });
         s.respond({ success: true }, "json");
       }
     });
+
   ctx
     .route("/api/user/advanced-chat/workspace-skills/refresh")
     .methods("POST")

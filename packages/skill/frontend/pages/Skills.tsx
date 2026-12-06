@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, Code2, FileText, Folder, FolderOpen, PackageOpen, Sparkles, Upload } from "lucide-react"
-import { Link, useParams } from "react-router-dom"
+import { ArrowLeft, Code2, FileText, Folder, FolderOpen, PackageOpen, Sparkles, Trash2, Upload } from "lucide-react"
+import { Link, useNavigate, useParams } from "react-router-dom"
 import { api } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -36,6 +36,8 @@ interface SkillFile {
 interface SkillDetail extends Skill {
   package_name: string
   package_source_name: string
+  allowed_tools: string[]
+  compatibility: Record<string, unknown>
   files: SkillFile[]
 }
 
@@ -166,8 +168,12 @@ function SkillListPage() {
 }
 
 function SkillDetailPage({ skillID }: { skillID: string }) {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { error, success } = useToast()
   const [selectedFilePath, setSelectedFilePath] = useState("")
   const [rawMode, setRawMode] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   const { data: skill, isFetching } = useQuery<SkillDetail | null>({
     queryKey: ["advanced-chat-skill", skillID],
@@ -194,6 +200,31 @@ function SkillDetailPage({ skillID }: { skillID: string }) {
 
   const tree = useMemo(() => buildFileTree(skill?.files || []), [skill?.files])
   const isMarkdown = selectedFilePath.toLowerCase().endsWith(".md") || selectedFilePath.toLowerCase().endsWith(".markdown")
+  const compatibilityText = useMemo(() => {
+    const compat = skill?.compatibility
+    if (!compat || !Object.keys(compat).length) return ""
+    if (typeof compat.summary === "string" && Object.keys(compat).length === 1) return compat.summary
+    return JSON.stringify(compat)
+  }, [skill?.compatibility])
+
+  const handleDelete = async () => {
+    if (!skill || deleting) return
+    if (!window.confirm(`确定要删除 Skill「${skill.name}」及其关联文件吗？`)) return
+    setDeleting(true)
+    try {
+      await api.delete(`/user/advanced-chat/skills/${encodeURIComponent(skill.id)}`)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: skillsQueryKey }),
+        queryClient.invalidateQueries({ queryKey: skillPackagesQueryKey }),
+      ])
+      success("Skill 已删除")
+      navigate("/chat/skills")
+    } catch (err) {
+      error(apiErrorMessage(err, "Skill 删除失败"))
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   if (!skill && !isFetching) {
     return (
@@ -222,6 +253,12 @@ function SkillDetailPage({ skillID }: { skillID: string }) {
           <h1 className="truncate text-3xl font-bold">{skill?.name || "Skill"}</h1>
           {skill?.description && <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{skill.description}</p>}
         </div>
+        {skill && (
+          <Button variant="outline" size="sm" className="shrink-0 gap-2 text-destructive hover:text-destructive" disabled={deleting} onClick={() => void handleDelete()}>
+            <Trash2 size={15} />
+            {deleting ? "删除中" : "删除 Skill"}
+          </Button>
+        )}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[18rem_1fr]">
@@ -237,6 +274,22 @@ function SkillDetailPage({ skillID }: { skillID: string }) {
               <div className="truncate font-medium text-foreground">{skill?.package_source_name || "-"}</div>
               <div className="mt-1">{formatBytes(skill?.size || 0)}</div>
               <div className="mt-1 truncate">{skill?.hash || "-"}</div>
+              {Boolean(skill?.allowed_tools?.length) && (
+                <div className="mt-2 border-t pt-2">
+                  <div className="font-medium text-foreground">允许工具</div>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {skill?.allowed_tools.map((tool) => (
+                      <span key={tool} className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-foreground">{tool}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {compatibilityText && (
+                <div className="mt-2 border-t pt-2">
+                  <div className="font-medium text-foreground">兼容性</div>
+                  <div className="mt-1 break-words">{compatibilityText}</div>
+                </div>
+              )}
             </div>
             <div className="max-h-[32rem] overflow-auto pr-1">
               {tree.children.length === 0 ? (
@@ -449,6 +502,10 @@ function normalizeSkillDetail(value: unknown): SkillDetail | null {
     ...base,
     package_name: stringFromUnknown(value.package_name) || "",
     package_source_name: stringFromUnknown(value.package_source_name) || "",
+    allowed_tools: Array.isArray(value.allowed_tools)
+      ? value.allowed_tools.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [],
+    compatibility: isRecord(value.compatibility) ? value.compatibility : {},
     files: Array.isArray(value.files) ? value.files.map(normalizeSkillFile).filter((file): file is SkillFile => Boolean(file)) : [],
   }
 }
