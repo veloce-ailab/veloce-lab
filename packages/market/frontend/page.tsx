@@ -1,6 +1,9 @@
 import {
   ArrowLeft,
+  Download,
   ExternalLink,
+  PackageMinus,
+  Power,
   Puzzle,
   RefreshCw,
   Search,
@@ -23,6 +26,7 @@ import {
   Server,
   Shield,
   Terminal,
+  Trash2,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -147,6 +151,7 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
     <Button size="sm" variant={primary ? "default" : "outline"}
       disabled={busy || instance.requiredBy.length > 0 || (!instance.enabled && !item.installed)}
       onClick={() => onAction(instance.enabled ? "disable" : "enable", item, instance.id)}>
+      <Power aria-hidden="true" data-icon="inline-start" />
       {t(instance.enabled ? "market.disable" : "market.enable")}
     </Button>
   );
@@ -177,14 +182,20 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
             {item.builtin && <Badge variant="outline" title={t("market.builtinHint")}>{t("market.builtin")}</Badge>}
             {canConfigure && mainInstance && toggle(mainInstance, true)}
             {canConfigure && item.installed && !instances.length && (
-              <Button size="sm" disabled={busy} onClick={() => onAction("enable", item)}>{t("market.enableDefault")}</Button>
+              <Button size="sm" disabled={busy} onClick={() => onAction("enable", item)}>
+                <Power aria-hidden="true" data-icon="inline-start" />{t("market.enableDefault")}
+              </Button>
             )}
             {canManage && !item.installed && !item.localOnly && !item.builtin && (
-              <Button size="sm" disabled={busy} onClick={() => onAction("download", item)}>{t("market.download")}</Button>
+              <Button size="sm" disabled={busy} onClick={() => onAction("download", item)}>
+                <Download aria-hidden="true" data-icon="inline-start" />{t("market.download")}
+              </Button>
             )}
             {item.updateAvailable && !item.builtin && (
               canManage && item.canUpdate
-                ? <Button size="sm" disabled={busy} onClick={() => onAction("update", item)}>{t("market.update")} · v{item.version}</Button>
+                ? <Button size="sm" disabled={busy} onClick={() => onAction("update", item)}>
+                    <RefreshCw aria-hidden="true" data-icon="inline-start" />{t("market.update")} · v{item.version}
+                  </Button>
                 : <Badge variant="outline">{t("market.updates")}</Badge>
             )}
             {(canDelete || canUninstall) && (
@@ -194,8 +205,10 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
                   {canDelete && <DropdownMenuItem variant="destructive" disabled={mainInstance.requiredBy.length > 0}
-                    onSelect={() => onAction("delete", item, mainInstance.id)}>{t("market.delete")}</DropdownMenuItem>}
-                  {canUninstall && <DropdownMenuItem variant="destructive" onSelect={() => onAction("uninstall", item)}>{t("market.uninstall")}</DropdownMenuItem>}
+                    onSelect={() => onAction("delete", item, mainInstance.id)}><Trash2 aria-hidden="true" />{t("market.delete")}</DropdownMenuItem>}
+                  {canUninstall && <DropdownMenuItem variant="destructive" onSelect={() => onAction("uninstall", item)}>
+                    <PackageMinus aria-hidden="true" />{t("market.uninstall")}
+                  </DropdownMenuItem>}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -222,7 +235,9 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
                       {canConfigure && <>
                         {toggle(instance)}
                         <Button size="sm" variant="ghost" disabled={busy || instance.requiredBy.length > 0}
-                          onClick={() => onAction("delete", item, instance.id)}>{t("market.delete")}</Button>
+                          onClick={() => onAction("delete", item, instance.id)}>
+                          <Trash2 aria-hidden="true" data-icon="inline-start" />{t("market.delete")}
+                        </Button>
                       </>}
                     </div>
                     {requiredBy(instance.requiredBy)}
@@ -425,6 +440,10 @@ export default function Market() {
           const title = localizedText(item.title, language);
           const source = t(item.official ? "market.official" : "market.community");
           const packageBadge = item.localOnly && !item.currentVersion ? source : `v${item.version} · ${source}`;
+          const state = !item.installed ? "notDownloaded"
+            : item.instances?.some(instance => instance.enabled) ? "enabled"
+            : item.instances?.length ? "disabled" : "downloaded";
+          const stateLabel = t(`market.${state}`);
           return (
             <button
               key={item.name}
@@ -436,6 +455,10 @@ export default function Market() {
                 name === item.name ? "bg-primary text-primary-foreground" : "hover:bg-muted",
               )}
             >
+              <span role="img" aria-label={stateLabel} title={stateLabel} className={cn(
+                "h-2 w-2 shrink-0 rounded-full ring-1 ring-current",
+                state === "enabled" ? "bg-emerald-500" : state === "notDownloaded" ? "bg-muted-foreground/40" : "bg-amber-500",
+              )} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium">
                   {title || item.name}
