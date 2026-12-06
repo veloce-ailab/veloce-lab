@@ -4,7 +4,7 @@ import "@velocelab/user";
 import { createRegistryClient, RegistryError, type MarketConfig } from "./registry.js";
 import { translations } from "./i18n.js";
 import { createPackageOperations, type MarketLoader } from "./package-operations.js";
-import { isInstanceAction, packageActions, type PackageAction } from "./types.js";
+import { isInstanceAction, packageActions, type PackageAction, type RegistryPackage } from "./types.js";
 
 export const depend = ["dashboard", "user"];
 export const provide = ["market"];
@@ -57,11 +57,13 @@ export function apply(ctx: Context, cfg: MarketConfig) {
   ctx.route("/api/market/package").methods("GET").action((session: Session, query: URLSearchParams) => respond(session, 10, async () => {
     const name = query.get("name") ?? "";
     const inspection = packages.inspect();
-    try { const item = await registry.detail(name); return { ...item, ...inspection.state(name, item) }; } catch (error) {
-      const local = inspection.localPackages().find((item) => item.name === name);
-      if (local) return local;
-      throw error;
+    let item: RegistryPackage;
+    try { item = await registry.detail(name); } catch (error) {
+      item = inspection.localPackage(name);
+      if (!item) throw error;
     }
+    if (!item.localOnly) Object.assign(item, inspection.state(name, item));
+    return { ...item, installedDependencies: inspection.installedDependencies(name) };
   }));
   ctx.route("/api/market/package/action").methods("POST").action((session: Session) => respond(session, 100, async () => {
     let body: { name?: unknown; action?: unknown; version?: unknown; instanceId?: unknown };

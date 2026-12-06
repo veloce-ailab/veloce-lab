@@ -16,7 +16,7 @@ test("backend declares real components, guards reads and admin mutations, and at
       yumeri: { Schema: schema }, "@velocelab/dashboard": {}, "@velocelab/user": {},
       "./package-operations.js": { createPackageOperations: () => ({
         availability: () => ({ available: true }),
-        inspect: () => ({ localPackages: () => [], state: () => ({ installed: false, builtin: false, updateAvailable: false, canUpdate: false, canUninstall: false }) }),
+        inspect: () => ({ localPackages: () => [], localPackage: () => undefined, installedDependencies: () => [], state: () => ({ installed: false, builtin: false, updateAvailable: false, canUpdate: false, canUninstall: false }) }),
         execute() { throw new Error("Unauthorized or invalid requests must not perform package operations"); },
         dispose() {},
       }) },

@@ -5,12 +5,18 @@ import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import semver from "semver";
-import { RegistryError, validPackageName } from "./registry.js";
+import { parsePackage, RegistryError, validPackageName } from "./registry.js";
 import { isInstanceAction, type PackageAction, type PackageState, type RegistryPackage } from "./types.js";
 import { configuredEntries, editInstance, missingServices, runtimeDependencies, type MarketLoader } from "./instances.js";
 export type { MarketLoader } from "./instances.js";
 
-type Manifest = { name?: string; version?: string; keywords?: string[]; packageManager?: string; workspaces?: string[] | { packages?: string[] }; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
+type Manifest = {
+  name?: string; version?: string; description?: string; keywords?: string[]; license?: string; homepage?: string;
+  author?: string | { name?: string }; repository?: string | { url?: string };
+  velocelab?: { title?: string | object; description?: string | object; category?: string; icon?: string; depend?: string[] };
+  packageManager?: string; workspaces?: string[] | { packages?: string[] };
+  dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string>;
+};
 
 const run = promisify(execFile);
 const hostKey = Symbol.for("velocelab.market.package-operations");
@@ -120,6 +126,8 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
     const builtins = builtinNames(root, manifest);
     const loader = getLoader();
     const entries = configuredEntries(loader);
+    const configuredNames = new Set(entries.map(entry => entry.moduleName));
+    const declared = declarations(manifest ?? {});
     const requiredByInstances = runtimeDependencies(loader);
     const cache = new Map<string, ReturnType<typeof installed>>();
     const resolve = (name: string, from = root) => {
@@ -188,7 +196,7 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
       const local = resolve(name);
       const builtin = builtins.has(name);
       const currentVersion = local?.manifest.version;
-      const direct = Object.hasOwn(declarations(manifest ?? {}), name);
+      const direct = Object.hasOwn(declared, name);
       const mutable = Boolean(!configOnly && local && !builtin && direct && inside(path.join(root, "node_modules"), local.file));
       const updateAvailable = Boolean(local && currentVersion && remote && semver.valid(currentVersion) && semver.valid(remote.version) && semver.gt(remote.version, currentVersion));
       const instances = entries.filter(entry => entry.moduleName === name).map(({ id, enabled }) => ({
@@ -203,20 +211,33 @@ export function createPackageOperations(getLoader: () => MarketLoader | undefine
         canUninstall: mutable && !requiredBy.size,
       };
     }
-    function localPackages(): RegistryPackage[] {
-      const names = new Set([...builtins, ...entries.map(entry => entry.moduleName)]);
-      for (const name of Object.keys(declarations(manifest ?? {}))) {
-        if (resolve(name)?.manifest.keywords?.includes("velocelab-plugin")) names.add(name);
-      }
-      return [...names].flatMap((name) => {
-        const local = resolve(name);
-        // Match the registry's source classification. Scope is never used by
-        // state()/execute() to decide built-in protection or mutation rights.
-        if (!local && !entries.some(entry => entry.moduleName === name)) return [];
-        return [{ name, version: local?.manifest.version ?? "unknown", title: {}, description: {}, category: "other" as const, official: name.startsWith("@velocelab/"), verified: false, keywords: [], localOnly: true, ...state(name) }];
-      });
+    function localPackage(name: string): RegistryPackage | undefined {
+      const pkg = resolve(name)?.manifest;
+      const directPlugin = Object.hasOwn(declared, name) && pkg?.keywords?.includes("velocelab-plugin");
+      if (!configuredNames.has(name) && !(pkg && (builtins.has(name) || directPlugin))) return;
+      const metadata = pkg?.velocelab;
+      const repository = typeof pkg?.repository === "string" ? pkg.repository : pkg?.repository?.url;
+      const description = metadata?.description ?? pkg?.description;
+      return {
+        ...parsePackage({
+          name, version: pkg?.version ?? "unknown",
+          title: typeof metadata?.title === "string" ? { en: metadata.title } : metadata?.title,
+          description: typeof description === "string" ? { en: description } : description,
+          category: metadata?.category, icon: metadata?.icon, depend: metadata?.depend,
+          author: typeof pkg?.author === "string" ? pkg.author : pkg?.author?.name,
+          license: pkg?.license, homepage: pkg?.homepage, keywords: pkg?.keywords,
+          repository: typeof repository === "string" ? repository.replace(/^git\+https:/, "https:").replace(/\.git$/, "") : undefined,
+          peerDependencies: pkg?.peerDependencies, official: name.startsWith("@velocelab/"),
+        }),
+        ...state(name), localOnly: true,
+      };
     }
-    return { state, localPackages, updateConflicts, recognized: (name: string) => builtins.has(name) || entries.some(entry => entry.moduleName === name) || Boolean(resolve(name)?.manifest.keywords?.includes("velocelab-plugin")) };
+    function localPackages(): RegistryPackage[] {
+      const names = new Set([...builtins, ...configuredNames, ...Object.keys(declared)]);
+      return [...names].map(localPackage).filter(Boolean);
+    }
+    const installedDependencies = (name: string) => Object.keys(resolve(name)?.manifest.dependencies ?? {});
+    return { state, localPackage, localPackages, installedDependencies, updateConflicts, recognized: (name: string) => builtins.has(name) || configuredNames.has(name) || Boolean(resolve(name)?.manifest.keywords?.includes("velocelab-plugin")) };
   }
   // Write only the touched instances. Renaming the old override on a toggle
   // retains its patch semantics, including $replace, across a server restart.

@@ -39,7 +39,7 @@ export function parsePackage(value: unknown): RegistryPackage {
     verified: value.verified === true,
     keywords: strings(value.keywords),
   };
-  for (const key of ["author", "license", "homepage", "repository", "npmUrl", "publishedAt"] as const) {
+  for (const key of ["icon", "author", "license", "homepage", "repository", "npmUrl", "publishedAt"] as const) {
     if (typeof value[key] === "string") result[key] = value[key];
   }
   if (typeof value.downloadsMonthly === "number" && Number.isFinite(value.downloadsMonthly) && value.downloadsMonthly >= 0) result.downloadsMonthly = value.downloadsMonthly;

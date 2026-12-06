@@ -26,6 +26,7 @@ export interface RegistryPackage extends Partial<PackageState> {
   title: LocalizedText;
   description: LocalizedText;
   category: PluginCategory;
+  icon?: string;
   official: boolean;
   verified: boolean;
   keywords: string[];
@@ -38,6 +39,7 @@ export interface RegistryPackage extends Partial<PackageState> {
   downloadsMonthly?: number;
   peerDependencies?: Record<string, string>;
   depend?: string[];
+  installedDependencies?: string[];
   localOnly?: boolean;
 }
 
