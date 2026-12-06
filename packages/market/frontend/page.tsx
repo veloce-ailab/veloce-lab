@@ -21,18 +21,53 @@ import {
   Skeleton,
   api,
   cn,
+  useEffect,
   useI18n,
   useQuery,
   useMutation,
   useQueryClient,
   useConfirmDialog,
   useSearchParams,
+  useState,
 } from "@velocelab/dashboard/frontend";
 import { categories, isInstanceAction, type PackageAction, type RegistryIndex, type RegistryPackage } from "../src/types";
 import { displayDate, filterPackages, localizedText, safeLink } from "./model";
 
 type RequestError = Error & { response?: { status?: number; data?: { error?: string } } };
 type ActionRequest = { name: string; action: PackageAction; instanceId?: string };
+
+function RestartNotice() {
+  const { t } = useI18n();
+  const [timedOut, setTimedOut] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const deadline = Date.now() + 60_000;
+    async function checkDashboard() {
+      try {
+        const { data } = await api.get("/dashboard/manifest", {
+          params: { _: Date.now() }, signal: controller.signal, timeout: 3_000,
+        });
+        // An offline PWA or reverse proxy can return an HTML shell with HTTP 200.
+        if (!controller.signal.aborted && typeof data?.revision === "string" && Array.isArray(data.entries) && Array.isArray(data.assets)) {
+          window.location.reload();
+          return;
+        }
+      } catch { /* The worker can be unreachable while restarting. */ }
+      if (controller.signal.aborted) return;
+      if (Date.now() >= deadline) setTimedOut(true);
+      else timer = window.setTimeout(checkDashboard, 1_000);
+    }
+    // The previous worker schedules exit 500 ms after acknowledging the action.
+    let timer = window.setTimeout(checkDashboard, 1_500);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, []);
+  return (
+    <div role="status" className="space-y-2 text-sm">
+      <p>{t(timedOut ? "market.restartTimeout" : "market.restarting")}</p>
+      <Button variant="outline" onClick={() => window.location.reload()}>{t("market.reload")}</Button>
+    </div>
+  );
+}
 
 function ErrorState({ title, detail, retry }: { title: string; detail?: string; retry?: () => void }) {
   const { t } = useI18n();
@@ -473,12 +508,7 @@ export default function Market() {
           {operation.isError && (
             <ErrorState title={t("market.operationFailed")} detail={`${operation.variables.name}: ${operation.error.response?.data?.error || t("market.operationUnknown")}`} />
           )}
-          {operation.isSuccess && (
-            <div role="status" className="space-y-2 text-sm">
-              <p>{t("market.restarting")}</p>
-              <Button variant="outline" onClick={() => window.location.reload()}>{t("market.reload")}</Button>
-            </div>
-          )}
+          {operation.isSuccess && operation.data.restartRequired && <RestartNotice />}
           <div className="lg:hidden">
             <Button variant="outline" className="gap-2" onClick={() => updateParam("package", "")}>
               <ArrowLeft size={16} />
