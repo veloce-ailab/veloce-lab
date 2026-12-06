@@ -45,6 +45,7 @@ import {
   type DashboardContext,
 } from "@velocelab/dashboard/frontend"
 import type { ChatSlotData } from "@velocelab/advanced-chat/frontend/slots"
+import { computeGitGraphLayout, type GitGraphRowLayout } from "./graph"
 
 loader.config({ monaco })
 
@@ -274,6 +275,12 @@ function GitPanel(props: Record<string, unknown>) {
   const branches = gitStatusQuery.data?.branches || []
   const files = gitStatusQuery.data?.files || []
   const commits = gitStatusQuery.data?.commits || []
+  const graphLayout = useMemo(() => computeGitGraphLayout(commits), [commits])
+  const LANE_WIDTH = 13
+  const ROW_HEIGHT = 24
+  const GRAPH_PAD_X = 8
+  const graphWidth = Math.max(22, GRAPH_PAD_X * 2 + Math.max(0, graphLayout.maxLanes - 1) * LANE_WIDTH)
+  const laneX = (col: number) => GRAPH_PAD_X + col * LANE_WIDTH
   const stagedFiles = useMemo(() => files.filter((f) => f.staged), [files])
   const unstagedFiles = useMemo(() => files.filter((f) => f.unstaged !== false && (!f.staged || Boolean(f.worktree_status))), [files])
   const ahead = gitStatusQuery.data?.ahead || 0
@@ -576,11 +583,26 @@ function GitPanel(props: Record<string, unknown>) {
             {graphPaneOpen && (
               <div className="min-h-0 flex-1 overflow-y-auto py-1">
                 {(ahead > 0 || behind > 0) && (
-                  <div className="flex items-center gap-2 px-2.5 py-1 text-xs text-muted-foreground">
-                    <div className="relative flex h-5 w-4 shrink-0 items-center justify-center">
-                      <span className="absolute top-1/2 bottom-0 w-[1.5px] bg-sky-400/70" />
-                      <span className="relative z-10 h-2.5 w-2.5 rounded-full border-[1.5px] border-dashed border-sky-400 bg-card" />
-                    </div>
+                  <div className="flex h-6 items-center gap-2 px-2 text-xs text-muted-foreground">
+                    <svg
+                      width={graphWidth}
+                      height={ROW_HEIGHT}
+                      viewBox={`0 0 ${graphWidth} ${ROW_HEIGHT}`}
+                      className="shrink-0 overflow-visible"
+                      aria-hidden="true"
+                    >
+                      {(() => {
+                        const x = laneX(graphLayout.rows[0]?.col ?? 0)
+                        const midY = ROW_HEIGHT / 2
+                        const color = graphLayout.rows[0]?.color || "#38bdf8"
+                        return (
+                          <>
+                            <line x1={x} y1={midY} x2={x} y2={ROW_HEIGHT} stroke={color} strokeWidth={1.75} strokeOpacity={0.8} />
+                            <circle cx={x} cy={midY} r={4} className="fill-card" stroke={color} strokeWidth={1.5} strokeDasharray="2 1.5" />
+                          </>
+                        )
+                      })()}
+                    </svg>
                     <span className="truncate font-medium text-foreground/85">
                       {ahead > 0 ? (zh ? "传出的更改" : "Outgoing Changes") : (zh ? "传入的更改" : "Incoming Changes")}
                     </span>
@@ -596,11 +618,14 @@ function GitPanel(props: Record<string, unknown>) {
                   <div className="px-3 py-6 text-center text-xs text-muted-foreground">{zh ? "暂无提交历史" : "No commit history."}</div>
                 ) : (
                   commits.map((commit, idx) => {
-                    const isLast = idx === commits.length - 1
-                    const isFirst = idx === 0 && ahead === 0 && behind === 0
+                    const row: GitGraphRowLayout | undefined = graphLayout.rows[idx]
+                    if (!row) return null
+                    const isFirst = idx === 0
                     const selected = selectedCommitHash === commit.hash
-                    const lineColor = commit.is_outgoing ? "bg-sky-400/75" : "bg-purple-400/75"
                     const commitFiles = selected ? (commitFilesQuery.data || []) : []
+                    const midY = ROW_HEIGHT / 2
+                    const nodeX = laneX(row.col)
+                    const showTopLine = row.hasTopLine || (isFirst && (ahead > 0 || behind > 0))
                     return (
                       <div key={commit.hash}>
                         <div
@@ -609,26 +634,139 @@ function GitPanel(props: Record<string, unknown>) {
                           onClick={() => setSelectedCommitHash(selected ? "" : commit.hash)}
                           onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setSelectedCommitHash(selected ? "" : commit.hash) }}
                           className={cn(
-                            "group flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 text-left text-xs transition-colors",
+                            "group flex h-6 w-full cursor-pointer items-center gap-2 px-2 text-left text-xs transition-colors",
                             selected
                               ? "bg-primary/20 ring-1 ring-inset ring-primary/70"
                               : "hover:bg-muted/50",
                           )}
                         >
-                          {/* Graph Rail + Node Dot */}
-                          <div className="relative flex h-5 w-4 shrink-0 items-center justify-center">
-                            {!isFirst && <span className={cn("absolute top-0 bottom-1/2 w-[1.5px]", lineColor)} />}
-                            {(!isLast || selected) && <span className={cn("absolute top-1/2 bottom-0 w-[1.5px]", selected ? lineColor : commits[idx + 1]?.is_outgoing ? "bg-sky-400/75" : "bg-purple-400/75")} />}
-                            {commit.is_head ? (
-                              <span className="relative z-10 h-2.5 w-2.5 rounded-full border-2 border-sky-400 bg-card" />
-                            ) : (
-                              <span className={cn("relative z-10 h-2 w-2 rounded-full", commit.is_outgoing ? "bg-sky-400" : "bg-purple-400")} />
+                          {/* Multi-lane SVG Commit Graph */}
+                          <svg
+                            width={graphWidth}
+                            height={ROW_HEIGHT}
+                            viewBox={`0 0 ${graphWidth} ${ROW_HEIGHT}`}
+                            className="shrink-0 overflow-visible"
+                            aria-hidden="true"
+                          >
+                            {/* Straight pass-through lanes */}
+                            {row.passThrough.map((lane) => {
+                              const x = laneX(lane.col)
+                              return (
+                                <line
+                                  key={`pass-${lane.col}`}
+                                  x1={x}
+                                  y1={0}
+                                  x2={x}
+                                  y2={ROW_HEIGHT}
+                                  stroke={lane.color}
+                                  strokeWidth={1.75}
+                                  strokeLinecap="round"
+                                />
+                              )
+                            })}
+
+                            {/* Top vertical entry into current node */}
+                            {showTopLine && (
+                              <line
+                                x1={nodeX}
+                                y1={0}
+                                x2={nodeX}
+                                y2={midY}
+                                stroke={row.color}
+                                strokeWidth={1.75}
+                                strokeLinecap="round"
+                              />
                             )}
-                          </div>
+
+                            {/* Converging incoming branch curves (top half) */}
+                            {row.inEdges.map((edge, edgeIdx) => {
+                              const x1 = laneX(edge.fromCol)
+                              const x2 = laneX(edge.toCol)
+                              return (
+                                <path
+                                  key={`in-${edgeIdx}`}
+                                  d={`M ${x1} 0 C ${x1} ${midY * 0.7}, ${x2} ${midY * 0.3}, ${x2} ${midY}`}
+                                  fill="none"
+                                  stroke={edge.color}
+                                  strokeWidth={1.75}
+                                  strokeLinecap="round"
+                                />
+                              )
+                            })}
+
+                            {/* Outgoing parent edges (bottom half: straight or curved branch-out) */}
+                            {row.outEdges.map((edge, edgeIdx) => {
+                              const x1 = laneX(edge.fromCol)
+                              const x2 = laneX(edge.toCol)
+                              if (x1 === x2) {
+                                return (
+                                  <line
+                                    key={`out-${edgeIdx}`}
+                                    x1={x1}
+                                    y1={midY}
+                                    x2={x2}
+                                    y2={ROW_HEIGHT}
+                                    stroke={edge.color}
+                                    strokeWidth={1.75}
+                                    strokeLinecap="round"
+                                  />
+                                )
+                              }
+                              const span = ROW_HEIGHT - midY
+                              return (
+                                <path
+                                  key={`out-${edgeIdx}`}
+                                  d={`M ${x1} ${midY} C ${x1} ${midY + span * 0.7}, ${x2} ${midY + span * 0.3}, ${x2} ${ROW_HEIGHT}`}
+                                  fill="none"
+                                  stroke={edge.color}
+                                  strokeWidth={1.75}
+                                  strokeLinecap="round"
+                                />
+                              )
+                            })}
+
+                            {/* Commit Node: HEAD hollow ring / Merge double-ring / Regular dot */}
+                            {row.isHead ? (
+                              <circle
+                                cx={nodeX}
+                                cy={midY}
+                                r={4.2}
+                                className="fill-card"
+                                stroke={row.color}
+                                strokeWidth={2}
+                              />
+                            ) : row.isMerge ? (
+                              <>
+                                <circle
+                                  cx={nodeX}
+                                  cy={midY}
+                                  r={4.3}
+                                  className="fill-card"
+                                  stroke={row.color}
+                                  strokeWidth={1.5}
+                                />
+                                <circle
+                                  cx={nodeX}
+                                  cy={midY}
+                                  r={2}
+                                  fill={row.color}
+                                />
+                              </>
+                            ) : (
+                              <circle
+                                cx={nodeX}
+                                cy={midY}
+                                r={3.1}
+                                fill={row.color}
+                                className="stroke-card"
+                                strokeWidth={1}
+                              />
+                            )}
+                          </svg>
 
                           {/* Commit Subject + Author */}
                           <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                            <span className={cn("truncate", commit.is_head ? "font-semibold text-foreground" : "text-foreground/90")} title={commit.subject}>
+                            <span className={cn("truncate", commit.is_head ? "font-semibold text-foreground" : "text-foreground/90")} title={`${commit.short_hash} · ${commit.subject}`}>
                               {commit.subject}
                             </span>
                             <span className="shrink-0 text-[11px] text-muted-foreground/75">{commit.author}</span>
@@ -677,12 +815,29 @@ function GitPanel(props: Record<string, unknown>) {
                           </button>
                         </div>
 
-                        {/* Expanded Commit Changed Files with thick VS Code vertical rail */}
+                        {/* Expanded Commit Changed Files with continuous multi-lane vertical rails */}
                         {selected && (
-                          <div className="relative flex px-2.5">
-                            <div className="relative flex w-4 shrink-0 justify-center">
-                              <span className={cn("my-0.5 w-[3px] rounded-full", commit.is_outgoing ? "bg-sky-400" : "bg-purple-400")} />
-                            </div>
+                          <div className="relative flex px-2">
+                            <svg
+                              width={graphWidth}
+                              className="shrink-0 self-stretch overflow-visible"
+                              aria-hidden="true"
+                            >
+                              {row.continuationLanes.map((lane) => {
+                                const x = laneX(lane.col)
+                                return (
+                                  <line
+                                    key={`cont-${lane.col}`}
+                                    x1={x}
+                                    y1="0"
+                                    x2={x}
+                                    y2="100%"
+                                    stroke={lane.color}
+                                    strokeWidth={lane.col === row.col ? 2.25 : 1.75}
+                                  />
+                                )
+                              })}
+                            </svg>
                             <div className="min-w-0 flex-1 border-l border-border/50 py-1 pl-2">
                               {commitFilesQuery.isLoading ? (
                                 <div className="py-1.5 text-[11px] text-muted-foreground">{gitCopy.loading}</div>

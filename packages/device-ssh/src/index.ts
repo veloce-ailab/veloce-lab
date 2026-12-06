@@ -291,7 +291,7 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
 
     const headHash = (await remoteGit(userId, connId, cwd, ["rev-parse", "HEAD"]).catch(() => "")).trim();
     const logRaw = await remoteGit(userId, connId, cwd, [
-      "-c", "core.quotepath=false", "log", "-n", "30",
+      "-c", "core.quotepath=false", "log", "--topo-order", "-n", "40",
       "--format=%H%x1f%h%x1f%P%x1f%s%x1f%an%x1f%aI%x1f%D",
     ]).catch(() => "");
     const commits = logRaw.split(/\r?\n/).filter((l) => l.trim()).map((line) => {

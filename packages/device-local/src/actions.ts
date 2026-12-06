@@ -610,6 +610,7 @@ export async function gitStatus(input: Record<string, unknown>): Promise<{
     "-c",
     "core.quotepath=false",
     "log",
+    "--topo-order",
     "-n",
     "40",
     "--format=%H%x1f%h%x1f%P%x1f%s%x1f%an%x1f%aI%x1f%D",
