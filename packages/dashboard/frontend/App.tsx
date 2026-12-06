@@ -21,7 +21,7 @@ function App() {
   const [, refreshExtensions] = useState(0);
   const [extensionError, setExtensionError] = useState<string>();
   const [extensionsReady, setExtensionsReady] = useState(false);
-  const [manifest, setManifest] = useState<DashboardManifest>({});
+  const [translations, setTranslations] = useState<DashboardManifest["i18n"]>();
   // One bundle serves both targets, and only the preload bridge says which one
   // this page is: the desktop shell adds window chrome the browser cannot have.
   const isDesktop = isDesktopTarget();
@@ -30,27 +30,42 @@ function App() {
     [],
   );
   useEffect(() => {
-    const loader = new DashboardPluginLoader()
-    let active = true
-    fetch("/api/dashboard/manifest")
-      .then((response) => response.json())
-      .then((nextManifest: DashboardManifest) => {
-        if (!active) return
-        setManifest(nextManifest)
-        void loader.sync(nextManifest).catch((error) => {
-          console.error("Failed to load dashboard extension", error)
-          setExtensionError(error instanceof Error ? error.message : String(error))
-        })
-        .finally(() => { if (active) setExtensionsReady(true) })
-      })
-      .catch((error) => {
-        console.error("Failed to load dashboard manifest", error)
-        if (active) {
-          setExtensionError(error instanceof Error ? error.message : String(error))
-          setExtensionsReady(true)
+    const loader = new DashboardPluginLoader();
+    const controller = new AbortController();
+    const { signal } = controller;
+    let sequence = 0;
+    let applied = 0;
+    async function loadManifest(initial = false) {
+      const request = ++sequence;
+      try {
+        const response = await fetch("/api/dashboard/manifest", { cache: "no-store", signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const nextManifest: DashboardManifest = await response.json();
+        if (signal.aborted) return;
+        if (request > applied) {
+          applied = request;
+          setTranslations(nextManifest.i18n);
         }
-      });
-    return () => { active = false; void loader.dispose() }
+        if (initial) await loader.sync(nextManifest);
+      } catch (error) {
+        if (signal.aborted) return;
+        console.error("Failed to load dashboard manifest", error);
+        if (initial) setExtensionError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (initial && !signal.aborted) setExtensionsReady(true);
+      }
+    }
+    const hot = import.meta.hot;
+    const refreshTranslations = () => { void loadManifest(); };
+    hot?.on("veloce:dashboard-manifest", refreshTranslations);
+    hot?.on("vite:ws:connect", refreshTranslations);
+    const initial = loadManifest(true);
+    return () => {
+      hot?.off("veloce:dashboard-manifest", refreshTranslations);
+      hot?.off("vite:ws:connect", refreshTranslations);
+      controller.abort();
+      void initial.then(() => loader.dispose());
+    };
   }, []);
   const registeredRoutes = extensionRoutes();
   const registeredFrames = extensionFrames();
@@ -59,7 +74,7 @@ function App() {
       <>
         {extensionError ? <div role="alert" className="border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive">无法加载插件界面：{extensionError}</div> : null}
         <ThemeProvider>
-          <I18nProvider translations={manifest.i18n}>
+          <I18nProvider translations={translations}>
             <ToastProvider>
                 <DashboardSlot name="app.before" />
                 {isDesktop ? <DesktopShell /> : (

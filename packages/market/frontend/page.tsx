@@ -48,30 +48,13 @@ import {
   useState,
 } from "@velocelab/dashboard/frontend";
 import { categories, isInstanceAction, type PackageAction, type RegistryIndex, type RegistryPackage } from "../src/types";
-import { translations } from "../src/i18n";
 import { displayDate, filterPackages, localizedText, safeLink } from "./model";
 
 type RequestError = Error & { response?: { status?: number; data?: { error?: string } } };
 type ActionRequest = { name: string; action: PackageAction; instanceId?: string };
 
-function useMarketI18n() {
-  const { t: translate, language } = useI18n();
-  const t = (key: string) => {
-    const label = translate(key);
-    if (label !== key) return label;
-    // A page loaded after an update can be newer than the dashboard manifest.
-    let node: unknown = translations;
-    for (const part of key.split(".")) {
-      if (!node || typeof node !== "object" || !Object.hasOwn(node, part)) return label;
-      node = (node as Record<string, unknown>)[part];
-    }
-    return (node as Partial<Record<typeof language, string>>)?.[language] ?? label;
-  };
-  return { t, language };
-}
-
 function RestartNotice() {
-  const { t } = useMarketI18n();
+  const { t } = useI18n();
   const [timedOut, setTimedOut] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
@@ -105,7 +88,7 @@ function RestartNotice() {
 }
 
 function ErrorState({ title, detail, retry }: { title: string; detail?: string; retry?: () => void }) {
-  const { t } = useMarketI18n();
+  const { t } = useI18n();
   return (
     <div role="alert" className="space-y-3 text-sm">
       <p className="text-destructive">{title}</p>
@@ -133,7 +116,7 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
   busy: boolean;
   onAction: (action: PackageAction, item: RegistryPackage, instanceId?: string) => void;
 }) {
-  const { t, language } = useMarketI18n();
+  const { t, language } = useI18n();
   const title = localizedText(item.title, language) || item.name;
   const description = localizedText(item.description, language);
   const Icon = registryIcons.get(item.icon ?? "");
@@ -279,7 +262,7 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
 }
 
 export default function Market() {
-  const { t, language } = useMarketI18n();
+  const { t, language } = useI18n();
   const client = useQueryClient();
   const { confirm, confirmDialog } = useConfirmDialog();
   const [params, setParams] = useSearchParams();
