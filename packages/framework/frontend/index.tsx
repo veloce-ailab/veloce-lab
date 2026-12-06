@@ -46,6 +46,7 @@ interface EditorTab {
 }
 
 const EDITOR_TABS_KEY = "veloce-framework-editor-tabs"
+const ACTIVE_TAB_KEY = "veloce-framework-active-tab"
 const LEFT_SIDEBAR_WIDTH_KEY = "veloce-framework-left-sidebar-width"
 const DEFAULT_LEFT_WIDTH = 264
 const MIN_LEFT_WIDTH = 200
@@ -248,11 +249,14 @@ function WorkbenchSidebar({
     return section.id
   }
 
-  const headerTitle = activeSection
-    ? sectionLabel(activeSection)
-    : language === "zh"
-      ? "工作区"
-      : "Explorer"
+  const activeFlatItem = flatItems.find((item) => item.id === activeView)
+  const headerTitle = activeFlatItem
+    ? navItemLabel(activeFlatItem, t)
+    : activeSection
+      ? sectionLabel(activeSection)
+      : language === "zh"
+        ? "工作区"
+        : "Explorer"
 
   const renderNavItem = (item: DashboardNavItem) => {
     const Icon = item.icon || Bot
@@ -305,17 +309,18 @@ function WorkbenchSidebar({
           {flatItems.map((item) => {
             const Icon = item.icon || Bot
             const label = navItemLabel(item, t)
-            const active = !isSettingsTabActive && (activeTabPath === item.path || activeTabPath.startsWith(`${item.path}/`))
+            const isActive = !compact && activeView === item.id
             return (
               <button
                 key={item.path}
                 type="button"
                 title={label}
                 aria-label={label}
-                onClick={() => onOpenTab(item.path, label)}
+                aria-pressed={isActive}
+                onClick={() => toggleOrSelectView(item.id)}
                 className={cn(
                   "relative flex h-11 w-full items-center justify-center transition-colors",
-                  active
+                  isActive
                     ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
                     : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
                 )}
@@ -406,7 +411,15 @@ function WorkbenchSidebar({
           </span>
         </div>
 
-        {activeSection ? (
+        {activeFlatItem ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <DashboardSlot
+              name="framework.sidebar.view"
+              data={{ activeView, item: activeFlatItem, onOpenTab }}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            />
+          </div>
+        ) : activeSection ? (
           <nav className="min-h-0 flex-1 overflow-y-auto py-1.5">
             <div className="space-y-0.5">{activeSection.items.map((item) => renderNavItem(item))}</div>
             <div className="mt-2 px-2">
@@ -482,8 +495,35 @@ function WorkbenchFramework() {
   const [activeEditorTabID, setActiveEditorTabID] = useState<string>(() => {
     const stored = readStoredTabs()
     if (location.pathname.startsWith("/settings") && hasSettings) return "settings"
+    try {
+      const savedActive = window.sessionStorage.getItem(ACTIVE_TAB_KEY) || ""
+      if (savedActive && stored.some((t) => t.id === savedActive)) return savedActive
+    } catch {
+      // ignore
+    }
     return stored[0]?.id || "home"
   })
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(ACTIVE_TAB_KEY, activeEditorTabID)
+    } catch {
+      // ignore
+    }
+  }, [activeEditorTabID])
+
+  // On initial mount, sync restored session tab into Chat so refresh stays on the exact session
+  useEffect(() => {
+    const initial = editorTabs.find((t) => t.id === activeEditorTabID)
+    if (!initial || !homePath || initial.kind === "settings") return
+    const cleanPath = initial.path.split("?")[0]
+    if (cleanPath.startsWith(`${homePath}/session/`)) {
+      const sid = decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
+      if (sid) {
+        window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
+      }
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -591,12 +631,22 @@ function WorkbenchFramework() {
       const idx = prev.findIndex((tab) => tab.id === tabId)
       const next = prev.filter((tab) => tab.id !== tabId)
       if (activeEditorTabID === tabId) {
-        const fallback = next[idx - 1] ?? next[idx]
+        const fallback = next[idx] ?? next[idx - 1]
         if (fallback) {
           setActiveEditorTabID(fallback.id)
+          if (homePath && fallback.kind !== "settings") {
+            const cleanPath = fallback.path.split("?")[0]
+            if (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`)) {
+              const sid = cleanPath.startsWith(`${homePath}/session/`)
+                ? decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
+                : ""
+              window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
+            }
+          }
         } else if (homePath) {
           const homeTab: EditorTab = { id: "home", kind: "home", path: homePath, title: language === "zh" ? "主页" : "Home" }
           setActiveEditorTabID(homeTab.id)
+          window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: "" } }))
           return [homeTab]
         } else {
           setActiveEditorTabID("")
