@@ -10,15 +10,13 @@
 // - running a command is confined by the kernel instead, through
 //   `./sandbox`: `runCommand` below is the unconfined path a sandbox-mode
 //   session never takes.
-import { execFile } from "node:child_process";
+import { runCommandProcess } from "./sandbox/process.js";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { arch, homedir, hostname, platform, release } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 
-const run = promisify(execFile);
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES = 1_000;
 const GIT_TIMEOUT_MS = 60_000;
@@ -332,6 +330,7 @@ export interface CommandResult {
  */
 export async function runCommand(
   input: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<CommandResult> {
   const command = text(input.command);
   if (!command) throw Error("command is required");
@@ -342,49 +341,14 @@ export async function runCommand(
     ? process.env.ComSpec || "cmd.exe"
     : process.env.SHELL || "/bin/sh";
   const args = windows ? ["/d", "/s", "/c", command] : ["-c", command];
-  try {
-    const { stdout, stderr } = await run(file, args, {
-      cwd,
-      timeout: COMMAND_TIMEOUT_MS,
-      windowsHide: true,
-      maxBuffer: MAX_COMMAND_OUTPUT * 4,
-    });
-    return {
-      command,
-      cwd,
-      exit_code: 0,
-      output: `${stdout}${stderr}`.trim().slice(0, MAX_COMMAND_OUTPUT),
-    };
-  } catch (error) {
-    const failure = error as {
-      stdout?: string;
-      stderr?: string;
-      code?: number | string;
-      killed?: boolean;
-    };
-    const output = `${failure.stdout ?? ""}${failure.stderr ?? ""}`
-      .trim()
-      .slice(0, MAX_COMMAND_OUTPUT);
-    if (failure.killed)
-      return {
-        command,
-        cwd,
-        exit_code: 124,
-        output:
-          output ||
-          `Command timed out after ${COMMAND_TIMEOUT_MS / 1000} seconds`,
-      };
-    if (failure.code === "ENOENT")
-      throw Error("A shell is not available on this machine");
-    return {
-      command,
-      cwd,
-      exit_code: typeof failure.code === "number" ? failure.code : 1,
-      output:
-        output ||
-        `Command failed with exit code ${String(failure.code ?? "unknown")}`,
-    };
-  }
+  const result = await runCommandProcess(file, args, { cwd, timeoutMs: COMMAND_TIMEOUT_MS, maxBuffer: MAX_COMMAND_OUTPUT * 4, signal });
+  if (result.spawnError === "ENOENT") throw Error("A shell is not available on this machine");
+  const output = (result.stdout + result.stderr).trim().slice(0, MAX_COMMAND_OUTPUT);
+  return {
+    command, cwd, exit_code: result.timedOut ? 124 : result.exitCode,
+    output: output || (result.timedOut ? `Command timed out after ${COMMAND_TIMEOUT_MS / 1000} seconds`
+      : result.exitCode ? `Command failed with exit code ${result.spawnError ?? result.exitCode}` : ""),
+  };
 }
 
 /** Information the device card shows, so the local device describes the host. */
@@ -413,22 +377,11 @@ export function osName(): string {
   return value;
 }
 
-const git = async (cwd: string, args: string[]) => {
-  try {
-    const { stdout } = await run("git", args, {
-      cwd,
-      timeout: GIT_TIMEOUT_MS,
-      windowsHide: true,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    return stdout;
-  } catch (error) {
-    const failure = error as { stderr?: string; killed?: boolean; code?: number | string };
-    if (failure.code === "ENOENT")
-      throw Error("git is not installed on this machine");
-    const message = String(failure.stderr ?? "").trim();
-    throw Error(message || "git failed");
-  }
+const git = async (cwd: string, args: string[], signal?: AbortSignal) => {
+  const result = await runCommandProcess("git", args, { cwd, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, signal });
+  if (result.spawnError === "ENOENT") throw Error("git is not installed on this machine");
+  if (result.exitCode !== 0) throw Error(result.stderr.trim() || "git failed");
+  return result.stdout;
 };
 
 export interface WorkspaceGitFile {
@@ -692,117 +645,119 @@ export async function gitAction(
   workspacePath: string,
   message: string,
   filePath = "",
+  signal?: AbortSignal,
 ): Promise<{ success: boolean; result: string }> {
   const cwd = path.resolve(workspacePath || process.cwd());
   if (!(await isDirectory(cwd))) throw Error(`Folder not found: ${cwd}`);
+  const runGit = (args: string[]) => git(cwd, args, signal);
   const target = filePath.trim();
   switch (action) {
     case "stage": {
       const args = target ? ["add", "--", target] : ["add", "-A"];
-      const output = await git(cwd, args);
+      const output = await runGit(args);
       return { success: true, result: output.trim() || "staged" };
     }
     case "unstage": {
       const args = target ? ["reset", "HEAD", "--", target] : ["reset", "HEAD"];
-      const output = await git(cwd, args);
+      const output = await runGit(args);
       return { success: true, result: output.trim() || "unstaged" };
     }
     case "discard": {
       if (target) {
-        const tracked = await git(cwd, ["ls-files", "--error-unmatch", "--", target]).then(() => true).catch(() => false);
+        const tracked = await runGit(["ls-files", "--error-unmatch", "--", target]).then(() => true).catch(() => false);
         if (tracked) {
-          const output = await git(cwd, ["checkout", "--", target]);
+          const output = await runGit(["checkout", "--", target]);
           return { success: true, result: output.trim() || "discarded" };
         }
-        const output = await git(cwd, ["clean", "-fd", "--", target]);
+        const output = await runGit(["clean", "-fd", "--", target]);
         return { success: true, result: output.trim() || "removed" };
       }
-      const output = await git(cwd, ["checkout", "--", "."]);
+      const output = await runGit(["checkout", "--", "."]);
       return { success: true, result: output.trim() || "discarded" };
     }
     case "commit": {
       const trimmed = message.trim();
       if (!trimmed) throw Error("A commit message is required");
-      const stagedNames = (await git(cwd, ["diff", "--cached", "--name-only"])).trim();
+      const stagedNames = (await runGit(["diff", "--cached", "--name-only"])).trim();
       if (!stagedNames) {
-        await git(cwd, ["add", "-A"]);
+        await runGit(["add", "-A"]);
       }
-      const output = await git(cwd, ["commit", "-m", trimmed]);
+      const output = await runGit(["commit", "-m", trimmed]);
       return { success: true, result: output.trim() || "committed" };
     }
     case "commit_push": {
       const trimmed = message.trim();
       if (!trimmed) throw Error("A commit message is required");
-      const stagedNames = (await git(cwd, ["diff", "--cached", "--name-only"])).trim();
+      const stagedNames = (await runGit(["diff", "--cached", "--name-only"])).trim();
       if (!stagedNames) {
-        await git(cwd, ["add", "-A"]);
+        await runGit(["add", "-A"]);
       }
-      const commitOut = await git(cwd, ["commit", "-m", trimmed]);
-      const branch = (await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-      const upstream = await git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => "");
+      const commitOut = await runGit(["commit", "-m", trimmed]);
+      const branch = (await runGit(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+      const upstream = await runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => "");
       const pushOut = upstream.trim()
-        ? await git(cwd, ["push"])
-        : await git(cwd, ["push", "--set-upstream", "origin", branch]);
+        ? await runGit(["push"])
+        : await runGit(["push", "--set-upstream", "origin", branch]);
       return { success: true, result: [commitOut.trim(), pushOut.trim()].filter(Boolean).join("\n") || "committed & pushed" };
     }
     case "fetch": {
-      const output = await git(cwd, ["fetch", "--all", "--prune"]);
+      const output = await runGit(["fetch", "--all", "--prune"]);
       return { success: true, result: output.trim() || "fetched" };
     }
     case "checkout": {
       const branch = assertSafeGitRef(target, "branch name");
-      const output = await git(cwd, ["checkout", branch]);
+      const output = await runGit(["checkout", branch]);
       return { success: true, result: output.trim() || `switched to ${branch}` };
     }
     case "create_branch": {
       const branch = assertSafeGitRef(target, "branch name");
-      const output = await git(cwd, ["checkout", "-b", branch]);
+      const output = await runGit(["checkout", "-b", branch]);
       return { success: true, result: output.trim() || `created ${branch}` };
     }
     case "stash": {
       const args = message.trim() ? ["stash", "push", "-m", message.trim()] : ["stash", "push"];
-      const output = await git(cwd, args);
+      const output = await runGit(args);
       return { success: true, result: output.trim() || "stashed" };
     }
     case "stash_pop": {
-      const output = await git(cwd, ["stash", "pop"]);
+      const output = await runGit(["stash", "pop"]);
       return { success: true, result: output.trim() || "popped stash" };
     }
     case "commit_files": {
       const commitHash = assertSafeCommitHash(target);
-      const raw = await git(cwd, ["-c", "core.quotepath=false", "show", "--name-status", "--format=", commitHash, "--"]);
+      const raw = await runGit(["-c", "core.quotepath=false", "show", "--name-status", "--format=", commitHash, "--"]);
       const files: Array<{ path: string; status: string; diff?: string }> = [];
       for (const line of raw.split("\n")) {
         if (!line.trim()) continue;
         const [status = "M", ...rest] = line.split("\t");
         const filePath = renameTarget(rest.join("\t").trim());
         if (!filePath) continue;
-        const diff = await git(cwd, ["-c", "core.quotepath=false", "show", "--format=", commitHash, "--", filePath]).catch(() => "");
+        const diff = await runGit(["-c", "core.quotepath=false", "show", "--format=", commitHash, "--", filePath]).catch(() => "");
         files.push({ path: filePath, status: status.trim(), ...(diff.trim() ? { diff: diff.trim() } : {}) });
       }
       return { success: true, result: JSON.stringify({ hash: commitHash, files }) };
     }
     case "pull": {
-      const output = await git(cwd, ["pull"]);
+      const output = await runGit(["pull"]);
       return { success: true, result: output.trim() || "pulled" };
     }
     case "push": {
       const branch = (
-        await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])
+        await runGit(["rev-parse", "--abbrev-ref", "HEAD"])
       ).trim();
-      const upstream = await git(cwd, [
+      const upstream = await runGit([
         "rev-parse",
         "--abbrev-ref",
         "--symbolic-full-name",
         "@{u}",
       ]).catch(() => "");
       const output = upstream.trim()
-        ? await git(cwd, ["push"])
-        : await git(cwd, ["push", "--set-upstream", "origin", branch]);
+        ? await runGit(["push"])
+        : await runGit(["push", "--set-upstream", "origin", branch]);
       return { success: true, result: output.trim() || "pushed" };
     }
     case "rollback": {
-      const output = await git(cwd, ["checkout", "--", "."]);
+      const output = await runGit(["checkout", "--", "."]);
       return { success: true, result: output.trim() || "rolled back" };
     }
     default:

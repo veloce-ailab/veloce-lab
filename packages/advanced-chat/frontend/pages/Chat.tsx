@@ -962,12 +962,22 @@ export default function Chat() {
   const [renamedTitle, setRenamedTitle] = useState("")
   const [isCustomReasoningDialogOpen, setIsCustomReasoningDialogOpen] = useState(false)
   const [customReasoningDraft, setCustomReasoningDraft] = useState("")
-  const [isSending, setIsSending] = useState(false)
-  const [isStreamActive, setIsStreamActive] = useState(false)
-  const [isStopping, setIsStopping] = useState(false)
-  const [processingSessionID, setProcessingSessionID] = useState("")
+  const requestsRef = useRef(new Map<string, { controller: AbortController; stream: boolean }>())
+  const [requests, setRequests] = useState(() => new Map(requestsRef.current))
+  const [stoppingRunID, setStoppingRunID] = useState("")
   const [, setProcessingTick] = useState(0)
-  const abortControllerRef = useRef<AbortController | null>(null)
+  const beginRequest = (sessionID: string, stream = false) => {
+    requestsRef.current.get(sessionID)?.controller.abort()
+    const controller = new AbortController()
+    requestsRef.current.set(sessionID, { controller, stream })
+    setRequests(new Map(requestsRef.current))
+    return controller
+  }
+  const finishRequest = (sessionID: string, controller: AbortController) => {
+    if (requestsRef.current.get(sessionID)?.controller !== controller) return
+    requestsRef.current.delete(sessionID)
+    setRequests(new Map(requestsRef.current))
+  }
   const handledNewSessionRequestRef = useRef("")
   const observedTaskRunStatesRef = useRef<Map<string, { runID: string; status: string }>>(new Map())
   const hasObservedTaskRunStatesRef = useRef(false)
@@ -1406,7 +1416,11 @@ export default function Chat() {
   const activeRun = isAdvanced ? currentSession?.latest_run : undefined
   const isActiveRunRunning = isRunActive(activeRun)
   const activeRunID = activeRun?.id || ""
-  const isProcessingLive = Boolean(currentSession) && ((processingSessionID === currentSession?.id && (isSending || isStreamActive)) || isActiveRunRunning)
+  const request = currentSession && requests.get(currentSession.id)
+  const isSending = Boolean(request)
+  const isStreamActive = request?.stream === true
+  const isStopping = Boolean(stoppingRunID && stoppingRunID === activeRunID)
+  const isProcessingLive = isSending || isActiveRunRunning
   // Ticking a counter re-renders once a second; the elapsed time itself is read
   // from the clock during render so the first frame is already correct.
   useEffect(() => {
@@ -2917,27 +2931,26 @@ export default function Chat() {
   }
 
   const stopActiveTask = async () => {
-    if (isStopping) {
+    if (isStopping || !currentSession) {
       return
     }
-    setIsStopping(true)
-    abortControllerRef.current?.abort()
-    if (isAdvanced && isActiveRunRunning && activeRunID && currentSession) {
+    requestsRef.current.get(currentSession.id)?.controller.abort()
+    if (activeRunID && (isActiveRunRunning || pendingConnectorApprovals.length > 0)) {
+      setStoppingRunID(activeRunID)
       try {
         const res = await api.post(`/user/advanced-chat/runs/${encodeURIComponent(activeRunID)}/stop`)
         const stoppedRun = normalizeRun(res.data)
-        updateSession(currentSession.id, (current) => ({
+        updateSession(currentSession.id, (current) => current.latest_run?.id === activeRunID ? ({
           ...current,
-          latest_run: stoppedRun || (current.latest_run ? { ...current.latest_run, status: "cancelled", status_message: "cancelled" } : current.latest_run),
-        }))
+          latest_run: stoppedRun || { ...current.latest_run, status: "cancelled", status_message: "cancelled" },
+        }) : current)
         void refetchAdvancedSessions()
+        void refetchConnectorApprovals()
       } catch (err) {
         error(apiErrorMessage(err, copy.stopFailed))
       } finally {
-        setIsStopping(false)
+        setStoppingRunID((id) => id === activeRunID ? "" : id)
       }
-    } else {
-      setIsStopping(false)
     }
   }
 
@@ -3084,8 +3097,7 @@ export default function Chat() {
       ...current,
       messages: [...current.messages, pendingMessage],
     }))
-    setIsSending(true)
-    setProcessingSessionID(session.id)
+    const controller = beginRequest(session.id)
     try {
       const { data } = await api.post(`/user/advanced-chat/sessions/${encodeURIComponent(session.id)}/compact`, {
         model: resolvedModel || undefined,
@@ -3120,8 +3132,7 @@ export default function Chat() {
         || (cause instanceof Error ? cause.message : String(cause))
       error(msg || (language === "zh" ? "压缩对话失败" : "Failed to compact conversation"))
     } finally {
-      setIsSending(false)
-      setProcessingSessionID(null)
+      finishRequest(session.id, controller)
     }
   }
 
@@ -3149,7 +3160,7 @@ export default function Chat() {
   // rawText comes from interactive cards (e.g. ask_user answers); it bypasses
   // the composer draft and leaves staged attachments untouched.
   const sendMessageWithContent = async (rawText: string | null, baseMessages?: ChatMessage[], compactSession = false) => {
-    if (savingConnectorShell) return
+    if (savingConnectorShell || (rawText === null && isUploadingAttachments)) return
     const content = (rawText ?? promptRef.current).trim()
     const activeAttachments = rawText == null ? attachments : []
     const activeComposerBlocks = rawText == null ? [...composerBlocks] : []
@@ -3164,7 +3175,8 @@ export default function Chat() {
       }
       const messageContent = messageContentWithAttachments(content, activeAttachments)
       const nextTitle = session.title || titleFromMessage(content || activeAttachments[0]?.name || copy.attachmentMessageTitle, copy)
-      setIsSending(true)
+      if (requestsRef.current.has(session.id)) return
+      const controller = beginRequest(session.id)
       try {
         const res = await api.post(`/user/enterprise/shared-pools/${encodeURIComponent(sharedSessionPoolID)}/sessions/${encodeURIComponent(session.id)}/messages`, {
           content: contextContentFromBlocks(messageContent, activeComposerBlocks),
@@ -3184,7 +3196,7 @@ export default function Chat() {
       } catch (err) {
         error(apiErrorMessage(err, language === "zh" ? "发送共享消息失败" : "Failed to send shared message"))
       } finally {
-        setIsSending(false)
+        finishRequest(session.id, controller)
       }
       return
     }
@@ -3261,8 +3273,7 @@ export default function Chat() {
       setAttachments([])
       setComposerBlocks([])
     }
-    setIsSending(true)
-    setProcessingSessionID(session.id)
+    const controller = beginRequest(session.id, activeRunMode === "chat")
     cancelEdit()
 
     const recordProcessingDuration = () => {
@@ -3317,7 +3328,7 @@ export default function Chat() {
               auto_compress_context: session.auto_compress_context,
               disabled_tool_groups: session.disabled_tool_groups || [],
               stream: false,
-            })
+            }, { signal: controller.signal })
             const serverSession = normalizeSession(res.data?.session)
             if (serverSession) {
               setSessions((current) => upsertSession(current, serverSession))
@@ -3326,6 +3337,7 @@ export default function Chat() {
             }
             void refetchAdvancedSessions()
           } catch (err) {
+            if (controller.signal.aborted) return
             updateSession(session.id, (current) => ({
               ...current,
               latest_run: undefined,
@@ -3336,67 +3348,8 @@ export default function Chat() {
           return
         }
 
-        // Keep the transport streamed for every assistant run so tool start and
-        // completion events reach the UI while they happen. `stream` below
-        // still controls whether the upstream model text is streamed.
-        const liveToolProgress = true
-        if (selectedAgent?.stream !== true && !liveToolProgress) {
-          try {
-            const res = await api.post("/user/advanced-chat/completions", {
-              session_id: session.id,
-              title: nextTitle,
-              model: resolvedModel,
-              channel_id: selectedUserChannel?.id || 0,
-              mode: activeRunMode,
-              messages: advancedMessagePayload([userMessage]),
-              agent_id: session.agent_id || defaultAgentID,
-              agent_group_id: session.agent_group_id || "",
-              skill_ids: session.skill_ids,
-              mcp_server_ids: session.mcp_server_ids,
-				knowledge_base_ids: session.knowledge_base_ids,
-              connector_device_id: "",
-              connector_workspace_path: "",
-              workspace_id: session.workspace_id || "",
-              connector_auto_approve: false,
-              connector_approval_mode: "sandbox",
-              connector_command_prefixes: [],
-              max_tokens: session.max_tokens || 0,
-              temperature: session.temperature ?? null,
-              reasoning_effort: session.reasoning_effort || "",
-              auto_compress_context: session.auto_compress_context,
-              disabled_tool_groups: session.disabled_tool_groups || [],
-              stream: false,
-            })
-            const content = typeof res.data?.message?.content === "string" ? res.data.message.content : ""
-            const finalParts = normalizeContentParts(res.data?.message?.content_parts, content)
-            const finalToolCalls = normalizeToolCalls(res.data?.tool_call_details)
-            for (let index = finalToolCalls.length - 1; index >= 0; index--) {
-              const call = finalToolCalls[index]
-              const finalTasks = sessionTasksFromToolCall(call.name, call.status, call.result)
-              if (finalTasks) {
-                setSessionTasks(finalTasks)
-                break
-              }
-            }
-            const assistantMessage = createMessage("assistant", content || copy.emptyResponse, finalToolCalls)
-            assistantMessage.input_tokens = tokenCountFromPayload(res.data?.input_tokens)
-            assistantMessage.output_tokens = tokenCountFromPayload(res.data?.output_tokens)
-            assistantMessage.cached_input_tokens = tokenCountFromPayload(res.data?.cached_input_tokens)
-            updateSession(session.id, (current) => ({
-              ...current,
-              messages: [...current.messages, { ...assistantMessage, content_parts: finalParts }],
-            }))
-          } catch (err) {
-            throw err
-          }
-          void refetchAdvancedSessions()
-          return
-        }
         const assistantMessage = createMessage("assistant", "", [])
         let assistantMessageID = assistantMessage.id
-        const controller = new AbortController()
-        abortControllerRef.current = controller
-        setIsStreamActive(true)
         const upsertAssistantMessage = (updater: (message: ChatMessage) => ChatMessage) => {
           updateSession(session.id, (current) => {
             const existing = current.messages.find((message) => message.id === assistantMessageID)
@@ -3509,7 +3462,7 @@ export default function Chat() {
           const decoder = new TextDecoder()
           let buffer = ""
           const handleStreamEvent = (event: ParsedSSEEvent | null) => {
-            if (!event) {
+            if (!event || controller.signal.aborted) {
               return
             }
             if (event.type === "text") {
@@ -3664,11 +3617,7 @@ export default function Chat() {
             pendingTimer = 0
           }
           pendingTextDeltas = []
-          abortControllerRef.current = null
-          setIsStreamActive(false)
-          setIsStopping(false)
-          setIsSending(false)
-          void refetchAdvancedSessions()
+          if (requestsRef.current.get(session.id)?.controller === controller) void refetchAdvancedSessions()
         }
         return
       }
@@ -3677,8 +3626,7 @@ export default function Chat() {
       error(apiErrorMessage(err, err instanceof Error ? err.message : copy.sendFailed))
     } finally {
       recordProcessingDuration()
-      setIsSending(false)
-      setProcessingSessionID("")
+      finishRequest(session.id, controller)
     }
   }
 
@@ -3950,40 +3898,45 @@ export default function Chat() {
   }
 
   const advancedComposerActionButton = (className = "") => {
-    if (isStreamActive || isActiveRunRunning || isSending) {
-      // Background completions get their server run ID from the session poll.
-      const waitingForRun = activeRunMode !== "chat" && !isStreamActive && !(isActiveRunRunning && activeRunID)
-      const label = waitingForRun ? copy.taskStarting : copy.stopTask
-      return (
-        <span className="inline-flex items-center gap-1">
-          {waitingForRun && <span role="status" className="whitespace-nowrap text-xs text-muted-foreground">{label}</span>}
+    const canInterrupt = !isSharedSession && (isProcessingLive || pendingConnectorApprovals.length > 0)
+    const hasDraft = Boolean(prompt.trim() || attachments.length || composerBlocks.length)
+    const waitingForRun = canInterrupt && !isStreamActive && !activeRunID
+    const stopTitle = waitingForRun ? copy.taskStarting : copy.stopTask
+    const sendTitle = canInterrupt
+      ? (language === "zh" ? "打断并发送" : language === "ja" ? "中断して送信" : "Interrupt and send")
+      : activeRunMode === "assistant" ? copy.runAssistant : activeRunMode === "agent_group" ? agentGroupCopy.runAgentGroup : copy.send
+    return (
+      <span className="inline-flex items-center gap-1">
+        {canInterrupt && (
+          <>
+          {waitingForRun && <span role="status" className="whitespace-nowrap text-xs text-muted-foreground">{stopTitle}</span>}
           <Button
             type="button"
             size="icon"
             className={className}
             disabled={isStopping || waitingForRun}
             onClick={stopActiveTask}
-            title={label}
-            aria-label={label}
+            title={stopTitle}
+            aria-label={stopTitle}
           >
             {waitingForRun ? <Loader2 size={12} className="animate-spin" /> : <span className="h-2.5 w-2.5 rounded-[1px] bg-current" />}
           </Button>
-        </span>
-      )
-    }
-    const title = activeRunMode === "assistant" ? copy.runAssistant : activeRunMode === "agent_group" ? agentGroupCopy.runAgentGroup : copy.send
-    return (
-      <Button
-        type="button"
-        size="icon"
-        className={className}
-        disabled={(!prompt.trim() && attachments.length === 0) || isSending || isUploadingAttachments || isActiveRunRunning}
-        onClick={sendMessage}
-        title={title}
-        aria-label={title}
-      >
-        <ArrowUp size={16} />
-      </Button>
+          </>
+        )}
+        {(!canInterrupt || hasDraft) && (
+          <Button
+            type="button"
+            size="icon"
+            className={className}
+            disabled={!hasDraft || isUploadingAttachments || (isSharedSession && isSending)}
+            onClick={sendMessage}
+            title={sendTitle}
+            aria-label={sendTitle}
+          >
+            <ArrowUp size={16} />
+          </Button>
+        )}
+      </span>
     )
   }
 
@@ -7359,13 +7312,13 @@ async function saveAdvancedSessionSnapshot(session: ChatSession): Promise<ChatSe
     workspace_id: safeSession.workspace_id || "",
     cloud_sandbox_id: isChat ? "" : safeSession.cloud_sandbox_id || "",
     connector_auto_approve: safeSession.connector_auto_approve,
+    connector_windows_shell: safeSession.connector_windows_shell || "cmd",
     connector_approval_mode: connectorApprovalModeFor(safeSession),
     connector_command_prefixes: safeSession.connector_command_prefixes,
     model_name: isStudio ? "" : safeSession.model_name || "",
     user_channel_id: safeSession.user_channel_id || 0,
     max_tokens: safeSession.max_tokens || 0,
     temperature: safeSession.temperature ?? null,
-    connector_windows_shell: safeSession.connector_windows_shell || "cmd",
     reasoning_effort: safeSession.reasoning_effort || "",
     auto_compress_context: safeSession.auto_compress_context,
     disabled_tool_groups: safeSession.disabled_tool_groups || [],
@@ -7886,13 +7839,13 @@ function normalizeSession(value: unknown): ChatSession | null {
     connector_workspace_path: stringFromUnknown(value.connector_workspace_path) || undefined,
     cloud_sandbox_id: stringFromUnknown(value.cloud_sandbox_id) || undefined,
     connector_auto_approve: value.connector_auto_approve === true,
+    connector_windows_shell: value.connector_windows_shell === "pwsh" ? "pwsh" : "cmd",
     connector_approval_mode: normalizeConnectorApprovalMode(value.connector_approval_mode, value.connector_auto_approve === true),
     connector_command_prefixes: stringArrayFromUnknown(value.connector_command_prefixes),
     model_name: stringFromUnknown(value.model_name),
     user_channel_id: Number(value.user_channel_id || 0) || undefined,
     max_tokens: Number(value.max_tokens || 0) || 0,
     temperature: value.temperature === null || value.temperature === undefined ? null : Number(value.temperature),
-    connector_windows_shell: value.connector_windows_shell === "pwsh" ? "pwsh" : "cmd",
     reasoning_effort: stringFromUnknown(value.reasoning_effort) || "",
     auto_compress_context: value.auto_compress_context !== false,
     disabled_tool_groups: normalizeDisabledToolGroups(value.disabled_tool_groups),

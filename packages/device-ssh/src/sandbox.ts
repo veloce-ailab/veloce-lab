@@ -3,6 +3,7 @@ import path from "node:path";
 export type RemoteSandboxBackend = "bwrap";
 
 export interface RemoteExecOptions {
+  signal?: AbortSignal;
   cwd?: string;
   timeout_ms?: number;
   source?: "ai" | "user";
@@ -25,6 +26,7 @@ export type RemoteExecFn = (
 ) => Promise<RemoteExecOutcome>;
 
 export interface RemoteSandboxRunRequest {
+  signal?: AbortSignal;
   workspace: string;
   cwd?: string;
   command: string;
@@ -185,7 +187,9 @@ export class RemoteSshSandbox {
     const cwd = resolveRemoteCwd(workspace, request.cwd);
     const timeoutMs = request.timeoutMs ?? 60_000;
 
+    request.signal?.throwIfAborted();
     const probed = await this.probe(userId, connectionId, exec);
+    request.signal?.throwIfAborted();
     if (probed.backend === "bwrap") {
       const wrapped = buildRemoteBwrapCommand({
         workspace,
@@ -197,6 +201,7 @@ export class RemoteSshSandbox {
         cwd,
         timeout_ms: timeoutMs,
         source: "ai",
+        signal: request.signal,
       });
       const combined = `${outcome.stdout}\n${outcome.stderr}`;
       const hintedStderr = withRemoteSandboxHint(
@@ -228,6 +233,7 @@ export class RemoteSshSandbox {
         cwd,
         timeout_ms: timeoutMs,
         source: "ai",
+        signal: request.signal,
       });
       return {
         command,

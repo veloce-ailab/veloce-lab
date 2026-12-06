@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { chmodSync } from "node:fs";
 import { Sandbox } from "../dist/sandbox/service.js";
 import { landlockLauncher } from "../dist/sandbox/landlock.js";
@@ -11,6 +12,37 @@ import { findExecutable } from "../dist/sandbox/backends.js";
 async function workspace(prefix = "vl-sbx-") {
   return await mkdtemp(path.join(tmpdir(), prefix));
 }
+
+test("interrupt reaches a running confined command and its child shell", async t => {
+  const sandbox = new Sandbox();
+  if (!(await sandbox.backends()).length) return t.skip("no sandbox backend available");
+  const root = await workspace();
+  const signal = new AbortController();
+  try {
+    const windows = process.platform === "win32";
+    const script = windows
+      ? "@echo off\r\necho started>started\r\n:wait\r\nif not exist release goto wait\r\necho done>finished\r\n"
+      : "echo started > started\nwhile [ ! -f release ]; do sleep 0.05; done\necho done > finished\n";
+    await writeFile(path.join(root, windows ? "wait.cmd" : "wait.sh"), script);
+    const command = windows ? "cmd.exe /d /c wait.cmd" : "sh wait.sh";
+    const pending = sandbox.run({ workspace: root, command, signal: signal.signal, timeoutMs: 10_000 });
+    const stopped = assert.rejects(pending, { name: "AbortError" });
+    let started = false;
+    for (let i = 0; !started && i < 150; i++) {
+      started = await readFile(path.join(root, "started")).then(() => true, () => false);
+      if (!started) await delay(25);
+    }
+    assert.ok(started);
+    signal.abort();
+    await stopped;
+    await writeFile(path.join(root, "release"), "");
+    await delay(250);
+    await assert.rejects(readFile(path.join(root, "finished")), { code: "ENOENT" });
+  } finally {
+    signal.abort();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 /** A PATH holding only what the test wants the host to appear to have. */
 async function pathWith(entries) {

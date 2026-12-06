@@ -16,6 +16,7 @@ import { filterToolsByDisabledGroups } from "./tool-groups.js";
 import { uniqueToolsByName } from "./tool-registry.js";
 import {
   conversationRecords,
+  decodeList,
   mergeConversationOperations,
   mergeConversationTools,
   readConversationRecords,
@@ -28,6 +29,7 @@ import type { ChatStreamEvent } from "./stream.js";
 import { registerSessionTaskTools } from "./session-tasks.js";
 import { registerRunTools } from "./run-tools.js";
 import { registerChatMessages } from "./messages.js";
+import { isUnfinished, settleInterruptedRecords } from "./cancelled-records.js";
 import { historyMessages } from "./history-messages.js";
 import { extractTokenUsage } from "@velocelab/adapters";
 import type { ChatMessage } from "@velocelab/adapters";
@@ -279,6 +281,7 @@ export interface ChatToolDefinition {
       sessionId?: string;
       runId?: string;
       toolCallId?: string;
+      signal?: AbortSignal;
       agentId?: string;
       /** Selections the run resolved, so tools can scope themselves to them. */
       skillIds?: string[];
@@ -551,15 +554,6 @@ function newID(prefix: string) {
   return `${prefix}-${randomBytes(16).toString("hex")}`;
 }
 
-function decodeList(value: unknown) {
-  try {
-    const parsed = JSON.parse(String(value || "[]"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 function decodeObject(value: unknown) {
   try {
     return JSON.parse(String(value || "{}"));
@@ -590,7 +584,7 @@ function resolveList(
  * upstream call instead of only marking the row. A run executes inside the HTTP
  * handler that started it, which is what makes this registry necessary.
  */
-const inFlightRuns = new Map<string, AbortController>();
+type ActiveRun = { controller: AbortController; progress: Promise<void> };
 
 export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
   ctx.i18n({ "advanced-chat": { config: {
@@ -626,6 +620,34 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
   const db = ctx.component.database;
   await ensureTables(db);
   const sendMessage = registerChatMessages(ctx);
+  const inFlightRuns = new Map<string, ActiveRun>();
+  const startingSessions = new Map<string, Promise<void>>();
+  const stoppingRuns = new Map<string, Promise<void>>();
+
+  async function interrupt(run: ModelTypes.HarnessRun) {
+    const key = { id: run.id, user_id: run.user_id };
+    const live = inFlightRuns.get(run.id);
+    const timestamp = new Date().toISOString();
+    const active = run.status === "running" || run.status === "queued";
+    if (active) {
+      live?.controller.abort();
+      const changed = await db.update("advanced_chat_runs", { ...key, status: run.status }, {
+        status: "cancelled", status_message: "cancelled", finished_at: timestamp, updated_at: timestamp,
+      });
+      if (changed) await db.create("advanced_chat_run_events", {
+        run_id: run.id, session_id: run.session_id, user_id: run.user_id,
+        seq: 999999, event: "cancelled", payload: "{}", created_at: timestamp,
+      });
+    }
+    const connector = ctx.getComponent("connector") as {
+      cancelRunTasks(userId: number, runId: string): Promise<void>;
+    } | undefined;
+    await connector?.cancelRunTasks(run.user_id, run.id);
+    // An update already in flight may still carry the pre-interruption snapshot.
+    await live?.progress;
+    const current = await db.selectOne("advanced_chat_runs", key);
+    if (current) await settleInterruptedRecords(db, current);
+  }
   const liveToolUpdates = new Map<string, (task: { id: string }, payload: Record<string, unknown>, status: string) => Promise<void>>();
   const liveOperationDispatchers = new Map<string, { sessionId: string; dispatch: (opOrIntent: Operation | OperationIntent) => Promise<OperationSnapshot> }>();
   ctx.on("connector.approval-required", async (task: { id: string; user_id: number; run_id: string; device_id: string; action: string; workspace_path?: string; payload?: unknown }) => {
@@ -1357,34 +1379,12 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         user_id: userId,
       });
       if (!existing) return undefined;
-      if (["completed", "failed", "cancelled"].includes(existing.status))
-        return service.getRun(userId, runId);
-      // Abort the upstream request too. Marking the row alone would leave the
-      // call running to completion and overwrite this status afterwards.
-      inFlightRuns.get(runId)?.abort();
-      const now = new Date().toISOString();
-      // The status is part of the filter, so two stop requests racing each
-      // other cannot both write the terminal row and its event.
-      const changed = await db.update(
-        "advanced_chat_runs",
-        { id: runId, user_id: userId, status: existing.status },
-        {
-          status: "cancelled",
-          status_message: "cancelled",
-          finished_at: now,
-          updated_at: now,
-        },
-      );
-      if (changed)
-        await db.create("advanced_chat_run_events", {
-          run_id: runId,
-          session_id: existing.session_id,
-          user_id: userId,
-          seq: 999999,
-          event: "cancelled",
-          payload: "{}",
-          created_at: now,
-        });
+      let stopping = stoppingRuns.get(runId);
+      if (!stopping) {
+        stopping = interrupt(existing).finally(() => stoppingRuns.delete(runId));
+        stoppingRuns.set(runId, stopping);
+      }
+      await stopping;
       return service.getRun(userId, runId);
     },
     async listRunEvents(userId, runId, after) {
@@ -1987,67 +1987,85 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           updated_at: now,
         },
       );
-      const prior = await db.select("advanced_chat_messages", {
-        session_id: sessionId,
-        user_id: userId,
-      });
-      prior.sort((left, right) => Number(left.sort_order) - Number(right.sort_order)
-        || String(left.created_at).localeCompare(String(right.created_at)));
-      const userMessage = await db.create("advanced_chat_messages", {
-        id: newID("acm"),
-        session_id: sessionId,
-        user_id: userId,
-        role: "user",
-        content: input.messages[input.messages.length - 1].display_content ?? input.messages[input.messages.length - 1].content,
-        content_parts: "[]",
-        records: JSON.stringify(readConversationRecords(input.messages[input.messages.length - 1].records).length
-          ? readConversationRecords(input.messages[input.messages.length - 1].records)
-          : conversationRecords([{ round: 1, content: input.messages[input.messages.length - 1].display_content ?? input.messages[input.messages.length - 1].content }], [])),
-        tool_calls: "[]",
-        input_tokens: 0,
-        output_tokens: 0,
-        sort_order: prior.length,
-        created_at: now,
-        updated_at: now,
-      });
-      void userMessage;
       const runId = newID("acr");
       const assistantMessageId = newID("acm");
-      await db.create("advanced_chat_messages", {
-        id: assistantMessageId, session_id: sessionId, user_id: userId, role: "assistant",
-        content: "", content_parts: "[]", tool_calls: "[]", records: "[]",
-        input_tokens: 0, output_tokens: 0, cached_input_tokens: 0,
-        sort_order: prior.length + 1, created_at: now, updated_at: now,
-      });
-      await db.create("advanced_chat_runs", {
-        id: runId,
-        session_id: sessionId,
-        user_id: userId,
-        status: "running",
-        assistant_message_id: assistantMessageId,
-        mode,
-        status_message: "",
-        current_round: 0,
-        error_message: "",
-        cost: "0",
-        tool_calls: 0,
-        tool_call_details: "[]",
-        first_token_ms: 0,
-        first_token_count: 0,
-        started_at: now,
-        created_at: now,
-        finished_at: null,
-        updated_at: now,
-      });
-      // The run executes inside this call, so the only way a stop request can
-      // reach it is through a registry the handler can find by run id.
       const runController = new AbortController();
-      const abortRun = () => runController.abort();
-      if (hooks?.signal) {
-        if (hooks.signal.aborted) runController.abort();
-        else hooks.signal.addEventListener("abort", abortRun, { once: true });
-      }
-      inFlightRuns.set(runId, runController);
+      const live: ActiveRun = { controller: runController, progress: Promise.resolve() };
+      // Serialize admission only. The next message can interrupt as soon as the
+      // previous run has a durable id, even if its command has just started.
+      const sessionKey = JSON.stringify([userId, sessionId]);
+      const admit = async () => {
+        const runs = (await db.select("advanced_chat_runs", { session_id: sessionId, user_id: userId }))
+          .filter(run => run.mode !== "compact");
+        for (const run of runs) {
+          if (run.status === "running" || run.status === "queued" || decodeList<ConversationToolCall>(run.tool_call_details).some(call => isUnfinished(call.status)))
+            await service.stopRun(userId, run.id);
+        }
+        const prior = await db.select("advanced_chat_messages", {
+          session_id: sessionId,
+          user_id: userId,
+        });
+        prior.sort((left, right) => Number(left.sort_order) - Number(right.sort_order)
+          || String(left.created_at).localeCompare(String(right.created_at)));
+        await db.create("advanced_chat_messages", {
+          id: newID("acm"),
+          session_id: sessionId,
+          user_id: userId,
+          role: "user",
+          content: input.messages[input.messages.length - 1].display_content ?? input.messages[input.messages.length - 1].content,
+          content_parts: "[]",
+          records: JSON.stringify(readConversationRecords(input.messages[input.messages.length - 1].records).length
+            ? readConversationRecords(input.messages[input.messages.length - 1].records)
+            : conversationRecords([{ round: 1, content: input.messages[input.messages.length - 1].display_content ?? input.messages[input.messages.length - 1].content }], [])),
+          tool_calls: "[]",
+          input_tokens: 0,
+          output_tokens: 0,
+          sort_order: prior.length,
+          created_at: now,
+          updated_at: now,
+        });
+        await db.create("advanced_chat_messages", {
+          id: assistantMessageId, session_id: sessionId, user_id: userId, role: "assistant",
+          content: "", content_parts: "[]", tool_calls: "[]", records: "[]",
+          input_tokens: 0, output_tokens: 0, cached_input_tokens: 0,
+          sort_order: prior.length + 1, created_at: now, updated_at: now,
+        });
+        await db.create("advanced_chat_runs", {
+          id: runId,
+          session_id: sessionId,
+          user_id: userId,
+          status: "running",
+          assistant_message_id: assistantMessageId,
+          mode,
+          status_message: "",
+          current_round: 0,
+          error_message: "",
+          cost: "0",
+          tool_calls: 0,
+          tool_call_details: "[]",
+          first_token_ms: 0,
+          first_token_count: 0,
+          started_at: now,
+          created_at: now,
+          finished_at: null,
+          updated_at: now,
+        });
+        inFlightRuns.set(runId, live);
+        return prior;
+      };
+      const started = (startingSessions.get(sessionKey) ?? Promise.resolve()).then(admit);
+      const gate = started.then(() => {}, () => {});
+      startingSessions.set(sessionKey, gate);
+      const prior = await started.finally(() => {
+        if (startingSessions.get(sessionKey) === gate) startingSessions.delete(sessionKey);
+      });
+      const markCancelled = () => service.stopRun(userId, runId);
+      const abortRun = () => {
+        runController.abort();
+        void markCancelled().catch(error => console.error("Could not stop chat run", error));
+      };
+      if (hooks?.signal?.aborted) abortRun();
+      else hooks?.signal?.addEventListener("abort", abortRun, { once: true });
       emit("status", { message: "assistant_started", run_id: runId, assistant_message_id: assistantMessageId });
       const cancelled = async () => {
         const row = await db.selectOne("advanced_chat_runs", {
@@ -2055,33 +2073,6 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           user_id: userId,
         });
         return String(row?.status ?? "") === "cancelled";
-      };
-      const markCancelled = async () => {
-        const finishedAt = new Date().toISOString();
-        // `stopRun` may already have written the terminal state; never move a
-        // finished run back out of it.
-        const changed = await db.update(
-          "advanced_chat_runs",
-          { id: runId, user_id: userId, status: "running" },
-          {
-            status: "cancelled",
-            status_message: "cancelled",
-            finished_at: finishedAt,
-            updated_at: finishedAt,
-          },
-        );
-        // A stop request that arrived first wrote both the row and its own
-        // event; a second event would collide with it on (run_id, seq).
-        if (!changed) return;
-        await db.create("advanced_chat_run_events", {
-          run_id: runId,
-          session_id: sessionId,
-          user_id: userId,
-          seq: 999999,
-          event: "cancelled",
-          payload: "{}",
-          created_at: finishedAt,
-        });
       };
       const cancelledResult = (): ChatResult => ({
         sessionId,
@@ -2094,6 +2085,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         cancelled: true,
       });
       try {
+        runController.signal.throwIfAborted();
         const result = await executeRun();
         if (!result.cancelled && session.visible !== false && Number(session.visible) !== 0) {
           const details = result.message.tool_calls as Array<{ name?: string; status?: string; result?: string }>;
@@ -2107,7 +2099,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         }
         const text = error instanceof Error ? error.message : String(error);
         const finishedAt = new Date().toISOString();
-        await db.update("advanced_chat_runs", { id: runId, user_id: userId }, { status: "failed", error_message: text.slice(0, 10000), finished_at: finishedAt, updated_at: finishedAt });
+        await db.update("advanced_chat_runs", { id: runId, user_id: userId, status: "running" }, { status: "failed", error_message: text.slice(0, 10000), finished_at: finishedAt, updated_at: finishedAt });
         if (session.visible !== false && Number(session.visible) !== 0)
           await sendMessage({ userId, type: "failed", key: runId, subtitle: text, href: `/chat/session/${encodeURIComponent(sessionId)}` });
         throw error;
@@ -2346,16 +2338,6 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         }
         const text = await response.text();
         if (!response.ok) {
-          await db.update(
-            "advanced_chat_runs",
-            { id: runId },
-            {
-              status: "failed",
-              error_message: text.slice(0, 10000),
-              finished_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-            },
-          );
           throw Error(text || `upstream request failed (${response.status})`);
         }
         let data: any;
@@ -2449,7 +2431,8 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           });
         };
         const pendingExternalOperations: Array<Operation | OperationIntent> = [];
-        const persistProgress = async () => {
+        const persistProgress = () => (live.progress = live.progress.then(async () => {
+          if (runController.signal.aborted) return;
           const updatedAt = new Date().toISOString();
           await db.update("advanced_chat_messages", { id: assistantMessageId, user_id: userId }, {
             content: contentParts.map((part) => part.content).join(""),
@@ -2459,7 +2442,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           await db.update("advanced_chat_runs", { id: runId, user_id: userId }, {
             tool_calls: liveCalls.length, tool_call_details: JSON.stringify(liveCalls), updated_at: updatedAt,
           });
-        };
+        }));
         const runtime = ctx.component["agent-runtime"] as AgentRuntimeService;
         liveOperationDispatchers.set(runId, {
           sessionId,
@@ -2547,6 +2530,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
               sessionId,
               runId,
               toolCallId: activeToolCallId,
+              signal: runController.signal,
               agentId: agentKey,
               skillIds,
               knowledgeBaseIds,
@@ -2570,6 +2554,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
               try {
                 const result = JSON.parse(call.result);
                 if (result?.status === "pending_approval") status = "approval_required";
+                else if (result?.status === "cancelled") status = "cancelled";
                 else if (["failed", "rejected"].includes(result?.status)) status = "error";
                 else if (["running", "queued", "approved"].includes(result?.status)) status = "running";
               } catch { /* plain text results */ }
@@ -2760,6 +2745,26 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           return cancelledResult();
         }
         const finishedAt = new Date().toISOString();
+        const completed = await db.update(
+          "advanced_chat_runs",
+          { id: runId, user_id: userId, status: "running" },
+          {
+            tool_calls: toolCallDetails.length,
+            current_round: round,
+            status: "completed",
+            status_message: "",
+            assistant_message_id: assistantMessageId,
+            tool_call_details: JSON.stringify(toolCallDetails),
+            first_token_ms: firstTokenMS,
+            first_token_count: firstTokenCount,
+            finished_at: finishedAt,
+            updated_at: finishedAt,
+          },
+        );
+        if (!completed) {
+          await markCancelled();
+          return cancelledResult();
+        }
         await db.update("advanced_chat_messages", { id: assistantMessageId, user_id: userId }, {
           session_id: sessionId,
           user_id: userId,
@@ -2789,22 +2794,6 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           }),
           created_at: finishedAt,
         });
-        await db.update(
-          "advanced_chat_runs",
-          { id: runId, user_id: userId },
-          {
-            tool_calls: toolCallDetails.length,
-            current_round: round,
-            status: "completed",
-            status_message: "",
-            assistant_message_id: assistantMessageId,
-            tool_call_details: JSON.stringify(toolCallDetails),
-            first_token_ms: firstTokenMS,
-            first_token_count: firstTokenCount,
-            finished_at: finishedAt,
-            updated_at: finishedAt,
-          },
-        );
         await db.update(
           "advanced_chat_sessions",
           { id: sessionId, user_id: userId },

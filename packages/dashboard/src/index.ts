@@ -53,7 +53,10 @@ interface DashboardEntryState {
 interface DashboardState { assets: DashboardAsset[]; entries: Map<string, DashboardEntryState>; revision: number; development: boolean; }
 const states = new WeakMap<Core, DashboardState>();
 /** The development server this application of the plugin started, if any. */
-const devServers = new WeakMap<Core, DashboardDevServer>();
+const devServers = new WeakMap<Core, Promise<DashboardDevServer | undefined>>();
+// Source reloads replace this module. Keep the listening server with the core
+// so the next Dashboard can reattach before Vite's WebSocket reconnects.
+const devHttpServer = Symbol.for("@velocelab/dashboard/dev-http-server");
 
 const runningFromSource = /\.tsx?$/i.test(fileURLToPath(import.meta.url));
 function defaultDevelopmentMode(): boolean {
@@ -198,32 +201,28 @@ export function apply(ctx: Context, pluginConfig?: DashboardConfig) {
   const state = stateFor(ctx);
   state.development = typeof pluginConfig?.dev === "boolean" ? pluginConfig.dev : defaultDevelopmentMode();
   ctx.registerService("dashboard", Dashboard);
-  const core = ctx.getCore();
+  const core = ctx.getCore() as Core & { [devHttpServer]?: HttpServer };
   // The plugin runs from `dist` after a build and from `src` in development, so
   // the package root is the parent of either and the build output is under it.
   const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const webRoot = path.join(packageRoot, "dist", "web");
-  let devServerPromise: Promise<DashboardDevServer | undefined> | undefined;
-
-  /**
-   * The development server is created on the first request, because it attaches
-   * its socket to the server that request arrived on.
-   */
-  const devServerFor = (req: IncomingMessage | undefined) => {
-    if (!state.development) return Promise.resolve(undefined);
-    if (!devServerPromise) {
-      const server = (req?.socket as unknown as { server?: HttpServer } | undefined)?.server;
-      devServerPromise = server
-        ? startDashboardDevServer({ packageRoot, server, runtimePath, logger })
-        : Promise.resolve(undefined);
-      void devServerPromise.then((dev) => {
-        // The watchers and the socket belong to this application of the plugin;
-        // a reload has to be able to take them apart again.
-        if (dev) devServers.set(core, dev);
-      });
-    }
-    return devServerPromise;
+  const devServerFor = (req?: IncomingMessage) => {
+    if (!state.development) return;
+    const pending = devServers.get(core);
+    if (pending) return pending;
+    const server = (req?.socket as { server?: HttpServer } | undefined)?.server ?? core[devHttpServer];
+    if (!server?.listening) return;
+    core[devHttpServer] = server;
+    const started = startDashboardDevServer({ packageRoot, server, runtimePath, logger });
+    devServers.set(core, started);
+    return started;
   };
+  if (state.development) {
+    void devServerFor();
+    ctx.on("plugin-reloaded", async () => {
+      (await devServers.get(core))?.notifyManifestChanged();
+    });
+  }
 
   /**
    * What the shell may know before anyone signs in. It describes the dashboard
@@ -362,10 +361,12 @@ export function apply(ctx: Context, pluginConfig?: DashboardConfig) {
  */
 export async function disable(ctx: Context) {
   const core = ctx.getCore();
-  const dev = devServers.get(core);
-  if (!dev) return;
+  const pending = devServers.get(core);
+  if (!pending) return;
   devServers.delete(core);
   try {
+    const dev = await pending;
+    if (!dev) return;
     await dev.close();
     logger.info("Dashboard development server detached");
   } catch (error) {

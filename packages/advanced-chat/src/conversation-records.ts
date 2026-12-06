@@ -155,3 +155,12 @@ export function readConversationRecords(value: unknown): ConversationRecord[] {
     return item.kind === "tool_call" && item.tool_call && typeof item.tool_call.id === "string" && typeof item.tool_call.name === "string" && typeof item.tool_call.status === "string";
   });
 }
+
+export function decodeList<T = any>(value: unknown): T[] {
+  try {
+    const parsed = JSON.parse(String(value || "[]"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
