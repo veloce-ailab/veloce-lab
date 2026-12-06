@@ -836,9 +836,39 @@ export default function Chat() {
   const isDesktop = isDesktopTarget()
   const storeKeys = chatStoreKeys
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
+  const routerNavigate = useNavigate()
   const location = useLocation()
-  const routeSessionID = isAdvanced ? sessionIDFromAdvancedChatPath(location.pathname) : ""
+  const [virtualSessionID, setVirtualSessionID] = useState(() =>
+    isAdvanced ? sessionIDFromAdvancedChatPath(location.pathname) : "",
+  )
+  const navigate = (to: string | number, options?: { replace?: boolean }) => {
+    if (
+      isAdvanced &&
+      typeof to === "string" &&
+      (to === "/chat" || to.startsWith("/chat/session/") || to.startsWith("/chat?"))
+    ) {
+      const clean = to.split("?")[0]
+      const sid = sessionIDFromAdvancedChatPath(clean)
+      setVirtualSessionID(sid)
+      window.dispatchEvent(
+        new CustomEvent("veloce:framework-open-tab", {
+          detail: { path: to, sessionId: sid },
+        }),
+      )
+      return
+    }
+    routerNavigate(to as any, options)
+  }
+  useEffect(() => {
+    if (!isAdvanced) return
+    const onSelectSession = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+      setVirtualSessionID(String(detail?.sessionId ?? ""))
+    }
+    window.addEventListener("veloce:framework-select-session", onSelectSession)
+    return () => window.removeEventListener("veloce:framework-select-session", onSelectSession)
+  }, [isAdvanced])
+  const routeSessionID = isAdvanced ? virtualSessionID : ""
   const requestedAgentID = isAdvanced ? new URLSearchParams(location.search).get("agent_id") || "" : ""
   const newSessionRequest = isAdvanced ? new URLSearchParams(location.search).get("new_session") || "" : ""
   const { language, t } = useI18n()
@@ -4496,7 +4526,7 @@ export default function Chat() {
   const chatHeaderToolbarPortal = chatHeaderActionsHost ? createPortal(chatHeaderToolbar, chatHeaderActionsHost) : null
 
   return (
-    <div className={cn("flex min-w-0", isAdvanced && "h-full min-h-0 overflow-hidden")}>
+    <div className={cn("relative flex min-w-0", isAdvanced && "h-full min-h-0 overflow-hidden")}>
       {desktopSessionsSidebarPortal}
       <Dialog open={Boolean(renamingSession)} onOpenChange={(open) => { if (!open) setRenamingSession(null) }}>
         <DialogContent className="max-w-md">
@@ -4526,7 +4556,7 @@ export default function Chat() {
       </Dialog>
       <div className={cn(
         "min-w-0 flex-1 transition-[filter] duration-200",
-        isAdvanced ? "flex min-h-0 flex-col overflow-hidden bg-background px-4 py-3 sm:px-6 sm:py-4 xl:relative xl:z-10 xl:px-8" : "space-y-5"
+        isAdvanced ? "relative flex min-h-0 flex-col overflow-hidden bg-background px-4 py-3 sm:px-6 sm:py-4 xl:z-10 xl:px-8" : "space-y-5"
       )}>
       {chatHeaderToolbarPortal}
 
@@ -5788,8 +5818,14 @@ export default function Chat() {
           </DialogContent>
         </Dialog>
       )}
+      <DashboardSlot
+        name="frame.bottom-panel"
+        scope="/chat"
+        data={chatSlotData}
+        className={cn("shrink-0", isAdvanced ? "-mx-4 -mb-3 sm:-mx-6 sm:-mb-4 xl:-mx-8" : "w-full")}
+      />
       </div>
-      <DashboardSlot name="frame.right-sidebar" scope="/chat" data={chatSlotData} className="h-full min-h-0 shrink-0" />
+      <DashboardSlot name="frame.right-sidebar" scope="/chat" data={chatSlotData} className="contents" />
     </div>
   )
 }

@@ -54,6 +54,7 @@ function App() {
   }, []);
   const registeredRoutes = extensionRoutes();
   const registeredFrames = extensionFrames();
+  const rootFrame = registeredFrames.find((frame) => frame.id === "framework");
   return (
     <QueryClientProvider client={queryClient}>
       <>
@@ -66,16 +67,30 @@ function App() {
                   <BrowserRouter>
                     {extensionsReady ? (
                       <Routes>
-                          {registeredRoutes.map((route) => {
-                            const Component = route.component;
-                            return <Route key={route.path} path={route.path} element={route.shell === "owned" ? <Component /> : <Layout><Component /></Layout>} />;
-                          })}
-                          {registeredFrames.map((frame) => {
-                            const Component = frame.component;
-                            const path = `${frame.path.replace(/\/$/, "")}/*`;
-                            return <Route key={frame.id} path={path} element={<Component />} />;
-                          })}
-                        </Routes>
+                        {rootFrame ? (
+                          <>
+                            {registeredRoutes
+                              .filter((route) => route.shell === "owned")
+                              .map((route) => {
+                                const Component = route.component;
+                                return <Route key={route.path} path={route.path} element={<Component />} />;
+                              })}
+                            <Route path="/*" element={<rootFrame.component />} />
+                          </>
+                        ) : (
+                          <>
+                            {registeredRoutes.map((route) => {
+                              const Component = route.component;
+                              return <Route key={route.path} path={route.path} element={route.shell === "owned" ? <Component /> : <Layout><Component /></Layout>} />;
+                            })}
+                            {registeredFrames.map((frame) => {
+                              const Component = frame.component;
+                              const path = `${frame.path.replace(/\/$/, "")}/*`;
+                              return <Route key={frame.id} path={path} element={<Component />} />;
+                            })}
+                          </>
+                        )}
+                      </Routes>
                     ) : null}
                   </BrowserRouter>
                 )}

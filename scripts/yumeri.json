@@ -25,6 +25,10 @@
       "module": "@velocelab/dashboard",
       "config": {}
     },
+    "@velocelab/framework": {
+      "module": "@velocelab/framework",
+      "config": {}
+    },
     "@velocelab/message": {
       "module": "@velocelab/message",
       "config": {}
@@ -47,6 +51,10 @@
     },
     "@velocelab/sidebar": {
       "module": "@velocelab/sidebar",
+      "config": {}
+    },
+    "@velocelab/bottombar": {
+      "module": "@velocelab/bottombar",
       "config": {}
     },
     "@velocelab/chat-environment": {

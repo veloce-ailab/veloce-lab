@@ -1,23 +1,66 @@
-import { useEffect, useSyncExternalStore, useState } from "react"
-import { createPortal } from "react-dom"
-import { Maximize2, Minimize2, PanelRightClose, PanelRightOpen, X } from "lucide-react"
-import { api, Button, DashboardSlot, isDesktopTarget, ResizableSidebar, useI18n, type DashboardContext } from "@velocelab/dashboard/frontend"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, X } from "lucide-react"
+import { api, Button, DashboardSlot, ResizableSidebar, useI18n, type DashboardContext } from "@velocelab/dashboard/frontend"
 
 let open = false
 const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 const snapshot = () => open
 function useOpen() { return useSyncExternalStore(subscribe, snapshot, snapshot) }
+function setOpen(next: boolean) {
+  if (open === next) return
+  open = next
+  listeners.forEach((listener) => listener())
+}
 
+const DOCK_MIME = "application/x-veloce-dock-tab"
+const DOCK_STORAGE_KEY = "veloce-dock-placements"
+
+type DockLocation = "right" | "bottom"
 type Tab = { id: string; type: string; label: string; state?: Record<string, unknown> }
 type SidebarProps = Record<string, unknown> & { session?: { id?: string } }
+
+function readDockPlacements(): Record<string, DockLocation> {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(DOCK_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeDockPlacement(tabId: string, target: DockLocation) {
+  if (typeof window === "undefined") return
+  try {
+    const map = readDockPlacements()
+    map[tabId] = target
+    window.localStorage.setItem(DOCK_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function SidebarToggle(props: Record<string, unknown>) {
   const visible = useOpen()
   const { language } = useI18n()
   if (!(props as SidebarProps).session?.id) return null
-  const label = language === "zh" ? (visible ? "收起工具" : "工具") : (visible ? "Close tools" : "Tools")
-  return <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { open = !open; listeners.forEach((listener) => listener()) }} aria-label={label} title={label} aria-expanded={visible} aria-controls="chat-right-sidebar">{visible ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}</Button>
+  const label = language === "zh" ? (visible ? "收起右侧栏" : "右侧栏") : (visible ? "Close secondary side bar" : "Secondary side bar")
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="h-8 w-8"
+      onClick={() => setOpen(!open)}
+      aria-label={label}
+      title={label}
+      aria-expanded={visible}
+      aria-controls="chat-right-sidebar"
+    >
+      {visible ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+    </Button>
+  )
 }
 
 function Sidebar(data: Record<string, unknown>) {
@@ -25,45 +68,24 @@ function Sidebar(data: Record<string, unknown>) {
   const visible = useOpen()
   const { language } = useI18n()
   const zh = language === "zh"
-  const desktop = isDesktopTarget()
-  const topOffset = desktop ? "top-14" : "top-[4.5rem]"
-  const panelHeight = desktop ? "h-[calc(100dvh-4rem)]" : "h-[calc(100dvh-5rem)]"
+
+  const [activeTab, setActiveTab] = useState("home")
+  const [tabs, setTabs] = useState<Tab[]>([])
+  const [placements, setPlacements] = useState<Record<string, DockLocation>>(readDockPlacements)
+  const [ready, setReady] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+
   useEffect(() => {
     if (!visible) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
-      open = false
-      listeners.forEach((listener) => listener())
+      setOpen(false)
     }
     window.addEventListener("keydown", closeOnEscape)
     return () => window.removeEventListener("keydown", closeOnEscape)
   }, [visible])
-  const [activeTab, setActiveTab] = useState("home")
-  const [tabs, setTabs] = useState<Tab[]>([])
-  const [ready, setReady] = useState(false)
-  const [fullscreen, setFullscreen] = useState(false)
-  const [fullscreenLeft, setFullscreenLeft] = useState(8)
-  useEffect(() => {
-    if (!visible || !fullscreen) return
-    const updateBounds = () => {
-      const inset = document.querySelector('[data-slot="sidebar-inset"]')
-      if (inset) {
-        const rect = inset.getBoundingClientRect()
-        setFullscreenLeft(Math.max(8, Math.round(rect.left)))
-      } else {
-        setFullscreenLeft(8)
-      }
-    }
-    updateBounds()
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateBounds) : null
-    const inset = document.querySelector('[data-slot="sidebar-inset"]')
-    if (inset && observer) observer.observe(inset)
-    window.addEventListener("resize", updateBounds)
-    return () => {
-      observer?.disconnect()
-      window.removeEventListener("resize", updateBounds)
-    }
-  }, [visible, fullscreen])
+
   useEffect(() => {
     let active = true
     setTabs([]); setActiveTab("home"); setReady(false)
@@ -75,91 +97,283 @@ function Sidebar(data: Record<string, unknown>) {
     }).catch(() => { if (active) { setTabs([]); setActiveTab("home") } }).finally(() => { if (active) setReady(true) })
     return () => { active = false }
   }, [sessionID])
-  const selectTab = (id: string) => { setActiveTab(id); if (sessionID) void api.put("/sidebar/tabs/active", { session_id: sessionID, active_tab: id }) }
+
+  const rightTabs = useMemo(
+    () => tabs.filter((tab) => (placements[tab.id] || "right") === "right"),
+    [tabs, placements],
+  )
+
+  const selectTab = (id: string) => {
+    setActiveTab(id)
+    if (sessionID) void api.put("/sidebar/tabs/active", { session_id: sessionID, active_tab: id })
+  }
+
   const createTab = async (type: string, label: string, state: Record<string, unknown> = {}, requestedID?: string) => {
     if (!sessionID) return ""
     const { data: tab } = await api.post("/sidebar/tabs", { id: requestedID, session_id: sessionID, type, label, state })
-    setTabs((current) => [...current, tab]); setActiveTab(tab.id)
+    writeDockPlacement(tab.id, "right")
+    setPlacements((prev) => ({ ...prev, [tab.id]: "right" }))
+    setTabs((current) => [...current, tab])
+    setActiveTab(tab.id)
     return tab.id as string
   }
+
   const updateTab = async (id: string, state: Record<string, unknown>, label?: string) => {
     if (!sessionID) return
     const { data: updated } = await api.put(`/sidebar/tabs/${encodeURIComponent(id)}`, { session_id: sessionID, state, label })
     setTabs((current) => current.map((tab) => tab.id === id ? updated : tab))
   }
+
   const closeTab = async (id: string) => {
-    const index = tabs.findIndex((tab) => tab.id === id)
+    const index = rightTabs.findIndex((tab) => tab.id === id)
     await api.delete(`/sidebar/tabs/${encodeURIComponent(id)}`, { params: { session_id: sessionID } })
     setTabs((current) => current.filter((tab) => tab.id !== id))
-    if (activeTab === id) selectTab(tabs[index - 1]?.id ?? tabs[index + 1]?.id ?? "home")
+    if (activeTab === id) {
+      const fallback = rightTabs[index - 1]?.id ?? rightTabs[index + 1]?.id ?? "home"
+      selectTab(fallback)
+    }
   }
+
+  // Broadcast live tabs and handlers so BottomBar can render docked tabs seamlessly
   useEffect(() => {
+    window.dispatchEvent(new CustomEvent("veloce:sidebar-tabs-sync", {
+      detail: { sessionID, tabs, placements, ready, updateTab, closeTab, createTab },
+    }))
+  }, [sessionID, tabs, placements, ready])
+
+  // Listen to cross-panel dock moves and tab open events
+  useEffect(() => {
+    const onMoveTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string; target?: DockLocation; beforeId?: string }>).detail
+      if (!detail?.id || !detail?.target) return
+      writeDockPlacement(detail.id, detail.target)
+      setPlacements((prev) => ({ ...prev, [detail.id!]: detail.target! }))
+      if (detail.beforeId && detail.beforeId !== detail.id) {
+        setTabs((current) => {
+          const fromIdx = current.findIndex((t) => t.id === detail.id)
+          const toIdx = current.findIndex((t) => t.id === detail.beforeId)
+          if (fromIdx < 0 || toIdx < 0) return current
+          const next = [...current]
+          const [moved] = next.splice(fromIdx, 1)
+          next.splice(toIdx, 0, moved)
+          return next
+        })
+      }
+      if (detail.target === "right") {
+        setOpen(true)
+        selectTab(detail.id)
+      } else if (activeTab === detail.id) {
+        const remaining = tabs.filter((t) => t.id !== detail.id && (placements[t.id] || "right") === "right")
+        selectTab(remaining[0]?.id || "home")
+      }
+    }
     const onOpenTab = (event: Event) => {
       const detail = (event as CustomEvent<{ type?: string; label?: string }>).detail
       if (!detail?.type) return
-      open = true
-      listeners.forEach((listener) => listener())
+      setOpen(true)
       if (!sessionID) return
       const existing = tabs.find((tab) => tab.type === detail.type)
-      if (existing) selectTab(existing.id)
-      else void createTab(detail.type, detail.label || detail.type)
+      if (existing) {
+        if ((placements[existing.id] || "right") === "bottom") {
+          window.dispatchEvent(new CustomEvent("veloce:bottombar-open", { detail: { panelId: existing.id } }))
+        } else {
+          selectTab(existing.id)
+        }
+      } else {
+        void createTab(detail.type, detail.label || detail.type)
+      }
     }
     const onToggleFullscreen = () => {
-      open = true
-      listeners.forEach((listener) => listener())
+      setOpen(true)
       setFullscreen((current) => !current)
     }
+    window.addEventListener("veloce:dock-move-tab", onMoveTab)
     window.addEventListener("veloce:sidebar-open-tab", onOpenTab)
     window.addEventListener("veloce:sidebar-toggle-fullscreen", onToggleFullscreen)
     return () => {
+      window.removeEventListener("veloce:dock-move-tab", onMoveTab)
       window.removeEventListener("veloce:sidebar-open-tab", onOpenTab)
       window.removeEventListener("veloce:sidebar-toggle-fullscreen", onToggleFullscreen)
     }
-  }, [sessionID, tabs])
-  if (!sessionID) return null
-  const active = tabs.find((tab) => tab.id === activeTab)
-  const tabData = { ...data, activeTab, tabs, activeTabState: active?.state ?? {}, onSelectTab: selectTab, onCreateTab: createTab, onUpdateTab: updateTab, onCloseTab: closeTab }
-  const panel = <>
+  }, [sessionID, tabs, placements, activeTab])
+
+  if (!sessionID || !visible) return null
+
+  const active = rightTabs.find((tab) => tab.id === activeTab)
+  const effectiveActiveTab = active ? activeTab : (activeTab === "new" ? "new" : "home")
+  const tabData = {
+    ...data,
+    activeTab: effectiveActiveTab,
+    tabs: rightTabs,
+    activeTabState: active?.state ?? {},
+    onSelectTab: selectTab,
+    onCreateTab: createTab,
+    onUpdateTab: updateTab,
+    onCloseTab: closeTab,
+  }
+
+  const handleDragOver = (event: React.DragEvent) => {
+    if (!event.dataTransfer.types.includes(DOCK_MIME)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = "move"
+    if (!dragOver) setDragOver(true)
+  }
+
+  const handleDrop = (event: React.DragEvent, beforeId?: string) => {
+    event.preventDefault()
+    setDragOver(false)
+    const raw = event.dataTransfer.getData(DOCK_MIME)
+    if (!raw) return
+    try {
+      const payload = JSON.parse(raw) as { id?: string }
+      if (!payload?.id) return
+      window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", {
+        detail: { id: payload.id, target: "right", beforeId },
+      }))
+    } catch {
+      // ignore invalid payload
+    }
+  }
+
+  return (
     <ResizableSidebar
       storageKey="chat-workspace"
       side="right"
-      defaultWidth={360}
-      minWidth={288}
-      maxWidth={Infinity}
+      defaultWidth={380}
+      minWidth={260}
+      maxWidth={960}
       resizable={!fullscreen}
-      style={fullscreen ? { left: fullscreenLeft, right: 8, width: "auto" } : undefined}
-      className={`fixed ${topOffset} bottom-2 right-2 z-50 flex ${panelHeight} max-w-[calc(100vw-1rem)] origin-right rounded-2xl shadow-lg transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none ${visible ? "scale-100 opacity-100" : "pointer-events-none scale-[0.98] opacity-0"}`}
+      style={fullscreen ? { width: "100%" } : undefined}
+      className={
+        fullscreen
+          ? "absolute inset-0 z-40 flex h-full w-full"
+          : "flex h-full min-h-0 shrink-0 max-w-[85vw]"
+      }
     >
-    <aside id="chat-right-sidebar" aria-label={zh ? "工具" : "Tools"} aria-hidden={!visible} inert={!visible || undefined} className="flex h-full min-h-0 w-full flex-col overflow-y-auto overscroll-contain rounded-2xl border border-border bg-background p-3">
-      <div className="mb-3 flex shrink-0 items-center justify-between border-b border-border pb-2">
-        <span className="text-sm font-semibold">{zh ? "工具" : "Tools"}</span>
-        <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8"
-            aria-label={fullscreen ? (zh ? "退出全屏" : "Exit fullscreen") : (zh ? "全屏显示" : "Fullscreen")}
-            title={fullscreen ? (zh ? "退出全屏" : "Exit fullscreen") : (zh ? "全屏显示" : "Fullscreen")}
-            onClick={() => setFullscreen((current) => !current)}
-          >
-            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-          </Button>
-          <Button type="button" variant="ghost" size="icon" className="size-8" aria-label={zh ? "关闭工具" : "Close tools"} onClick={() => { open = false; listeners.forEach((listener) => listener()) }}><X size={16} /></Button>
+      <aside
+        id="chat-right-sidebar"
+        aria-label={zh ? "右侧栏" : "Secondary Side Bar"}
+        onDragOver={handleDragOver}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false) }}
+        onDrop={(e) => handleDrop(e)}
+        className={`flex h-full min-h-0 w-full flex-col overflow-hidden border-l border-border bg-sidebar text-sidebar-foreground transition-colors ${
+          dragOver ? "ring-2 ring-inset ring-primary/70" : ""
+        }`}
+      >
+        {/* VS Code Secondary Side Bar Header */}
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-border/80 px-3 select-none">
+          <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            {zh ? "辅助侧边栏" : "Secondary Side Bar"}
+          </span>
+          <div className="flex items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              aria-label={fullscreen ? (zh ? "还原右侧栏" : "Restore secondary side bar") : (zh ? "最大化右侧栏" : "Maximize secondary side bar")}
+              title={fullscreen ? (zh ? "还原右侧栏" : "Restore secondary side bar") : (zh ? "最大化右侧栏" : "Maximize secondary side bar")}
+              onClick={() => setFullscreen((current) => !current)}
+            >
+              {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              aria-label={zh ? "关闭右侧栏" : "Close secondary side bar"}
+              title={zh ? "关闭右侧栏" : "Close secondary side bar"}
+              onClick={() => setOpen(false)}
+            >
+              <X size={14} />
+            </Button>
+          </div>
         </div>
-      </div>
-      <div className="mb-3 flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border pb-2" role="tablist">
-        <button type="button" role="tab" aria-selected={activeTab === "home"} className={`flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium ${activeTab === "home" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`} onClick={() => selectTab("home")}>{zh ? "主页" : "Home"}</button>
-        {tabs.map((tab) => <span key={tab.id} className={`flex shrink-0 items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium ${activeTab === tab.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}><button type="button" role="tab" aria-selected={activeTab === tab.id} onClick={() => selectTab(tab.id)}>{tab.label}</button><button type="button" aria-label={zh ? "关闭标签页" : "Close tab"} title={zh ? "关闭标签页" : "Close tab"} onClick={() => void closeTab(tab.id)}><X size={13} /></button></span>)}
-        <button type="button" role="tab" aria-selected={activeTab === "new"} className={`flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium ${activeTab === "new" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`} onClick={() => selectTab("new")}>{zh ? "新建" : "New"}</button>
-      </div>
-      <DashboardSlot name="chat.sidebar.panels" scope="/chat" data={tabData} className={activeTab === "home" ? "flex min-h-0 flex-col gap-3" : "hidden"} />
-      <DashboardSlot name="chat.sidebar.tab-types" scope="/chat" data={tabData} className={activeTab === "new" ? "flex min-h-0 flex-col gap-2" : "hidden"} />
-      {ready && <DashboardSlot name="chat.sidebar.tab-content" scope="/chat" data={tabData} className={activeTab !== "home" && activeTab !== "new" ? "flex min-h-0 flex-1 flex-col gap-3" : "hidden"} />}
-    </aside>
+
+        {/* VS Code Draggable Tab Strip */}
+        <div
+          className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border/80 bg-background/40 px-2 select-none"
+          role="tablist"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveActiveTab === "home"}
+            onClick={() => selectTab("home")}
+            className={`relative flex h-9 shrink-0 items-center px-2.5 text-xs font-medium transition-colors ${
+              effectiveActiveTab === "home"
+                ? "text-foreground after:absolute after:right-1 after:bottom-0 after:left-1 after:h-[2px] after:bg-primary"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {zh ? "主页" : "Home"}
+          </button>
+
+          {rightTabs.map((tab) => {
+            const isActive = effectiveActiveTab === tab.id
+            return (
+              <span
+                key={tab.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(DOCK_MIME, JSON.stringify({ id: tab.id, source: "right", tab }))
+                  e.dataTransfer.effectAllowed = "move"
+                }}
+                onDragOver={handleDragOver}
+                onDrop={(e) => {
+                  e.stopPropagation()
+                  handleDrop(e, tab.id)
+                }}
+                title={zh ? "拖动可排序或移至底栏" : "Drag to reorder or move to bottom panel"}
+                className={`group relative flex h-9 shrink-0 cursor-grab items-center gap-1 pl-2.5 pr-1.5 text-xs font-medium active:cursor-grabbing transition-colors ${
+                  isActive
+                    ? "text-foreground after:absolute after:right-1 after:bottom-0 after:left-1 after:h-[2px] after:bg-primary"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <button type="button" role="tab" aria-selected={isActive} onClick={() => selectTab(tab.id)} className="max-w-[120px] truncate">
+                  {tab.label}
+                </button>
+                <button
+                  type="button"
+                  aria-label={zh ? "关闭标签页" : "Close tab"}
+                  title={zh ? "关闭标签页" : "Close tab"}
+                  onClick={() => void closeTab(tab.id)}
+                  className={`rounded p-0.5 transition-opacity hover:bg-muted ${isActive ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-75 hover:!opacity-100"}`}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )
+          })}
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveActiveTab === "new"}
+            aria-label={zh ? "新建标签页" : "New tab"}
+            title={zh ? "新建标签页" : "New tab"}
+            onClick={() => selectTab("new")}
+            className={`relative ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded transition-colors ${
+              effectiveActiveTab === "new"
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+            }`}
+          >
+            <Plus size={14} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-background p-2.5">
+          <DashboardSlot name="chat.sidebar.panels" scope="/chat" data={tabData} className={effectiveActiveTab === "home" ? "flex min-h-0 flex-col gap-3" : "hidden"} />
+          <DashboardSlot name="chat.sidebar.tab-types" scope="/chat" data={tabData} className={effectiveActiveTab === "new" ? "flex min-h-0 flex-col gap-2" : "hidden"} />
+          {ready && <DashboardSlot name="chat.sidebar.tab-content" scope="/chat" data={tabData} className={effectiveActiveTab !== "home" && effectiveActiveTab !== "new" ? "flex min-h-0 flex-1 flex-col gap-3" : "hidden"} />}
+        </div>
+      </aside>
     </ResizableSidebar>
-  </>
-  return typeof document === "undefined" ? panel : createPortal(panel, document.body)
+  )
 }
 
 export default function apply(ctx: DashboardContext) {
@@ -167,21 +381,18 @@ export default function apply(ctx: DashboardContext) {
   ctx.slot("chat.toolbar.sidebar", SidebarToggle, "sidebar.toggle", 0, "/chat")
   ctx.paletteCommand({
     id: "sidebar.toggle",
-    category: (lang) => (lang === "zh" ? "工具栏" : "Sidebar"),
-    title: (lang) => (lang === "zh" ? "打开/收起右侧工具栏" : "Toggle right tools sidebar"),
-    keywords: ["sidebar", "tools", "panel", "工具栏", "侧边栏"],
+    category: (lang) => (lang === "zh" ? "右侧栏" : "Sidebar"),
+    title: (lang) => (lang === "zh" ? "打开/收起右侧栏" : "Toggle secondary side bar"),
+    keywords: ["sidebar", "tools", "panel", "工具栏", "侧边栏", "右侧栏"],
     icon: PanelRightOpen,
-    run: () => {
-      open = !open
-      listeners.forEach((listener) => listener())
-    },
+    run: () => setOpen(!open),
     order: 30,
   })
   ctx.paletteCommand({
     id: "sidebar.fullscreen",
-    category: (lang) => (lang === "zh" ? "工具栏" : "Sidebar"),
-    title: (lang) => (lang === "zh" ? "切换右侧工具栏全屏" : "Toggle right sidebar fullscreen"),
-    keywords: ["sidebar", "fullscreen", "maximize", "全屏", "工具栏"],
+    category: (lang) => (lang === "zh" ? "右侧栏" : "Sidebar"),
+    title: (lang) => (lang === "zh" ? "切换右侧栏最大化" : "Toggle secondary side bar maximize"),
+    keywords: ["sidebar", "fullscreen", "maximize", "全屏", "最大化", "右侧栏"],
     icon: Maximize2,
     run: () => {
       window.dispatchEvent(new CustomEvent("veloce:sidebar-toggle-fullscreen"))
