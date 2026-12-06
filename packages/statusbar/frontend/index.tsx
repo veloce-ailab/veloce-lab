@@ -91,8 +91,7 @@ function StatusBar(props: Record<string, unknown>) {
 
   if (!visible) return null
 
-  const accent = query.data?.accent ?? "blue"
-  const isBlue = accent === "blue"
+  const isSurface = query.data?.accent === "surface"
   const items = query.data?.items ?? []
   const leftItems = items.filter((item) => item.align === "left")
   const rightItems = items.filter((item) => item.align === "right")
@@ -111,7 +110,7 @@ function StatusBar(props: Record<string, unknown>) {
 
   const renderItem = (item: StatusBarItem) => {
     const clickable = Boolean(item.action)
-    const toneClass = !isBlue
+    const toneClass = isSurface
       ? item.tone === "error"
         ? "text-rose-500"
         : item.tone === "warning"
@@ -130,9 +129,9 @@ function StatusBar(props: Record<string, unknown>) {
         className={cn(
           "inline-flex h-[26px] items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors",
           clickable
-            ? isBlue
-              ? "cursor-pointer hover:bg-white/15"
-              : "cursor-pointer hover:bg-muted"
+            ? isSurface
+              ? "cursor-pointer hover:bg-muted"
+              : "cursor-pointer hover:bg-current/15"
             : "cursor-default",
           toneClass,
         )}
@@ -149,9 +148,9 @@ function StatusBar(props: Record<string, unknown>) {
       aria-label={zh ? "状态栏" : "Status bar"}
       className={cn(
         "flex h-[26px] shrink-0 select-none items-center justify-between overflow-hidden px-1 text-[11px] leading-normal",
-        isBlue
-          ? "bg-[#007acc] text-white"
-          : "border-t border-border bg-muted/60 text-muted-foreground",
+        isSurface
+          ? "border-t border-border bg-muted/60 text-muted-foreground"
+          : "bg-primary text-primary-foreground",
       )}
     >
       <div className="flex min-w-0 items-center overflow-hidden">

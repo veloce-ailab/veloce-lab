@@ -245,8 +245,8 @@ function QuotaStatusWidget() {
         aria-expanded={open}
         title={zh ? "渠道额度监控（点击查看余额）" : "Channel Quota Monitor"}
         className={cn(
-          "inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-white/15",
-          open && "bg-white/20",
+          "inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-current/15",
+          open && "bg-current/20",
         )}
       >
         <CircleDollarSign size={13} className="shrink-0" />

@@ -261,6 +261,8 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
   /** Runs one queued task on this machine. */
   const runTask = async (
     task: ConnectorTaskRecord,
+    _device?: ConnectorDeviceRecord,
+    signal?: AbortSignal,
   ): Promise<{ success: boolean; result?: string; error_message?: string }> => {
     const payload = taskPayloadOf(task);
     const workspacePath = String(
@@ -271,6 +273,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
     );
     try {
       await assertLocalAccess(Number(task.user_id));
+      signal?.throwIfAborted();
       if (terminals.supports(String(task.action))) {
         const result = await terminalAction(Number(task.user_id), String(task.device_id), String(task.action), { ...payload, workspace_path: workspacePath });
         return { success: true, result: JSON.stringify(result) };
@@ -281,6 +284,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
           workspacePath,
           String(payload.message ?? ""),
           String(payload.path ?? ""),
+          signal,
         );
         return { success: true, result: outcome.result };
       }
@@ -320,8 +324,9 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
               command: String(payload.command ?? ""),
               windowsShell: payload.shell === "pwsh" ? "pwsh" : "cmd",
               timeoutMs: commandTimeoutMs,
+              signal,
             })
-          : await runCommand({ ...payload, workspace_path: workspacePath });
+          : await runCommand({ ...payload, workspace_path: workspacePath }, signal);
         return {
           success: outcome.exit_code === 0,
           result: [
@@ -391,7 +396,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
       });
       if (!row) return { task_id: taskId, status: "unknown" };
       const status = String(row.status ?? "");
-      if (status === "completed" || status === "failed" || status === "rejected")
+      if (status === "completed" || status === "failed" || status === "rejected" || status === "cancelled")
         return {
           task_id: taskId,
           status,

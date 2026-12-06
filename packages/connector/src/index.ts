@@ -111,6 +111,7 @@ export interface ConnectorType {
   runTask?(
     task: ConnectorTaskRecord,
     device: ConnectorDeviceRecord,
+    signal?: AbortSignal,
   ): Promise<{ success: boolean; result?: string; error_message?: string }>;
 }
 export interface ConnectorTypeInfo {
@@ -198,6 +199,7 @@ export interface ConnectorService {
    * that execute their own queue. Resolves to whether the task was taken.
    */
   executeTask(userId: number, taskId: string): Promise<boolean>;
+  cancelRunTasks(userId: number, runId: string): Promise<void>;
 }
 export interface ConnectorHandler {
   execute(
@@ -222,6 +224,22 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
   const types: ConnectorType[] = [];
   const db = ctx.component.database as Database;
   await ensureTables(db);
+  const executing = new Map<string, AbortController>();
+  const cancelTask = async (task: ConnectorTaskRecord) => {
+    let status = task.status;
+    const key = { id: task.id, user_id: task.user_id };
+    while (["pending", "pending_approval", "queued", "approved", "running"].includes(status)) {
+      const now = new Date().toISOString();
+      if (await db.update("advanced_chat_connector_tasks", { ...key, status }, {
+        status: "cancelled", finished_at: now, updated_at: now,
+      })) {
+        executing.get(task.id)?.abort();
+        return;
+      }
+      // An approval or claim can race the stop. Retry only while still active.
+      status = String((await db.selectOne("advanced_chat_connector_tasks", key))?.status ?? "");
+    }
+  };
   const uid = (s: Session) =>
     (s.properties.user as { id?: number } | undefined)?.id;
   const typeByID = (id: string) => types.find((type) => type.id === id);
@@ -281,10 +299,21 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
     // Only the run that flipped the task to `running` may execute it, so a
     // repeated dispatch cannot run the same task twice.
     if (changed === 0) return undefined;
-    const outcome = await type.runTask(task, device);
+    const controller = new AbortController();
+    executing.set(task.id, controller);
+    let outcome;
+    try {
+      const row = await db.selectOne("advanced_chat_connector_tasks", { id: task.id });
+      if (row?.status !== "running" || controller.signal.aborted) return undefined;
+      outcome = await type.runTask(task, device, controller.signal);
+    } catch (error) {
+      outcome = { success: false, error_message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      executing.delete(task.id);
+    }
     await db.update(
       "advanced_chat_connector_tasks",
-      { id: task.id },
+      { id: task.id, status: "running" },
       {
         status: outcome.success ? "completed" : "failed",
         result: String(outcome.result ?? "").slice(0, Math.max(1, Number(cfg.maxTaskResultChars) || 1_000_000)),
@@ -537,15 +566,7 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
         s.respond({ error: "Task not found" }, "json");
         return;
       }
-      await db.update(
-        "advanced_chat_connector_tasks",
-        { id: taskId, user_id: id },
-        {
-          status: "cancelled",
-          finished_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-      );
+      await cancelTask(task);
       s.respond({ success: true }, "json");
     });
   ctx
@@ -735,7 +756,7 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
               approved_at: decidedAt,
             })
           : undefined;
-      await db.update(
+      const decided = await db.update(
         "advanced_chat_connector_tasks",
         { id: taskId, user_id: id, status: "pending_approval" },
         {
@@ -752,6 +773,11 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
           updated_at: decidedAt,
         },
       );
+      if (!decided) {
+        s.status = 409;
+        s.respond({ error: "This connector task has already been decided" }, "json");
+        return;
+      }
       // A local connector runs inside this process. Dispatch the approved task
       // immediately so the request that is waiting for approval receives its
       // result instead of timing out and asking the user again.
@@ -952,14 +978,22 @@ export async function apply(ctx: Context, cfg: ConnectorConfig) {
         created_at: now,
         updated_at: now,
       } as any);
-      if (requiresApproval)
+      const owner = task.run_id && await db.selectOne("advanced_chat_runs", { id: task.run_id, user_id: userId });
+      if (owner?.status === "cancelled")
+        await cancelTask(task);
+      else if (requiresApproval)
         await ctx.emit("connector.approval-required", task).catch(() => undefined);
-      const { token_hash: _hash, ...record } = device;
-      if (!requiresApproval)
+      else {
+        const { token_hash: _hash, ...record } = device;
         await dispatchTask(task, record as ConnectorDeviceRecord);
+      }
       return (await db.selectOne("advanced_chat_connector_tasks", {
         id: task.id,
       })) as ConnectorTaskRecord;
+    },
+    async cancelRunTasks(userId, runId) {
+      const tasks = await db.select("advanced_chat_connector_tasks", { user_id: userId, run_id: runId });
+      await Promise.all(tasks.map(cancelTask));
     },
     async executeTask(userId, taskId) {
       const task: any = await db.selectOne("advanced_chat_connector_tasks", {

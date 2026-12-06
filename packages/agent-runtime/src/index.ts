@@ -222,6 +222,7 @@ export function apply(ctx: Context) {
         return { snapshot: current, feedback: null };
       }
       const output = await op.execute({ ...opCtx, emitUpdate });
+      opCtx.signal?.throwIfAborted();
       const status = op.resolveStatus ? op.resolveStatus(output) : "completed";
       const resolvedError =
         status === "failed" || status === "cancelled"
@@ -325,6 +326,7 @@ export function apply(ctx: Context) {
         if (!hasToolCalls) {
           const hadExternalFeedback = await runExternalOperations(round);
           if (!hadExternalFeedback) break;
+          input.signal?.throwIfAborted();
           rounds = round + 1;
           await input.onNextModelRequest?.(rounds);
           const next = await input.requestNext(conversation, rounds);
@@ -345,9 +347,9 @@ export function apply(ctx: Context) {
           continue;
         }
 
-        if (input.signal?.aborted) throw new Error("agent turn aborted");
         const calls: AgentToolCallResult[] = [];
         for (const rawCall of step.toolCalls) {
+          input.signal?.throwIfAborted();
           const call = rawCall as Record<string, any>;
           const name = String(call.function?.name ?? call.name ?? "");
           const id = String(call.id || `call-${round}-${calls.length + 1}`);
@@ -463,6 +465,7 @@ export function apply(ctx: Context) {
         // that arrived while tools were running so the model sees them on the next round.
         await runExternalOperations(round);
 
+        input.signal?.throwIfAborted();
         rounds = round + 1;
         await input.onNextModelRequest?.(rounds);
         const next = await input.requestNext(conversation, rounds);

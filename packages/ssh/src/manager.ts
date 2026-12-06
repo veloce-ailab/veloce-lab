@@ -215,8 +215,10 @@ export class SSHConnectionManager {
     entry: ActiveSSHConnection,
     command: string,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<{ stdout: string; stderr: string; exit_code: number | null; timed_out: boolean }> {
     return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
       entry.client.exec(command, (err, stream) => {
         if (err) {
           reject(err);
@@ -234,10 +236,18 @@ export class SSHConnectionManager {
           try { stream.close(); } catch { /* ignore */ }
         }, Math.max(1000, Math.min(300_000, timeoutMs)));
 
-        const finish = () => {
+        const abort = () => {
+          try { stream.signal("KILL"); } catch { /* peer already closed the channel */ }
+          try { stream.close(); } catch { /* peer already closed the channel */ }
+          finish();
+        };
+        const finish = (streamError?: Error) => {
           if (finished) return;
           finished = true;
           clearTimeout(timer);
+          signal?.removeEventListener("abort", abort);
+          if (signal?.aborted) { reject(signal.reason); return; }
+          if (streamError) { reject(streamError); return; }
           resolve({
             stdout: truncate(stdout, MAX_OUTPUT_CHARS),
             stderr: truncate(stderr, MAX_OUTPUT_CHARS),
@@ -263,13 +273,9 @@ export class SSHConnectionManager {
           if (exitCode === null && typeof code === "number") exitCode = code;
           finish();
         });
-        stream.on("error", (streamErr: Error) => {
-          clearTimeout(timer);
-          if (!finished) {
-            finished = true;
-            reject(streamErr);
-          }
-        });
+        stream.on("error", finish);
+        if (signal?.aborted) abort();
+        else signal?.addEventListener("abort", abort, { once: true });
       });
     });
   }
@@ -278,7 +284,7 @@ export class SSHConnectionManager {
     userId: number,
     connectionId: string,
     command: string,
-    options?: { cwd?: string; timeout_ms?: number; source?: "user" | "ai" },
+    options?: { cwd?: string; timeout_ms?: number; source?: "user" | "ai"; signal?: AbortSignal },
   ): Promise<{
     connection_id: string;
     command: string;
@@ -300,7 +306,7 @@ export class SSHConnectionManager {
       : trimmed;
 
     const startedAt = Date.now();
-    const res = await this.rawExec(entry, fullCommand, timeoutMs);
+    const res = await this.rawExec(entry, fullCommand, timeoutMs, options?.signal);
     const durationMs = Date.now() - startedAt;
 
     entry.info.last_active_at = new Date().toISOString();

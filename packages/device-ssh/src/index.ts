@@ -218,9 +218,9 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
     return result;
   };
 
-  const remoteGit = async (userId: number, connId: string, cwd: string, args: string[]) => {
+  const remoteGit = async (userId: number, connId: string, cwd: string, args: string[], signal?: AbortSignal) => {
     const cmd = `git ${args.map(shellQuote).join(" ")}`;
-    const res = await ssh.manager.exec(userId, connId, cmd, { cwd, timeout_ms: 60_000, source: "ai" });
+    const res = await ssh.manager.exec(userId, connId, cmd, { cwd, timeout_ms: 60_000, source: "ai", signal });
     if (res.exit_code !== 0) {
       throw Error(res.stderr.trim() || res.stdout.trim() || `git ${args[0] ?? ""} failed (${res.exit_code})`);
     }
@@ -324,53 +324,54 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
     };
   };
 
-  const remoteGitAction = async (userId: number, connId: string, cwd: string, action: string, message: string, filePath: string) => {
+  const remoteGitAction = async (userId: number, connId: string, cwd: string, action: string, message: string, filePath: string, signal?: AbortSignal) => {
+    const runGit = (args: string[]) => remoteGit(userId, connId, cwd, args, signal);
     const target = filePath.trim();
     switch (action) {
       case "stage":
-        return { success: true, result: (await remoteGit(userId, connId, cwd, target ? ["add", "--", target] : ["add", "-A"])).trim() || "staged" };
+        return { success: true, result: (await runGit(target ? ["add", "--", target] : ["add", "-A"])).trim() || "staged" };
       case "unstage":
-        return { success: true, result: (await remoteGit(userId, connId, cwd, target ? ["reset", "HEAD", "--", target] : ["reset", "HEAD"])).trim() || "unstaged" };
+        return { success: true, result: (await runGit(target ? ["reset", "HEAD", "--", target] : ["reset", "HEAD"])).trim() || "unstaged" };
       case "discard":
         if (target) {
-          const tracked = await remoteGit(userId, connId, cwd, ["ls-files", "--error-unmatch", "--", target]).then(() => true).catch(() => false);
+          const tracked = await runGit(["ls-files", "--error-unmatch", "--", target]).then(() => true).catch(() => false);
           const out = tracked
-            ? await remoteGit(userId, connId, cwd, ["checkout", "--", target])
-            : await remoteGit(userId, connId, cwd, ["clean", "-fd", "--", target]);
+            ? await runGit(["checkout", "--", target])
+            : await runGit(["clean", "-fd", "--", target]);
           return { success: true, result: out.trim() || "discarded" };
         }
-        return { success: true, result: (await remoteGit(userId, connId, cwd, ["checkout", "--", "."])).trim() || "discarded" };
+        return { success: true, result: (await runGit(["checkout", "--", "."])).trim() || "discarded" };
       case "commit": {
         const msg = message.trim();
         if (!msg) throw Error("A commit message is required");
-        const stagedNames = (await remoteGit(userId, connId, cwd, ["diff", "--cached", "--name-only"])).trim();
-        if (!stagedNames) await remoteGit(userId, connId, cwd, ["add", "-A"]);
-        return { success: true, result: (await remoteGit(userId, connId, cwd, ["commit", "-m", msg])).trim() || "committed" };
+        const stagedNames = (await runGit(["diff", "--cached", "--name-only"])).trim();
+        if (!stagedNames) await runGit(["add", "-A"]);
+        return { success: true, result: (await runGit(["commit", "-m", msg])).trim() || "committed" };
       }
       case "fetch":
-        return { success: true, result: (await remoteGit(userId, connId, cwd, ["fetch", "--all", "--prune"])).trim() || "fetched" };
+        return { success: true, result: (await runGit(["fetch", "--all", "--prune"])).trim() || "fetched" };
       case "pull":
-        return { success: true, result: (await remoteGit(userId, connId, cwd, ["pull"])).trim() || "pulled" };
+        return { success: true, result: (await runGit(["pull"])).trim() || "pulled" };
       case "push":
-        return { success: true, result: (await remoteGit(userId, connId, cwd, ["push"])).trim() || "pushed" };
+        return { success: true, result: (await runGit(["push"])).trim() || "pushed" };
       case "checkout": {
         const branch = assertSafeGitRef(target, "branch name");
-        return { success: true, result: (await remoteGit(userId, connId, cwd, ["checkout", branch])).trim() || `switched to ${branch}` };
+        return { success: true, result: (await runGit(["checkout", branch])).trim() || `switched to ${branch}` };
       }
       case "create_branch": {
         const branch = assertSafeGitRef(target, "branch name");
-        return { success: true, result: (await remoteGit(userId, connId, cwd, ["checkout", "-b", branch])).trim() || `created ${branch}` };
+        return { success: true, result: (await runGit(["checkout", "-b", branch])).trim() || `created ${branch}` };
       }
       case "commit_files": {
         const commitHash = assertSafeCommitHash(target);
-        const raw = await remoteGit(userId, connId, cwd, ["-c", "core.quotepath=false", "show", "--name-status", "--format=", commitHash, "--"]);
+        const raw = await runGit(["-c", "core.quotepath=false", "show", "--name-status", "--format=", commitHash, "--"]);
         const files: Array<{ path: string; status: string; diff?: string }> = [];
         for (const line of raw.split(/\r?\n/)) {
           if (!line.trim()) continue;
           const [status = "M", ...rest] = line.split("\t");
           const fp = rest.join("\t").trim();
           if (!fp) continue;
-          const diff = await remoteGit(userId, connId, cwd, ["-c", "core.quotepath=false", "show", "--format=", commitHash, "--", fp]).catch(() => "");
+          const diff = await runGit(["-c", "core.quotepath=false", "show", "--format=", commitHash, "--", fp]).catch(() => "");
           files.push({ path: fp, status: status.trim(), ...(diff.trim() ? { diff: diff.trim() } : {}) });
         }
         return { success: true, result: JSON.stringify({ hash: commitHash, files }) };
@@ -383,6 +384,7 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
   const runTask = async (
     task: ConnectorTaskRecord,
     device: ConnectorDeviceRecord,
+    signal?: AbortSignal,
   ): Promise<{ success: boolean; result?: string; error_message?: string }> => {
     const payload = taskPayloadOf(task);
     const workspacePath = String(payload.connector_workspace_path ?? payload.workspace_path ?? task.workspace_path ?? "").trim();
@@ -397,6 +399,7 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
           String(payload.action ?? ""),
           String(payload.message ?? ""),
           String(payload.path ?? ""),
+          signal,
         );
         return { success: true, result: outcome.result };
       }
@@ -420,8 +423,6 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
         const confined = !escalation && connectorTaskIsSandboxed(payload);
         const timeoutMs = Math.max(1000, Number(cfg.commandWaitMs) || 60_000);
         const commandText = String(payload.command ?? "");
-        const execFn = (u: number, c: string, cmd: string, opts?: { cwd?: string; timeout_ms?: number; source?: "ai" | "user" }) =>
-          ssh.manager.exec(u, c, cmd, opts);
         const outcome = confined
           ? await remoteSandbox.run(
               userId,
@@ -431,13 +432,15 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
                 cwd: workspacePath,
                 command: commandText,
                 timeoutMs,
+                signal,
               },
-              execFn,
+              ssh.manager.exec.bind(ssh.manager),
             )
-          : await execFn(userId, connId, commandText, {
+          : await ssh.manager.exec(userId, connId, commandText, {
               cwd: workspacePath || undefined,
               timeout_ms: timeoutMs,
               source: "ai",
+              signal,
             });
         return {
           success: outcome.exit_code === 0,
@@ -474,7 +477,7 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
       const row: any = await db.selectOne("advanced_chat_connector_tasks", { id: taskId, user_id: userId });
       if (!row) return { task_id: taskId, status: "unknown" };
       const status = String(row.status ?? "");
-      if (status === "completed" || status === "failed" || status === "rejected") {
+      if (status === "completed" || status === "failed" || status === "rejected" || status === "cancelled") {
         return {
           task_id: taskId,
           status,

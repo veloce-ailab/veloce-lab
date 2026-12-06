@@ -153,6 +153,7 @@ export function apply(ctx: Context) {
             cwd: input.cwd !== undefined ? String(input.cwd) : undefined,
             timeout_ms: input.timeout_ms !== undefined ? Number(input.timeout_ms) : undefined,
             source: "ai",
+            signal: context.signal,
           },
         );
       },
