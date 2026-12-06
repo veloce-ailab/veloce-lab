@@ -2,31 +2,36 @@ import { useEffect, useMemo, useState } from "react"
 import { useLocation } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import {
-  BookOpen,
   Bot,
   Home,
-  MessageSquare,
-  MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Search,
   Settings as SettingsIcon,
-  Sparkles,
-  UserRound,
+  Terminal,
+  UserCircle,
   X,
 } from "lucide-react"
 import {
   api,
+  apiURL,
   Button,
   cn,
   DashboardSlot,
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
   frameHome,
+  Input,
   isDesktopTarget,
+  nav,
   navItemForPath,
   navItemLabel,
   navSections,
   pageForPath,
+  paletteCommands,
   subscribeExtensions,
   useI18n,
   type DashboardContext,
@@ -35,36 +40,35 @@ import {
 
 interface EditorTab {
   id: string
-  kind: "chat" | "settings" | "page"
+  kind: "home" | "settings" | "page"
   path: string
   title: string
 }
 
-interface SidebarSessionRow {
-  id: string
-  title?: string
-  updated_at?: string
-  created_at?: string
-  archived?: boolean | number
-}
-
-interface ChatGroupRow {
-  id: string
-  name: string
-  description?: string
-}
-
-interface CommunitySkillRow {
-  id: string
-  name: string
-  description?: string
-}
-
 const EDITOR_TABS_KEY = "veloce-framework-editor-tabs"
+const ACTIVE_TAB_KEY = "veloce-framework-active-tab"
 const LEFT_SIDEBAR_WIDTH_KEY = "veloce-framework-left-sidebar-width"
 const DEFAULT_LEFT_WIDTH = 264
 const MIN_LEFT_WIDTH = 200
 const MAX_LEFT_WIDTH = 520
+
+function readStoredTabs(): EditorTab[] {
+  if (typeof window === "undefined") return []
+  try {
+    const raw = window.sessionStorage.getItem(EDITOR_TABS_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed)
+      ? parsed
+          .filter((item) => item && typeof item.id === "string" && typeof item.path === "string")
+          .map((item) => ({
+            ...item,
+            kind: item.kind === "chat" ? "home" : item.kind,
+          }))
+      : []
+  } catch {
+    return []
+  }
+}
 
 function readStoredLeftWidth(): number {
   if (typeof window === "undefined") return DEFAULT_LEFT_WIDTH
@@ -77,181 +81,23 @@ function readStoredLeftWidth(): number {
   return DEFAULT_LEFT_WIDTH
 }
 
-function readStoredTabs(): EditorTab[] {
-  if (typeof window === "undefined") return []
-  try {
-    const raw = window.sessionStorage.getItem(EDITOR_TABS_KEY)
-    const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed)
-      ? parsed.filter((item) => item && typeof item.id === "string" && typeof item.path === "string")
-      : []
-  } catch {
-    return []
-  }
-}
-
-function SidebarSessionsFallback({ onOpenTab }: { onOpenTab: (path: string, title: string) => void }) {
-  const { language } = useI18n()
-  const zh = language === "zh"
-  const { data: sessions = [], isLoading } = useQuery<SidebarSessionRow[]>({
-    queryKey: ["framework-fallback-sessions"],
-    queryFn: async () => {
-      const res = await api.get("/user/advanced-chat/sessions")
-      const list: SidebarSessionRow[] = Array.isArray(res.data) ? res.data : []
-      return list
-        .filter((s) => s.archived !== true && Number(s.archived) !== 1)
-        .sort((a, b) => Date.parse(b.updated_at || b.created_at || "") - Date.parse(a.updated_at || a.created_at || ""))
-    },
-  })
-
-  if (isLoading) return <div className="px-2 py-6 text-center text-xs text-muted-foreground">{zh ? "加载中..." : "Loading..."}</div>
-  if (sessions.length === 0) return <div className="px-2 py-6 text-center text-xs text-muted-foreground">{zh ? "暂无会话" : "No sessions"}</div>
-
-  return (
-    <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-      {sessions.map((session) => {
-        const title = session.title || (zh ? "未命名会话" : "Untitled session")
-        return (
-          <button
-            key={session.id}
-            type="button"
-            onClick={() => onOpenTab(`/chat/session/${encodeURIComponent(session.id)}`, title)}
-            className="flex h-8 w-full min-w-0 items-center gap-2 rounded px-2 text-left text-[13px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground"
-            title={title}
-          >
-            <MessageSquare size={13} className="shrink-0 opacity-70" />
-            <span className="min-w-0 flex-1 truncate">{title}</span>
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
-function SidebarGroupsPanel({ onOpenTab }: { onOpenTab: (path: string, title: string) => void }) {
-  const { language } = useI18n()
-  const zh = language === "zh"
-  const { data: groups = [], isLoading } = useQuery<ChatGroupRow[]>({
-    queryKey: ["framework-sidebar-groups"],
-    queryFn: async () => {
-      const res = await api.get("/user/advanced-chat/chat-groups")
-      return Array.isArray(res.data) ? res.data : []
-    },
-  })
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="shrink-0 p-2.5">
-        <button
-          type="button"
-          onClick={() => onOpenTab("/chat/groups", zh ? "聊天群组" : "Chat Groups")}
-          className="flex h-8 w-full items-center justify-center gap-1.5 rounded bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-        >
-          <Plus size={14} />
-          <span className="truncate">{zh ? "管理 / 新建群组" : "Manage / New Group"}</span>
-        </button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {isLoading ? (
-          <div className="px-2 py-6 text-center text-xs text-muted-foreground">{zh ? "加载中..." : "Loading..."}</div>
-        ) : groups.length === 0 ? (
-          <div className="px-2 py-6 text-center text-xs text-muted-foreground">{zh ? "暂无群组" : "No groups yet."}</div>
-        ) : (
-          <div className="space-y-0.5">
-            {groups.map((group) => (
-              <button
-                key={group.id}
-                type="button"
-                onClick={() => onOpenTab(`/chat/groups?group=${encodeURIComponent(group.id)}`, group.name || (zh ? "聊天群组" : "Group"))}
-                className="flex w-full min-w-0 items-center gap-2 rounded px-2.5 py-2 text-left text-[13px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground"
-              >
-                <MessagesSquare size={14} className="shrink-0 opacity-75" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">{group.name}</div>
-                  {group.description && <div className="truncate text-[11px] text-muted-foreground">{group.description}</div>}
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function SidebarCommunityPanel({ onOpenTab }: { onOpenTab: (path: string, title: string) => void }) {
-  const { language } = useI18n()
-  const zh = language === "zh"
-  const { data: skills = [], isLoading } = useQuery<CommunitySkillRow[]>({
-    queryKey: ["framework-sidebar-community-skills"],
-    queryFn: async () => {
-      const res = await api.get("/community/skills")
-      const items = Array.isArray(res.data) ? res.data : Array.isArray(res.data?.items) ? res.data.items : []
-      return items.slice(0, 25)
-    },
-  })
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="shrink-0 space-y-0.5 border-b border-sidebar-border/70 p-2">
-        <button
-          type="button"
-          onClick={() => onOpenTab("/chat/community", zh ? "社区广场" : "Community")}
-          className="flex h-8 w-full items-center gap-2 rounded px-2.5 text-left text-[13px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground"
-        >
-          <UserRound size={14} className="shrink-0 opacity-75" />
-          <span className="truncate">{zh ? "浏览社区全部内容" : "Browse Community"}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onOpenTab("/chat/community?tab=knowledge-bases", zh ? "社区知识库" : "Community Knowledge")}
-          className="flex h-8 w-full items-center gap-2 rounded px-2.5 text-left text-[13px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground"
-        >
-          <BookOpen size={14} className="shrink-0 opacity-75" />
-          <span className="truncate">{zh ? "社区知识库" : "Knowledge Bases"}</span>
-        </button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-        <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {zh ? "精选 Skills" : "Featured Skills"}
-        </div>
-        {isLoading ? (
-          <div className="px-2 py-4 text-center text-xs text-muted-foreground">{zh ? "加载中..." : "Loading..."}</div>
-        ) : skills.length === 0 ? (
-          <div className="px-2 py-4 text-center text-xs text-muted-foreground">{zh ? "暂无社区 Skill" : "No community skills."}</div>
-        ) : (
-          <div className="space-y-0.5">
-            {skills.map((skill) => (
-              <button
-                key={skill.id}
-                type="button"
-                onClick={() => onOpenTab(`/chat/community/skills/${encodeURIComponent(skill.id)}`, skill.name || "Skill")}
-                className="flex w-full min-w-0 items-center gap-2 rounded px-2.5 py-1.5 text-left text-[13px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground"
-              >
-                <Sparkles size={13} className="shrink-0 opacity-75" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate">{skill.name}</div>
-                  {skill.description && <div className="truncate text-[11px] text-muted-foreground">{skill.description}</div>}
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
+/**
+ * Renders whatever plugins registered under the "settings" frame without
+ * knowing about any specific settings plugin.
+ */
 function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
   const { t, language } = useI18n()
   const zh = language === "zh"
   const sections = useMemo(() => navSections("settings"), [])
-  const fallbackPath = sections[0]?.items[0]?.path || "/settings/theme"
+  const fallbackPath = sections[0]?.items[0]?.path || ""
   const [activePath, setActivePath] = useState(
     initialPath && initialPath.startsWith("/settings/") ? initialPath : fallbackPath,
   )
 
-  const currentPage = useMemo(() => pageForPath("settings", activePath), [activePath])
+  const currentPage = useMemo(
+    () => (activePath ? pageForPath("settings", activePath) : undefined),
+    [activePath],
+  )
   const PageComponent = currentPage?.component
   const isFullLayout = currentPage?.layout === "full"
 
@@ -309,7 +155,7 @@ function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
               <PageComponent />
             ) : (
               <div className="py-12 text-center text-sm text-muted-foreground">
-                {zh ? "请选择左侧设置项" : "Select a settings section"}
+                {zh ? "暂无可用设置项" : "No settings available"}
               </div>
             )}
           </div>
@@ -326,7 +172,8 @@ function WorkbenchSidebar({
   onOpenTab,
   onOpenSettings,
   isSettingsTabActive,
-  isHomeTabActive,
+  hasSettings,
+  homePath,
 }: {
   open: boolean
   setOpen: (next: boolean) => void
@@ -334,18 +181,24 @@ function WorkbenchSidebar({
   onOpenTab: (path: string, title?: string) => void
   onOpenSettings: () => void
   isSettingsTabActive: boolean
-  isHomeTabActive: boolean
+  hasSettings: boolean
+  homePath: string
 }) {
   const { t, language } = useI18n()
   const [, refresh] = useState(0)
   useEffect(() => subscribeExtensions(() => refresh((v) => v + 1)), [])
+  const { data: me } = useQuery<{ username?: string; email?: string; avatar_url?: string }>({
+    queryKey: ["me"],
+    queryFn: async () => (await api.get("/user/me")).data,
+  })
+  const userLabel = me?.username || me?.email || "User"
+  const userInitials = userLabel.trim().slice(0, 2).toUpperCase()
 
-  const chatHomePath = frameHome("chat", "/chat")
   const sections = navSections("chat")
   const flatItems = sections.filter((s) => s.id === "direct").flatMap((s) => s.items)
   const submenus = sections.filter((s) => s.id !== "direct" && s.items.length > 0)
 
-  const [activeView, setActiveView] = useState<string>("chat")
+  const [activeView, setActiveView] = useState<string>("home")
   const [width, setWidth] = useState<number>(readStoredLeftWidth)
   const [resizing, setResizing] = useState(false)
   const activeSection = submenus.find((s) => s.id === activeView)
@@ -396,20 +249,14 @@ function WorkbenchSidebar({
     return section.id
   }
 
-  const headerTitle =
-    activeView === "groups"
-      ? language === "zh"
-        ? "聊天群组"
-        : "Chat Groups"
-      : activeView === "community"
-        ? language === "zh"
-          ? "社区"
-          : "Community"
-        : activeSection
-          ? sectionLabel(activeSection)
-          : language === "zh"
-            ? "对话"
-            : "Chat"
+  const activeFlatItem = flatItems.find((item) => item.id === activeView)
+  const headerTitle = activeFlatItem
+    ? navItemLabel(activeFlatItem, t)
+    : activeSection
+      ? sectionLabel(activeSection)
+      : language === "zh"
+        ? "工作区"
+        : "Explorer"
 
   const renderNavItem = (item: DashboardNavItem) => {
     const Icon = item.icon || Bot
@@ -418,9 +265,7 @@ function WorkbenchSidebar({
       <button
         key={item.path}
         type="button"
-        onClick={() => {
-          onOpenTab(item.path, navItemLabel(item, t))
-        }}
+        onClick={() => onOpenTab(item.path, navItemLabel(item, t))}
         className={cn(
           "relative flex h-8 w-full min-w-0 items-center gap-2.5 px-3 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring",
           active
@@ -442,106 +287,97 @@ function WorkbenchSidebar({
         !resizing && "transition-[width] duration-150 ease-out motion-reduce:transition-none",
       )}
     >
-        {/* VS Code Activity Bar (48px) */}
-        <div className="flex w-12 shrink-0 flex-col items-center border-r border-sidebar-border/80 bg-sidebar py-1.5">
-          <div className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
-            <button
-              type="button"
-              title={language === "zh" ? "对话" : "Chat"}
-              aria-label={language === "zh" ? "对话" : "Chat"}
-              aria-pressed={!compact && activeView === "chat"}
-              onClick={() => toggleOrSelectView("chat")}
-              className={cn(
-                "relative flex h-11 w-full items-center justify-center transition-colors",
-                !compact && activeView === "chat"
-                  ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
-                  : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
+      {/* VS Code Activity Bar (48px) */}
+      <div className="flex w-12 shrink-0 flex-col items-center border-r border-sidebar-border/80 bg-sidebar py-1.5">
+        <div className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
+          <button
+            type="button"
+            title={language === "zh" ? "工作区" : "Explorer"}
+            aria-label={language === "zh" ? "工作区" : "Explorer"}
+            aria-pressed={!compact && activeView === "home"}
+            onClick={() => toggleOrSelectView("home")}
+            className={cn(
+              "relative flex h-11 w-full items-center justify-center transition-colors",
+              !compact && activeView === "home"
+                ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
+                : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
+            )}
+          >
+            <Home size={20} strokeWidth={1.75} />
+          </button>
+
+          {flatItems.map((item) => {
+            const Icon = item.icon || Bot
+            const label = navItemLabel(item, t)
+            const isActive = !compact && activeView === item.id
+            return (
+              <button
+                key={item.path}
+                type="button"
+                title={label}
+                aria-label={label}
+                aria-pressed={isActive}
+                onClick={() => toggleOrSelectView(item.id)}
+                className={cn(
+                  "relative flex h-11 w-full items-center justify-center transition-colors",
+                  isActive
+                    ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
+                    : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
+                )}
+              >
+                <Icon size={20} strokeWidth={1.75} />
+              </button>
+            )
+          })}
+
+          {submenus.map((section) => {
+            const firstItem = section.items[0]
+            const Icon = firstItem?.icon || Bot
+            const label = sectionLabel(section)
+            const isActive = !compact && activeView === section.id
+            return (
+              <button
+                key={section.id}
+                type="button"
+                title={label}
+                aria-label={label}
+                aria-pressed={isActive}
+                onClick={() => toggleOrSelectView(section.id)}
+                className={cn(
+                  "relative flex h-11 w-full items-center justify-center transition-colors",
+                  isActive
+                    ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
+                    : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
+                )}
+              >
+                <Icon size={20} strokeWidth={1.75} />
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="mt-auto flex w-full shrink-0 flex-col items-center gap-1 border-t border-sidebar-border/60 pt-1.5">
+          <button
+            type="button"
+            onClick={hasSettings ? onOpenSettings : undefined}
+            title={userLabel}
+            aria-label={userLabel}
+            className="flex h-10 w-full items-center justify-center transition-colors hover:text-sidebar-foreground"
+          >
+            <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full border border-sidebar-border bg-muted text-[11px] font-semibold text-foreground">
+              {me?.avatar_url ? (
+                <img src={apiURL(me.avatar_url)} alt="" className="h-full w-full object-cover" />
+              ) : userInitials ? (
+                userInitials
+              ) : (
+                <UserCircle size={18} />
               )}
-            >
-              <Home size={20} strokeWidth={1.75} />
-            </button>
-
-            {flatItems.map((item) => {
-              const Icon = item.icon || Bot
-              const isGroups = item.path === "/chat/groups"
-              const isCommunity = item.path === "/chat/community"
-              const label = navItemLabel(item, t)
-              if (isGroups || isCommunity) {
-                const viewId = isGroups ? "groups" : "community"
-                const isActive = !compact && activeView === viewId
-                return (
-                  <button
-                    key={item.path}
-                    type="button"
-                    title={label}
-                    aria-label={label}
-                    aria-pressed={isActive}
-                    onClick={() => toggleOrSelectView(viewId)}
-                    className={cn(
-                      "relative flex h-11 w-full items-center justify-center transition-colors",
-                      isActive
-                        ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
-                        : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
-                    )}
-                  >
-                    <Icon size={20} strokeWidth={1.75} />
-                  </button>
-                )
-              }
-              const active = !isSettingsTabActive && (activeTabPath === item.path || activeTabPath.startsWith(`${item.path}/`))
-              return (
-                <button
-                  key={item.path}
-                  type="button"
-                  title={label}
-                  aria-label={label}
-                  onClick={() => {
-                    onOpenTab(item.path, label)
-                  }}
-                  className={cn(
-                    "relative flex h-11 w-full items-center justify-center transition-colors",
-                    active
-                      ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
-                      : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
-                  )}
-                >
-                  <Icon size={20} strokeWidth={1.75} />
-                </button>
-              )
-            })}
-
-            {submenus.map((section) => {
-              const firstItem = section.items[0]
-              const Icon = firstItem?.icon || Bot
-              const label = sectionLabel(section)
-              const isActive = !compact && activeView === section.id
-              return (
-                <button
-                  key={section.id}
-                  type="button"
-                  title={label}
-                  aria-label={label}
-                  aria-pressed={isActive}
-                  onClick={() => toggleOrSelectView(section.id)}
-                  className={cn(
-                    "relative flex h-11 w-full items-center justify-center transition-colors",
-                    isActive
-                      ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
-                      : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
-                  )}
-                >
-                  <Icon size={20} strokeWidth={1.75} />
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="mt-auto flex w-full shrink-0 flex-col items-center gap-1 border-t border-sidebar-border/60 pt-1.5">
+            </span>
+          </button>
+          {hasSettings && (
             <button
               type="button"
-              onClick={() => {
-                onOpenSettings()
-              }}
+              onClick={onOpenSettings}
               aria-label={language === "zh" ? "设置" : "Settings"}
               title={language === "zh" ? "设置" : "Settings"}
               className={cn(
@@ -553,67 +389,76 @@ function WorkbenchSidebar({
             >
               <SettingsIcon size={19} strokeWidth={1.75} />
             </button>
-            <button
-              type="button"
-              onClick={() => setOpen(!open)}
-              aria-expanded={open}
-              aria-label={language === "zh" ? (open ? "收起侧边栏" : "展开侧边栏") : open ? "Collapse sidebar" : "Expand sidebar"}
-              title={language === "zh" ? (open ? "收起侧边栏" : "展开侧边栏") : open ? "Collapse sidebar" : "Expand sidebar"}
-              className="flex h-9 w-full items-center justify-center text-sidebar-foreground/55 transition-colors hover:text-sidebar-foreground"
-            >
-              {open ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpen(!open)}
+            aria-expanded={open}
+            aria-label={language === "zh" ? (open ? "收起侧边栏" : "展开侧边栏") : open ? "Collapse sidebar" : "Expand sidebar"}
+            title={language === "zh" ? (open ? "收起侧边栏" : "展开侧边栏") : open ? "Collapse sidebar" : "Expand sidebar"}
+            className="flex h-9 w-full items-center justify-center text-sidebar-foreground/55 transition-colors hover:text-sidebar-foreground"
+          >
+            {open ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
+          </button>
+        </div>
+      </div>
+
+      {/* VS Code Primary Side Bar */}
+      <div inert={compact || undefined} className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", compact ? "hidden" : "flex")}>
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-sidebar-border/70 px-3">
+          <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/70">
+            {headerTitle}
+          </span>
         </div>
 
-        {/* VS Code Primary Side Bar */}
-        <div inert={compact || undefined} className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", compact ? "hidden" : "flex")}>
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-sidebar-border/70 px-3">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-sidebar-foreground/70">
-              {headerTitle}
-            </span>
+        {activeFlatItem ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <DashboardSlot
+              name="framework.sidebar.view"
+              data={{ activeView, item: activeFlatItem, onOpenTab }}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            />
           </div>
-
-          {activeView === "groups" ? (
-            <SidebarGroupsPanel onOpenTab={(p, title) => onOpenTab(p, title)} />
-          ) : activeView === "community" ? (
-            <SidebarCommunityPanel onOpenTab={(p, title) => onOpenTab(p, title)} />
-          ) : activeSection ? (
-            <nav className="min-h-0 flex-1 overflow-y-auto py-1.5">
-              <div className="space-y-0.5">{activeSection.items.map((item) => renderNavItem(item))}</div>
-              <div className="mt-2 px-2">
-                <DashboardSlot name="sidebar.navigation.after" scope="/chat" />
-              </div>
-            </nav>
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        ) : activeSection ? (
+          <nav className="min-h-0 flex-1 overflow-y-auto py-1.5">
+            <div className="space-y-0.5">{activeSection.items.map((item) => renderNavItem(item))}</div>
+            <div className="mt-2 px-2">
+              <DashboardSlot name="sidebar.navigation.after" scope="/chat" />
+            </div>
+          </nav>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {homePath && (
               <div className="shrink-0 p-2.5">
                 <button
                   type="button"
-                  onClick={() => onOpenTab(`${chatHomePath}?new_session=1`, language === "zh" ? "新对话" : "New Chat")}
+                  onClick={() => onOpenTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")}
                   className="flex h-8 w-full items-center justify-center gap-1.5 rounded bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
                 >
-                  <Home size={14} />
-                  <span className="truncate">{language === "zh" ? "新建对话" : "New chat"}</span>
+                  <Plus size={14} />
+                  <span className="truncate">{language === "zh" ? "新建" : "New"}</span>
                 </button>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
-                <DashboardSlot name="sidebar.navigation.before" scope="/chat" />
-                <div id="chat-sessions-sidebar-slot" className="min-h-0 flex-1 overflow-hidden" />
-                <DashboardSlot name="sidebar.navigation.after" scope="/chat" />
-              </div>
+            )}
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pb-2">
+              <DashboardSlot name="sidebar.navigation.before" scope="/chat" />
+              <div id="chat-sessions-sidebar-slot" className="min-h-0 flex-1 overflow-hidden" />
+              <DashboardSlot name="framework.sidebar.home" data={{ onOpenTab }} />
+              <DashboardSlot name="sidebar.navigation.after" scope="/chat" />
             </div>
-          )}
-        </div>
-        {open && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={language === "zh" ? "调整左侧栏宽度" : "Resize left sidebar"}
-            onMouseDown={startResize}
-            className="absolute inset-y-0 right-0 z-20 w-[3px] cursor-col-resize bg-transparent transition-colors hover:bg-primary/50"
-          />
+          </div>
         )}
+      </div>
+
+      {open && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={language === "zh" ? "调整左侧栏宽度" : "Resize left sidebar"}
+          onMouseDown={startResize}
+          className="absolute inset-y-0 right-0 z-20 w-[3px] cursor-col-resize bg-transparent transition-colors hover:bg-primary/50"
+        />
+      )}
     </aside>
   )
 }
@@ -621,24 +466,64 @@ function WorkbenchSidebar({
 function WorkbenchFramework() {
   const location = useLocation()
   const { t, language } = useI18n()
+  const [, refresh] = useState(0)
+  useEffect(() => subscribeExtensions(() => refresh((v) => v + 1)), [])
+  const { data: me } = useQuery<{ username?: string; email?: string; avatar_url?: string }>({
+    queryKey: ["me"],
+    queryFn: async () => (await api.get("/user/me")).data,
+  })
+  const userLabel = me?.username || me?.email || "User"
+  const userInitials = userLabel.trim().slice(0, 2).toUpperCase()
+
   const isDesktop = isDesktopTarget()
-  const chatHomePath = frameHome("chat", "/chat")
+  const homePath = frameHome("chat", "")
+  const hasSettings = navSections("settings").length > 0
   const viewportHeightClass = isDesktop ? "h-full" : "h-dvh"
 
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>(() => {
     const stored = readStoredTabs()
     if (stored.length > 0) return stored
-    const initialPath = location.pathname === "/" ? chatHomePath : `${location.pathname}${location.search || ""}`
-    if (initialPath.startsWith("/settings")) {
+    const initialPath = location.pathname === "/" ? homePath : `${location.pathname}${location.search || ""}`
+    if (initialPath.startsWith("/settings") && hasSettings) {
       return [{ id: "settings", kind: "settings", path: initialPath, title: language === "zh" ? "设置" : "Settings" }]
     }
-    return [{ id: "chat:home", kind: "chat", path: initialPath, title: language === "zh" ? "对话" : "Chat" }]
+    if (initialPath) {
+      return [{ id: "home", kind: "home", path: initialPath, title: language === "zh" ? "主页" : "Home" }]
+    }
+    return []
   })
   const [activeEditorTabID, setActiveEditorTabID] = useState<string>(() => {
     const stored = readStoredTabs()
-    if (location.pathname.startsWith("/settings")) return "settings"
-    return stored[0]?.id || "chat:home"
+    if (location.pathname.startsWith("/settings") && hasSettings) return "settings"
+    try {
+      const savedActive = window.sessionStorage.getItem(ACTIVE_TAB_KEY) || ""
+      if (savedActive && stored.some((t) => t.id === savedActive)) return savedActive
+    } catch {
+      // ignore
+    }
+    return stored[0]?.id || "home"
   })
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(ACTIVE_TAB_KEY, activeEditorTabID)
+    } catch {
+      // ignore
+    }
+  }, [activeEditorTabID])
+
+  // On initial mount, sync restored session tab into Chat so refresh stays on the exact session
+  useEffect(() => {
+    const initial = editorTabs.find((t) => t.id === activeEditorTabID)
+    if (!initial || !homePath || initial.kind === "settings") return
+    const cleanPath = initial.path.split("?")[0]
+    if (cleanPath.startsWith(`${homePath}/session/`)) {
+      const sid = decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
+      if (sid) {
+        window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
+      }
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -650,11 +535,11 @@ function WorkbenchFramework() {
 
   const openEditorTab = (path: string, title?: string) => {
     const cleanPath = path.split("?")[0]
-    const isChatPath = cleanPath === chatHomePath || cleanPath.startsWith(`${chatHomePath}/session/`)
-    const tabId = cleanPath.startsWith(`${chatHomePath}/session/`)
+    const isHomePath = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
+    const tabId = cleanPath.startsWith(`${homePath}/session/`)
       ? `chat:${cleanPath}`
-      : cleanPath === chatHomePath
-        ? "chat:home"
+      : cleanPath === homePath
+        ? "home"
         : `page:${path}`
     setEditorTabs((prev) => {
       const existing = prev.find((tab) => tab.id === tabId)
@@ -665,12 +550,12 @@ function WorkbenchFramework() {
       }
       const item = navItemForPath("chat", cleanPath)
       const fallbackTitle = title || (item ? navItemLabel(item, t) : language === "zh" ? "标签页" : "Tab")
-      return [...prev, { id: tabId, kind: isChatPath ? "chat" : "page", path, title: fallbackTitle }]
+      return [...prev, { id: tabId, kind: isHomePath ? "home" : "page", path, title: fallbackTitle }]
     })
     setActiveEditorTabID(tabId)
-    if (isChatPath) {
-      const sid = cleanPath.startsWith(`${chatHomePath}/session/`)
-        ? decodeURIComponent(cleanPath.slice(`${chatHomePath}/session/`.length).split("/")[0] || "")
+    if (isHomePath && homePath) {
+      const sid = cleanPath.startsWith(`${homePath}/session/`)
+        ? decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
         : ""
       window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
     }
@@ -682,25 +567,47 @@ function WorkbenchFramework() {
       if (!detail?.path) return
       const path = detail.path
       const cleanPath = path.split("?")[0]
-      const isChatPath = cleanPath === chatHomePath || cleanPath.startsWith(`${chatHomePath}/session/`)
-      const tabId = cleanPath.startsWith(`${chatHomePath}/session/`)
+      const isHomePath = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
+      const tabId = cleanPath.startsWith(`${homePath}/session/`)
         ? `chat:${cleanPath}`
-        : cleanPath === chatHomePath
-          ? "chat:home"
+        : cleanPath === homePath
+          ? "home"
           : `page:${path}`
       setEditorTabs((prev) => {
         const existing = prev.find((tab) => tab.id === tabId)
-        if (existing) return existing.path === path ? prev : prev.map((t) => (t.id === tabId ? { ...t, path } : t))
-        const title = detail.title || (detail.sessionId ? `${language === "zh" ? "对话" : "Chat"} ${detail.sessionId.slice(0, 6)}` : language === "zh" ? "新对话" : "New Chat")
-        return [...prev, { id: tabId, kind: isChatPath ? "chat" : "page", path, title }]
+        if (existing) return existing.path === path ? prev : prev.map((tab) => (tab.id === tabId ? { ...tab, path } : tab))
+        const title = detail.title || (detail.sessionId ? `${language === "zh" ? "对话" : "Chat"} ${detail.sessionId.slice(0, 6)}` : language === "zh" ? "主页" : "Home")
+        return [...prev, { id: tabId, kind: isHomePath ? "home" : "page", path, title }]
       })
       setActiveEditorTabID(tabId)
     }
+    const onUpdateTabTitle = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string; title?: string }>).detail
+      const title = detail?.title?.trim()
+      if (!detail?.sessionId || !title || !homePath) return
+      const targetId = `chat:${homePath}/session/${encodeURIComponent(detail.sessionId)}`
+      setEditorTabs((prev) => {
+        let changed = false
+        const next = prev.map((tab) => {
+          if (tab.id === targetId && tab.title !== title) {
+            changed = true
+            return { ...tab, title }
+          }
+          return tab
+        })
+        return changed ? next : prev
+      })
+    }
     window.addEventListener("veloce:framework-open-tab", onFrameworkOpenTab)
-    return () => window.removeEventListener("veloce:framework-open-tab", onFrameworkOpenTab)
-  }, [chatHomePath, language])
+    window.addEventListener("veloce:framework-update-tab-title", onUpdateTabTitle)
+    return () => {
+      window.removeEventListener("veloce:framework-open-tab", onFrameworkOpenTab)
+      window.removeEventListener("veloce:framework-update-tab-title", onUpdateTabTitle)
+    }
+  }, [homePath, language])
 
   const openSettingsTab = () => {
+    if (!hasSettings) return
     const title = language === "zh" ? "设置" : "Settings"
     setEditorTabs((prev) => (prev.some((tab) => tab.id === "settings") ? prev : [...prev, { id: "settings", kind: "settings", path: "/settings", title }]))
     setActiveEditorTabID("settings")
@@ -708,12 +615,14 @@ function WorkbenchFramework() {
 
   const selectEditorTab = (tab: EditorTab) => {
     setActiveEditorTabID(tab.id)
-    if (tab.kind === "chat") {
+    if (homePath && tab.kind !== "settings") {
       const cleanPath = tab.path.split("?")[0]
-      const sid = cleanPath.startsWith(`${chatHomePath}/session/`)
-        ? decodeURIComponent(cleanPath.slice(`${chatHomePath}/session/`.length).split("/")[0] || "")
-        : ""
-      window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
+      if (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`)) {
+        const sid = cleanPath.startsWith(`${homePath}/session/`)
+          ? decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
+          : ""
+        window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
+      }
     }
   }
 
@@ -722,13 +631,25 @@ function WorkbenchFramework() {
       const idx = prev.findIndex((tab) => tab.id === tabId)
       const next = prev.filter((tab) => tab.id !== tabId)
       if (activeEditorTabID === tabId) {
-        const fallback = next[idx - 1] ?? next[idx]
+        const fallback = next[idx] ?? next[idx - 1]
         if (fallback) {
           setActiveEditorTabID(fallback.id)
-        } else {
-          const homeTab: EditorTab = { id: "chat:home", kind: "chat", path: chatHomePath, title: language === "zh" ? "新对话" : "New Chat" }
+          if (homePath && fallback.kind !== "settings") {
+            const cleanPath = fallback.path.split("?")[0]
+            if (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`)) {
+              const sid = cleanPath.startsWith(`${homePath}/session/`)
+                ? decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
+                : ""
+              window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
+            }
+          }
+        } else if (homePath) {
+          const homeTab: EditorTab = { id: "home", kind: "home", path: homePath, title: language === "zh" ? "主页" : "Home" }
           setActiveEditorTabID(homeTab.id)
+          window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: "" } }))
           return [homeTab]
+        } else {
+          setActiveEditorTabID("")
         }
       }
       return next
@@ -736,15 +657,64 @@ function WorkbenchFramework() {
   }
 
   const activeTab = editorTabs.find((tab) => tab.id === activeEditorTabID) || editorTabs[0]
-  const activeTabPath = (activeTab?.path || chatHomePath).split("?")[0]
-  const isSettingsTabActive = activeTab?.kind === "settings"
-  const isHomeTabActive = !isSettingsTabActive && (activeTabPath === chatHomePath || activeTabPath.startsWith(`${chatHomePath}/session/`))
+  const activeTabPath = (activeTab?.path || homePath).split("?")[0]
+  const isSettingsTabActive = activeTab?.kind === "settings" && hasSettings
+  const isHomeTabActive =
+    !isSettingsTabActive &&
+    Boolean(homePath) &&
+    (activeTabPath === homePath || activeTabPath.startsWith(`${homePath}/session/`))
 
   const [sidebarOpen, setSidebarOpen] = useState(true)
-  const chatHomePage = useMemo(() => pageForPath("chat", chatHomePath), [chatHomePath])
-  const ChatHomeComponent = chatHomePage?.component
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState("")
+  const commandTerm = searchQuery.trim().replace(/^>\s*/, "").toLowerCase()
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey
+      if (mod && (event.key.toLowerCase() === "k" || (event.shiftKey && event.key.toLowerCase() === "p"))) {
+        event.preventDefault()
+        setSearchOpen(true)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [])
+
+  const filteredCommands = useMemo(() => {
+    const resolve = (v: string | ((lang: string) => string) | undefined) =>
+      typeof v === "function" ? v(language) : v || ""
+    const registered = paletteCommands().map((cmd) => ({
+      id: cmd.id,
+      title: resolve(cmd.title),
+      category: resolve(cmd.category),
+      run: () => {
+        if (cmd.run) {
+          void cmd.run({
+            language,
+            pathname: activeTabPath,
+            navigate: (p) => openEditorTab(p),
+            close: () => setSearchOpen(false),
+          })
+        }
+        if (cmd.path) openEditorTab(cmd.path, resolve(cmd.title))
+      },
+    }))
+    const navCmds = nav("chat").map((item) => ({
+      id: `nav:${item.path}`,
+      title: navItemLabel(item, t),
+      category: language === "zh" ? "页面" : "Page",
+      run: () => openEditorTab(item.path, navItemLabel(item, t)),
+    }))
+    const all = [...registered, ...navCmds]
+    if (!commandTerm) return all
+    return all.filter((c) => `${c.category} ${c.title}`.toLowerCase().includes(commandTerm))
+  }, [commandTerm, language, activeTabPath, t])
+
+  const homePage = useMemo(() => (homePath ? pageForPath("chat", homePath) : undefined), [homePath])
+  const HomePageComponent = homePage?.component
   const activePage = useMemo(() => {
-    if (isSettingsTabActive || isHomeTabActive) return undefined
+    if (isSettingsTabActive || isHomeTabActive || !activeTabPath) return undefined
     return pageForPath("chat", activeTabPath)
   }, [isSettingsTabActive, isHomeTabActive, activeTabPath])
   const ActivePageComponent = activePage?.component
@@ -757,7 +727,7 @@ function WorkbenchFramework() {
         name="frame.topbar"
         className="z-30 w-full shrink-0 border-b border-border"
         data={{
-          frame: "chat",
+          frame: "framework",
           leading: (
             <Button
               variant="ghost"
@@ -769,9 +739,33 @@ function WorkbenchFramework() {
               {sidebarOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
             </Button>
           ),
+          center: (
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label={language === "zh" ? "命令面板与搜索" : "Command palette & search"}
+              title={language === "zh" ? "命令面板与搜索 (Ctrl+K)" : "Command palette & search (Ctrl+K)"}
+              className="hidden h-7 w-72 items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground sm:flex md:w-96"
+            >
+              <Search size={13} className="shrink-0 opacity-75" />
+              <span className="flex-1 truncate text-left">
+                {language === "zh" ? "搜索页面与命令..." : "Search pages & commands..."}
+              </span>
+              <kbd className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">
+                Ctrl+K
+              </kbd>
+            </button>
+          ),
           actions: (
             <>
-              <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))} aria-label={language === "zh" ? "搜索" : "Search"} title={language === "zh" ? "搜索" : "Search"}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 sm:hidden"
+                onClick={() => setSearchOpen(true)}
+                aria-label={language === "zh" ? "搜索" : "Search"}
+                title={language === "zh" ? "搜索" : "Search"}
+              >
                 <Search size={17} />
               </Button>
               <DashboardSlot name="topbar.actions" className="flex items-center gap-3" />
@@ -790,7 +784,8 @@ function WorkbenchFramework() {
           onOpenTab={openEditorTab}
           onOpenSettings={openSettingsTab}
           isSettingsTabActive={isSettingsTabActive}
-          isHomeTabActive={isHomeTabActive}
+          hasSettings={hasSettings}
+          homePath={homePath}
         />
 
         <div data-slot="sidebar-inset" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -825,22 +820,24 @@ function WorkbenchFramework() {
                 </div>
               )
             })}
-            <button
-              type="button"
-              onClick={() => openEditorTab(`${chatHomePath}?new_session=1`, language === "zh" ? "新对话" : "New Chat")}
-              title={language === "zh" ? "新建对话标签" : "New chat tab"}
-              aria-label={language === "zh" ? "新建对话标签" : "New chat tab"}
-              className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-            >
-              <Plus size={14} />
-            </button>
+            {homePath && (
+              <button
+                type="button"
+                onClick={() => openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")}
+                title={language === "zh" ? "新建标签" : "New tab"}
+                aria-label={language === "zh" ? "新建标签" : "New tab"}
+                className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+              >
+                <Plus size={14} />
+              </button>
+            )}
           </div>
 
-          {/* Main Editor Content: Chat stays mounted so topbar tools & session list never flicker or change */}
+          {/* Main Editor Content */}
           <main className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", fullHeight ? "overflow-hidden bg-background" : "overflow-y-auto bg-muted/20")}>
-            {ChatHomeComponent && (
+            {HomePageComponent && (
               <div className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", (!isHomeTabActive || isSettingsTabActive) && "hidden")}>
-                <ChatHomeComponent />
+                <HomePageComponent />
               </div>
             )}
             {isSettingsTabActive ? (
@@ -849,13 +846,69 @@ function WorkbenchFramework() {
               <div className={cn("w-full flex-1", fullHeight ? "h-full min-h-0 overflow-hidden" : "min-h-full p-4 sm:p-6 lg:p-8")}>
                 <ActivePageComponent />
               </div>
+            ) : !HomePageComponent ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                {language === "zh" ? "未安装工作区页面插件" : "No workspace page plugin installed"}
+              </div>
             ) : null}
           </main>
         </div>
       </div>
 
       {/* Persistent full-width Status Bar */}
-      <DashboardSlot name="frame.statusbar" className="w-full shrink-0" data={{ pathname: location.pathname }} />
+      <DashboardSlot name="frame.statusbar" className="w-full shrink-0" data={{ pathname: activeTabPath }} />
+
+      {/* Lightweight Command Palette (zero plugin-specific API calls) */}
+      <Dialog
+        open={searchOpen}
+        onOpenChange={(next) => {
+          setSearchOpen(next)
+          if (!next) setSearchQuery("")
+        }}
+      >
+        <DialogContent className="max-h-[75vh] max-w-lg overflow-hidden p-0">
+          <DialogHeader className="border-b px-5 py-3.5 pr-12">
+            <DialogTitle className="flex items-center gap-2 text-sm">
+              <Terminal size={15} className="text-primary" />
+              <span>{language === "zh" ? "命令面板" : "Command Palette"}</span>
+              <span className="ml-auto font-mono text-[11px] font-normal text-muted-foreground">Ctrl+K</span>
+            </DialogTitle>
+          </DialogHeader>
+          <div className="p-4">
+            <Input
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={language === "zh" ? "搜索页面或命令..." : "Search pages or commands..."}
+            />
+            <div className="mt-3 max-h-72 space-y-1 overflow-y-auto">
+              {filteredCommands.length === 0 ? (
+                <div className="py-6 text-center text-xs text-muted-foreground">
+                  {language === "zh" ? "无匹配结果" : "No matching results"}
+                </div>
+              ) : (
+                filteredCommands.map((cmd) => (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    onClick={() => {
+                      setSearchOpen(false)
+                      setSearchQuery("")
+                      cmd.run()
+                    }}
+                    className="flex w-full items-center justify-between rounded px-2.5 py-2 text-left text-sm hover:bg-muted"
+                  >
+                    <span className="truncate font-medium">{cmd.title}</span>
+                    {cmd.category && (
+                      <span className="ml-2 shrink-0 text-xs text-muted-foreground">{cmd.category}</span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

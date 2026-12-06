@@ -22,6 +22,8 @@ export interface TopBarProps {
   frame?: string
   /** Frame-owned control pinned to the left edge, such as a sidebar trigger. */
   leading?: ReactNode
+  /** Frame-owned control centered in the title bar, such as a command/search box. */
+  center?: ReactNode
   /** Frame-owned controls shown beside the theme and language switchers. */
   actions?: ReactNode
 }
@@ -36,7 +38,7 @@ export interface TopBarProps {
  * control that drives its own sidebar, and any `actions` of its own such as the
  * chat session search.
  */
-export default function TopBar({ leading, actions }: TopBarProps) {
+export default function TopBar({ frame, leading, center, actions }: TopBarProps) {
   const { data: user } = useQuery<CurrentUser>({
     queryKey: ["me"],
     queryFn: async () => (await api.get("/user/me")).data,
@@ -70,18 +72,22 @@ export default function TopBar({ leading, actions }: TopBarProps) {
   return (
     <header
       className={cn(
-        "pwa-titlebar z-30 flex shrink-0 items-center justify-between border-b border-border/80 bg-background px-3 sm:px-5",
-        isDesktopTarget() ? "h-12" : "h-16",
+        "pwa-titlebar relative z-30 flex h-9 shrink-0 items-center justify-between border-b border-border/80 bg-background px-3 sm:px-4",
       )}
     >
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="relative z-10 flex min-w-0 items-center gap-3">
         {leading}
         <DashboardSlot name="header.brand.after" />
         <Link to={brandPath} className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-semibold">{publicSettings.site_name || "Veloce Lab"}</span>
         </Link>
       </div>
-      <div className="pwa-titlebar-actions flex min-w-0 items-center gap-1.5 sm:gap-2">
+      {center && (
+        <div className="pointer-events-none absolute inset-x-0 flex items-center justify-center px-4">
+          <div className="pointer-events-auto max-w-full">{center}</div>
+        </div>
+      )}
+      <div className="pwa-titlebar-actions relative z-10 flex min-w-0 items-center gap-1.5 sm:gap-2">
         <DashboardSlot name="header.nav" />
         {publicSettings.top_nav_enabled && topNavItems.length > 0 && (
           <div className="hidden min-w-0 items-center gap-4 text-sm text-muted-foreground lg:flex">
@@ -101,7 +107,7 @@ export default function TopBar({ leading, actions }: TopBarProps) {
         {actions}
         <ThemeSwitcher />
         <LanguageSwitcher compact />
-        {accountPath ? (
+        {frame !== "framework" && (accountPath ? (
           <Link to={accountPath} className={avatarClass} title={label} aria-label={label}>
             {avatar}
           </Link>
@@ -109,7 +115,7 @@ export default function TopBar({ leading, actions }: TopBarProps) {
           <span className={avatarClass} title={label}>
             {avatar}
           </span>
-        )}
+        ))}
       </div>
     </header>
   )

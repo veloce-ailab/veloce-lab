@@ -4273,6 +4273,18 @@ export default function Chat() {
           <div className="flex items-center gap-1">
             <SessionTokenUsage session={currentSession} language={language} />
             {composerModelControl()}
+            {isAdvanced && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                onClick={() => openAdvancedConfig()}
+                aria-label={copy.config}
+                title={copy.config}
+              >
+                <Settings size={15} />
+              </Button>
+            )}
             {advancedComposerActionButton("h-5 w-5 rounded-full")}
           </div>
         </div>
@@ -4464,6 +4476,16 @@ export default function Chat() {
     sendMessage: (text: string) => void sendMessageWithContent(text),
   }
   const isEmptyAdvancedChat = isAdvanced && (!currentSession || currentSession.messages.length === 0)
+  useEffect(() => {
+    if (!isAdvanced || !currentSession?.id) return
+    const title = currentSession.title?.trim()
+    if (!title) return
+    window.dispatchEvent(
+      new CustomEvent("veloce:framework-update-tab-title", {
+        detail: { sessionId: currentSession.id, title },
+      }),
+    )
+  }, [isAdvanced, currentSession?.id, currentSession?.title])
   const chatHeaderToolbar = (
     <div className="flex items-center gap-1">
       {isAdvanced && <ChatSetupGuide />}
@@ -4472,7 +4494,6 @@ export default function Chat() {
           <VSCodeIcon size={17} />
         </Button>
       )}
-      {isAdvanced && <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openAdvancedConfig()} aria-label={copy.config} title={copy.config}><Settings size={16} /></Button>}
       <DashboardSlot name="chat.toolbar.sidebar" scope="/chat" data={chatSlotData} />
     </div>
   )

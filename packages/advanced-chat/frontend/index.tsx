@@ -1,5 +1,12 @@
 import Chat from "./pages/Chat";
 import ChatWorkspace from "./pages/ChatWorkspace";
+import { SidebarGroupsPanel } from "./components/WorkspaceWorkbench";
+
+function GroupsSidebarView(props: Record<string, unknown>) {
+  if (String(props.activeView ?? "") !== "chat-groups") return null;
+  const onOpenTab = props.onOpenTab as ((path: string, title?: string) => void) | undefined;
+  return <SidebarGroupsPanel onOpenTab={(path, title) => onOpenTab?.(path, title)} />;
+}
 import Agents from "./pages/Agents";
 import AgentEditor from "./pages/AgentEditor";
 import AgentGroupsPage from "./pages/AgentGroupsPage";
@@ -58,6 +65,7 @@ export function apply(ctx: DashboardContext) {
     nav: { id: "chat-groups", label: "聊天群组", icon: MessagesSquare, order: 20, scope: "chat", group: "direct" },
   });
   ctx.page({ frame: "chat", path: "/chat/groups/:groupID", component: ChatGroups });
+  ctx.slot("framework.sidebar.view", GroupsSidebarView, "chat.groups.sidebar", 20);
   ctx.page({
     frame: "chat",
     path: "/chat/agents",
