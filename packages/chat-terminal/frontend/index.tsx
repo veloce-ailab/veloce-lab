@@ -42,6 +42,59 @@ export default function apply(ctx: DashboardContext) {
   ctx.slot("chat.sidebar.panels", Terminal, "chat-terminal.panel", 30, "/chat")
   ctx.slot("chat.sidebar.tab-types", TerminalTabType, "chat-terminal.tab-type", 30, "/chat")
   ctx.slot("chat.sidebar.tab-content", TerminalTabContent, "chat-terminal.tab-content", 30, "/chat")
+
+  if (typeof window !== "undefined") {
+    const registration = {
+      menu: {
+        id: "terminal",
+        label: "Terminal",
+        labelZh: "终端",
+        mnemonic: "T",
+        order: 40,
+        items: [
+          {
+            id: "terminal.new",
+            label: "New Terminal",
+            labelZh: "新建终端",
+            group: "1_new",
+            order: 10,
+            shortcut: "Ctrl+Shift+`",
+            action: {
+              kind: "event",
+              name: "veloce:bottombar-create-tab",
+              detail: { type: "terminal", label: "终端" },
+            },
+          },
+          {
+            id: "terminal.toggle-panel",
+            label: "Toggle Terminal Panel",
+            labelZh: "切换终端面板",
+            group: "2_panel",
+            order: 20,
+            shortcut: "Ctrl+J",
+            action: { kind: "event", name: "veloce:bottombar-toggle" },
+          },
+        ],
+      },
+    }
+    const win = window as unknown as { __veloceMenuBarRegistrations?: unknown[]; __veloceTerminalShortcutBound?: boolean }
+    win.__veloceMenuBarRegistrations = [...(win.__veloceMenuBarRegistrations || []), registration]
+    window.dispatchEvent(new CustomEvent("veloce:menubar-register", { detail: registration }))
+
+    if (!win.__veloceTerminalShortcutBound) {
+      win.__veloceTerminalShortcutBound = true
+      window.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (event.key === "`" || event.key === "~" || event.code === "Backquote")) {
+          event.preventDefault()
+          window.dispatchEvent(
+            new CustomEvent("veloce:bottombar-create-tab", {
+              detail: { type: "terminal", label: "终端" },
+            }),
+          )
+        }
+      })
+    }
+  }
 }
 
 const zhConnectorTerminalCopy: ConnectorTerminalCopy & { openTerminal: string; deviceRequired: string } = {

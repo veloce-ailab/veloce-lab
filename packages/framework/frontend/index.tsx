@@ -628,11 +628,14 @@ function WorkbenchFramework() {
   const openEditorTab = (path: string, title?: string) => {
     const cleanPath = path.split("?")[0]
     const isHomePath = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
-    const tabId = cleanPath.startsWith(`${homePath}/session/`)
-      ? `chat:${cleanPath}`
-      : cleanPath === homePath
-        ? "home"
-        : `page:${path}`
+    const isNewSession = isHomePath && path.includes("new_session=1")
+    const tabId = isNewSession
+      ? `home:new:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`
+      : cleanPath.startsWith(`${homePath}/session/`)
+        ? `chat:${cleanPath}`
+        : cleanPath === homePath
+          ? "home"
+          : `page:${path}`
     setEditorTabs((prev) => {
       const existing = prev.find((tab) => tab.id === tabId)
       if (existing) {

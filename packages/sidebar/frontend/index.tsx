@@ -108,13 +108,19 @@ function Sidebar(data: Record<string, unknown>) {
     if (sessionID) void api.put("/sidebar/tabs/active", { session_id: sessionID, active_tab: id })
   }
 
-  const createTab = async (type: string, label: string, state: Record<string, unknown> = {}, requestedID?: string) => {
+  const createTab = async (
+    type: string,
+    label: string,
+    state: Record<string, unknown> = {},
+    requestedID?: string,
+    targetLocation: DockLocation = "right",
+  ) => {
     if (!sessionID) return ""
     const { data: tab } = await api.post("/sidebar/tabs", { id: requestedID, session_id: sessionID, type, label, state })
-    writeDockPlacement(tab.id, "right")
-    setPlacements((prev) => ({ ...prev, [tab.id]: "right" }))
+    writeDockPlacement(tab.id, targetLocation)
+    setPlacements((prev) => ({ ...prev, [tab.id]: targetLocation }))
     setTabs((current) => [...current, tab])
-    setActiveTab(tab.id)
+    if (targetLocation === "right") setActiveTab(tab.id)
     return tab.id as string
   }
 

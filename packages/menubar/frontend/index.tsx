@@ -35,8 +35,35 @@ interface MenuBarMenu {
   id: string
   label: string
   labelZh?: string
+  mnemonic?: string
   order?: number
   items: MenuBarItem[]
+}
+
+type MenuBarRegistrationDetail = { menu?: MenuBarMenu; menuId?: string; item?: MenuBarItem }
+
+function readQueuedRegistrations(): MenuBarRegistrationDetail[] {
+  if (typeof window === "undefined") return []
+  const queue = (window as unknown as { __veloceMenuBarRegistrations?: MenuBarRegistrationDetail[] }).__veloceMenuBarRegistrations
+  return Array.isArray(queue) ? queue : []
+}
+
+function applyRegistration(prev: MenuBarMenu[], detail: MenuBarRegistrationDetail): MenuBarMenu[] {
+  if (detail.menu) {
+    return [...prev.filter((m) => m.id !== detail.menu!.id), detail.menu!]
+  }
+  if (detail.menuId && detail.item) {
+    const existing = prev.find((m) => m.id === detail.menuId)
+    if (existing) {
+      return prev.map((m) =>
+        m.id === detail.menuId
+          ? { ...m, items: [...m.items.filter((i) => i.id !== detail.item!.id), detail.item!] }
+          : m,
+      )
+    }
+    return [...prev, { id: detail.menuId!, label: detail.menuId!, order: 50, items: [detail.item!] }]
+  }
+  return prev
 }
 
 function executeAction(action: MenuBarAction, language: string) {
@@ -81,7 +108,10 @@ function MenuBar() {
   const zh = language === "zh"
   const [, refresh] = useState(0)
   const [remoteMenus, setRemoteMenus] = useState<MenuBarMenu[]>([])
-  const [clientMenus, setClientMenus] = useState<MenuBarMenu[]>([])
+  const [clientMenus, setClientMenus] = useState<MenuBarMenu[]>(() =>
+    readQueuedRegistrations().reduce((acc, item) => applyRegistration(acc, item), [] as MenuBarMenu[]),
+  )
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
 
   useEffect(() => subscribeExtensions(() => refresh((v) => v + 1)), [])
 
@@ -104,26 +134,9 @@ function MenuBar() {
   // Allow frontend plugins to register extra menus or items dynamically
   useEffect(() => {
     const onRegister = (event: Event) => {
-      const detail = (event as CustomEvent<{ menu?: MenuBarMenu; menuId?: string; item?: MenuBarItem }>).detail
+      const detail = (event as CustomEvent<MenuBarRegistrationDetail>).detail
       if (!detail) return
-      if (detail.menu) {
-        setClientMenus((prev) => [
-          ...prev.filter((m) => m.id !== detail.menu!.id),
-          detail.menu!,
-        ])
-      } else if (detail.menuId && detail.item) {
-        setClientMenus((prev) => {
-          const existing = prev.find((m) => m.id === detail.menuId)
-          if (existing) {
-            return prev.map((m) =>
-              m.id === detail.menuId
-                ? { ...m, items: [...m.items.filter((i) => i.id !== detail.item!.id), detail.item!] }
-                : m,
-            )
-          }
-          return [...prev, { id: detail.menuId!, label: detail.menuId!, order: 50, items: [detail.item!] }]
-        })
-      }
+      setClientMenus((prev) => applyRegistration(prev, detail))
     }
     window.addEventListener("veloce:menubar-register", onRegister)
     return () => window.removeEventListener("veloce:menubar-register", onRegister)
@@ -145,6 +158,7 @@ function MenuBar() {
         id: "file",
         label: "File",
         labelZh: "文件",
+        mnemonic: "F",
         order: 10,
         items: [
           ...(homePath
@@ -184,6 +198,7 @@ function MenuBar() {
         id: "view",
         label: "View",
         labelZh: "查看",
+        mnemonic: "V",
         order: 20,
         items: [
           {
@@ -228,6 +243,7 @@ function MenuBar() {
         id: "go",
         label: "Go",
         labelZh: "转到",
+        mnemonic: "G",
         order: 30,
         items: goNavItems,
       },
@@ -235,6 +251,7 @@ function MenuBar() {
         id: "help",
         label: "Help",
         labelZh: "帮助",
+        mnemonic: "H",
         order: 90,
         items: [
           {
@@ -273,16 +290,38 @@ function MenuBar() {
       .sort((a, b) => (a.order ?? 50) - (b.order ?? 50))
   }, [remoteMenus, clientMenus, homePath, t, zh])
 
+  // Alt+<mnemonic> opens the matching menu (VS Code style)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      const key = event.key.toUpperCase()
+      if (key.length !== 1) return
+      const matched = mergedMenus.find((m) => (m.mnemonic || m.label[0] || "").toUpperCase() === key)
+      if (matched) {
+        event.preventDefault()
+        setOpenMenuId((cur) => (cur === matched.id ? null : matched.id))
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [mergedMenus])
+
   return (
     <nav
       aria-label={zh ? "菜单栏" : "Menu Bar"}
       className="hidden items-center gap-0.5 select-none sm:flex"
     >
       {mergedMenus.map((menu) => {
-        const title = zh ? menu.labelZh || menu.label : menu.label
+        const baseTitle = zh ? menu.labelZh || menu.label : menu.label
+        const mnemonic = menu.mnemonic || (menu.label ? menu.label[0].toUpperCase() : "")
+        const title = zh && mnemonic ? `${baseTitle}(${mnemonic})` : baseTitle
         let lastGroup = ""
         return (
-          <DropdownMenu key={menu.id}>
+          <DropdownMenu
+            key={menu.id}
+            open={openMenuId === menu.id}
+            onOpenChange={(nextOpen) => setOpenMenuId(nextOpen ? menu.id : openMenuId === menu.id ? null : openMenuId)}
+          >
             <DropdownMenuTrigger asChild>
               <button
                 type="button"

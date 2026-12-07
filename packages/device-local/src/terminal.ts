@@ -88,7 +88,7 @@ export class LocalTerminalManager {
 
   private async open(owner: string, input: Record<string, unknown>) {
     const count = [...this.sessions.values()].filter((s) => s.owner === owner).length;
-    if (count + (this.pending.get(owner) ?? 0) >= 8) throw Error("Too many open terminals (limit 8)");
+    if (count + (this.pending.get(owner) ?? 0) >= 32) throw Error("Too many open terminals (limit 32)");
     this.pending.set(owner, (this.pending.get(owner) ?? 0) + 1);
     try {
       const cwd = path.resolve(String(input.workspace_path || input.connector_workspace_path || homedir()));

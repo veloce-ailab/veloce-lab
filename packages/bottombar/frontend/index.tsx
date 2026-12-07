@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
-import { Maximize2, Minimize2, PanelBottomClose, PanelBottomOpen, X } from "lucide-react"
+import { Maximize2, Minimize2, PanelBottomClose, PanelBottomOpen, Plus, X } from "lucide-react"
 import { api, Button, DashboardSlot, useI18n, type DashboardContext } from "@velocelab/dashboard/frontend"
 
 let open = false
@@ -114,7 +114,13 @@ interface SidebarSyncDetail {
   ready: boolean
   updateTab?: (id: string, state: Record<string, unknown>, label?: string) => Promise<void>
   closeTab?: (id: string) => Promise<void>
-  createTab?: (type: string, label: string, state?: Record<string, unknown>, requestedID?: string) => Promise<string>
+  createTab?: (
+    type: string,
+    label: string,
+    state?: Record<string, unknown>,
+    requestedID?: string,
+    targetLocation?: DockLocation,
+  ) => Promise<string>
 }
 
 function BottomBar(data: Record<string, unknown>) {
@@ -130,6 +136,7 @@ function BottomBar(data: Record<string, unknown>) {
   const [tabsReady, setTabsReady] = useState(false)
   const handlersRef = useRef<Pick<SidebarSyncDetail, "updateTab" | "closeTab" | "createTab">>({})
   const [activePanel, setActivePanel] = useState("")
+  const [adding, setAdding] = useState(false)
   const [height, setHeight] = useState<number>(readStoredHeight)
   const [maximized, setMaximized] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -223,15 +230,37 @@ function BottomBar(data: Record<string, unknown>) {
       setOpen(true)
       setMaximized((current) => !current)
     }
+    const onCreateTabEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string; label?: string }>).detail
+      if (!detail?.type) return
+      void createBottomTab(detail.type, detail.label || detail.type)
+    }
     window.addEventListener("veloce:bottombar-open", onOpen)
     window.addEventListener("veloce:bottombar-toggle", onToggle)
     window.addEventListener("veloce:bottombar-maximize", onMaximize)
+    window.addEventListener("veloce:bottombar-create-tab", onCreateTabEvent)
     return () => {
       window.removeEventListener("veloce:bottombar-open", onOpen)
       window.removeEventListener("veloce:bottombar-toggle", onToggle)
       window.removeEventListener("veloce:bottombar-maximize", onMaximize)
+      window.removeEventListener("veloce:bottombar-create-tab", onCreateTabEvent)
     }
   }, [])
+
+  const createBottomTab = async (type: string, label: string) => {
+    setOpen(true)
+    const id = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    const nextPlacements = { ...readDockPlacements(), [id]: "bottom" as DockLocation }
+    try {
+      window.localStorage.setItem(DOCK_STORAGE_KEY, JSON.stringify(nextPlacements))
+    } catch {
+      // ignore
+    }
+    setPlacements(nextPlacements)
+    window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", { detail: { id, target: "bottom" } }))
+    const createdId = (await handlersRef.current.createTab?.(type, label, {}, id, "bottom")) || id
+    setActivePanel(createdId)
+  }
 
   const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
     if (maximized) return
@@ -418,6 +447,17 @@ function BottomBar(data: Record<string, unknown>) {
             data={slotData}
             className="flex items-center gap-1"
           />
+          {handlersRef.current.createTab && (
+            <button
+              type="button"
+              onClick={() => setAdding((v) => !v)}
+              title={zh ? "新建底栏标签页" : "New bottom panel tab"}
+              aria-label={zh ? "新建底栏标签页" : "New bottom panel tab"}
+              className={`ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground ${adding ? "bg-muted text-foreground" : ""}`}
+            >
+              <Plus size={14} />
+            </button>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -470,7 +510,25 @@ function BottomBar(data: Record<string, unknown>) {
 
       {/* Panel body */}
       <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-background p-2.5">
-        {activeDockedTab && tabsReady ? (
+        {adding ? (
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-muted-foreground">
+              {zh ? "选择要在底栏新建的面板" : "Choose a panel to open in the bottom bar"}
+            </div>
+            <DashboardSlot
+              name="chat.sidebar.tab-types"
+              scope="/chat"
+              data={{
+                ...slotData,
+                onCreateTab: (type: string, label: string) => {
+                  setAdding(false)
+                  void createBottomTab(type, label)
+                },
+              }}
+              className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4"
+            />
+          </div>
+        ) : activeDockedTab && tabsReady ? (
           <DashboardSlot
             name="chat.sidebar.tab-content"
             scope="/chat"
