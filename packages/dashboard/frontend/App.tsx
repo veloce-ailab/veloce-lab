@@ -79,7 +79,7 @@ function App() {
           <I18nProvider translations={translations}>
             <ToastProvider>
                 <DashboardSlot name="app.before" />
-                {isDesktop && !rootFrame ? <DesktopShell /> : (() => {
+                {isDesktop && extensionsReady && !rootFrame ? <DesktopShell /> : (() => {
                   const RouterComponent = isDesktop ? HashRouter : BrowserRouter;
                   return (
                   <RouterComponent>

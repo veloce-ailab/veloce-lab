@@ -515,7 +515,24 @@ function createWindow() {
   window.webContents.on("will-navigate", handleAppNavigation)
   window.webContents.on("will-redirect", handleAppNavigation)
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (isTrustedNavigation(url)) return { action: "allow" }
+    if (isTrustedNavigation(url)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          frame: false,
+          minWidth: 420,
+          minHeight: 320,
+          icon: iconPath,
+          ...(process.platform === "win32" ? { backgroundMaterial: "acrylic" as const } : {}),
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            preload: preloadPath,
+            sandbox: false,
+          },
+        },
+      }
+    }
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
     return { action: "deny" }
   })

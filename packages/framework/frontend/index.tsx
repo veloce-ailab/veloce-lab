@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useLocation } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import {
@@ -9,11 +9,13 @@ import {
   Home,
   LayoutTemplate,
   Maximize,
+  Minimize2,
   PanelBottom,
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
+  PanelTop,
   Plus,
   RotateCcw,
   Search,
@@ -53,6 +55,9 @@ interface EditorTab {
   path: string
   title: string
 }
+
+const TAB_CHANNEL_NAME = "veloce-framework-tabs"
+const TAB_DND_MIME = "application/x-veloce-tab"
 
 const EDITOR_TABS_KEY = "veloce-framework-editor-tabs"
 const ACTIVE_TAB_KEY = "veloce-framework-active-tab"
@@ -529,8 +534,42 @@ function WorkbenchFramework() {
   const homePath = frameHome("chat", "")
   const hasSettings = navSections("settings").length > 0
   const viewportHeightClass = "h-dvh"
+  const [detachedInitialTab] = useState<EditorTab | null>(() => {
+    const winName = typeof window !== "undefined" ? window.name || "" : ""
+    if (winName.startsWith("veloce_detached_")) {
+      try {
+        const raw = window.localStorage.getItem(`veloce-detached-tab:${winName}`)
+        if (raw) {
+          window.localStorage.removeItem(`veloce-detached-tab:${winName}`)
+          const parsed = JSON.parse(raw) as EditorTab
+          if (parsed && parsed.id && parsed.path) return parsed
+        }
+      } catch {
+        // ignore
+      }
+      return { id: winName, kind: "home", path: homePath || "/", title: language === "zh" ? "独立窗口" : "Detached" }
+    }
+    const candidates = [window.location.search, location.search]
+    const hashQueryIdx = window.location.hash.indexOf("?")
+    if (hashQueryIdx !== -1) candidates.push(window.location.hash.slice(hashQueryIdx))
+    for (const search of candidates) {
+      const params = new URLSearchParams(search)
+      if (params.get("detached") === "1") {
+        const tabPath = params.get("tab_path") || homePath || "/"
+        const tabKindRaw = params.get("tab_kind")
+        const tabKind: EditorTab["kind"] =
+          tabKindRaw === "settings" || tabKindRaw === "home" || tabKindRaw === "page" ? tabKindRaw : "page"
+        const tabId = params.get("tab_id") || `detached:${tabPath}`
+        const tabTitle = params.get("tab_title") || tabPath
+        return { id: tabId, kind: tabKind, path: tabPath, title: tabTitle }
+      }
+    }
+    return null
+  })
+  const isDetachedWindow = Boolean(detachedInitialTab)
 
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>(() => {
+    if (detachedInitialTab) return [detachedInitialTab]
     const stored = readStoredTabs()
     if (stored.length > 0) return stored
     const initialPath = location.pathname === "/" ? homePath : `${location.pathname}${location.search || ""}`
@@ -543,6 +582,7 @@ function WorkbenchFramework() {
     return []
   })
   const [activeEditorTabID, setActiveEditorTabID] = useState<string>(() => {
+    if (detachedInitialTab) return detachedInitialTab.id
     const stored = readStoredTabs()
     if (location.pathname.startsWith("/settings") && hasSettings) return "settings"
     try {
@@ -555,12 +595,13 @@ function WorkbenchFramework() {
   })
 
   useEffect(() => {
+    if (isDetachedWindow) return
     try {
       window.sessionStorage.setItem(ACTIVE_TAB_KEY, activeEditorTabID)
     } catch {
       // ignore
     }
-  }, [activeEditorTabID])
+  }, [activeEditorTabID, isDetachedWindow])
 
   // On initial mount, sync restored session tab into Chat so refresh stays on the exact session
   useEffect(() => {
@@ -576,12 +617,13 @@ function WorkbenchFramework() {
   }, [])
 
   useEffect(() => {
+    if (isDetachedWindow) return
     try {
       window.sessionStorage.setItem(EDITOR_TABS_KEY, JSON.stringify(editorTabs))
     } catch {
       // ignore
     }
-  }, [editorTabs])
+  }, [editorTabs, isDetachedWindow])
 
   const openEditorTab = (path: string, title?: string) => {
     const cleanPath = path.split("?")[0]
@@ -676,6 +718,175 @@ function WorkbenchFramework() {
     }
   }
 
+  const windowIdRef = useRef(`win_${Math.random().toString(36).slice(2)}_${Date.now()}`)
+  const tabBarRef = useRef<HTMLDivElement | null>(null)
+  const draggedTabRef = useRef<EditorTab | null>(null)
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
+  const [dockDropHighlight, setDockDropHighlight] = useState(false)
+
+  const removeTabLocal = (tabId: string) => {
+    setEditorTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === tabId)
+      const next = prev.filter((t) => t.id !== tabId)
+      if (activeEditorTabID === tabId) {
+        const fallback = next[idx] ?? next[idx - 1]
+        setActiveEditorTabID(fallback?.id || "")
+      }
+      if (isDetachedWindow && next.length === 0) {
+        window.setTimeout(() => window.close(), 30)
+      }
+      return next
+    })
+  }
+
+  const buildDetachedTabURL = (tab: EditorTab) => {
+    const params = new URLSearchParams({
+      detached: "1",
+      tab_id: tab.id,
+      tab_kind: tab.kind,
+      tab_path: tab.path,
+      tab_title: tab.title,
+    })
+    if (isDesktop) {
+      return `${window.location.origin}${window.location.pathname}#/?${params.toString()}`
+    }
+    return `${window.location.origin}/?${params.toString()}`
+  }
+
+  const detachTabToWindow = (tab: EditorTab, screenX?: number, screenY?: number) => {
+    const width = 960
+    const height = 680
+    const left = Math.max(0, Math.round((screenX ?? window.screenX + 120) - width / 2))
+    const top = Math.max(0, Math.round((screenY ?? window.screenY + 80) - 24))
+    const winName = `veloce_detached_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    try {
+      window.localStorage.setItem(`veloce-detached-tab:${winName}`, JSON.stringify(tab))
+    } catch {
+      // ignore
+    }
+    const features = `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes`
+    const popup = window.open(buildDetachedTabURL(tab), winName, features)
+    if (popup) {
+      removeTabLocal(tab.id)
+    }
+  }
+
+  const dockTabToMain = (tab: EditorTab) => {
+    if (typeof BroadcastChannel === "undefined") return
+    const ch = new BroadcastChannel(TAB_CHANNEL_NAME)
+    ch.postMessage({
+      type: "dock-tab-to-main",
+      sourceWindowId: windowIdRef.current,
+      tab,
+    })
+    ch.close()
+    removeTabLocal(tab.id)
+  }
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return
+    const channel = new BroadcastChannel(TAB_CHANNEL_NAME)
+    channel.onmessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | { type: "tab-transferred"; sourceWindowId: string; tabId: string }
+        | { type: "dock-tab-to-main"; sourceWindowId: string; tab: EditorTab }
+        | undefined
+      if (!msg) return
+      if (msg.type === "tab-transferred" && msg.sourceWindowId === windowIdRef.current) {
+        removeTabLocal(msg.tabId)
+      } else if (msg.type === "dock-tab-to-main" && !isDetachedWindow && msg.tab) {
+        setEditorTabs((prev) => (prev.some((t) => t.id === msg.tab.id) ? prev : [...prev, msg.tab]))
+        setActiveEditorTabID(msg.tab.id)
+        try {
+          window.focus()
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return () => channel.close()
+  }, [isDetachedWindow, activeEditorTabID])
+
+  const handleTabDragStart = (event: React.DragEvent, tab: EditorTab) => {
+    draggedTabRef.current = tab
+    setDraggingTabId(tab.id)
+    event.dataTransfer.effectAllowed = "move"
+    event.dataTransfer.setData(
+      TAB_DND_MIME,
+      JSON.stringify({ sourceWindowId: windowIdRef.current, tab }),
+    )
+    event.dataTransfer.setData("text/plain", tab.title)
+  }
+
+  const handleTabDragOver = (event: React.DragEvent, targetTabId?: string) => {
+    if (!event.dataTransfer.types.includes(TAB_DND_MIME)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = "move"
+    setDockDropHighlight(true)
+    const dragged = draggedTabRef.current
+    if (dragged && targetTabId && dragged.id !== targetTabId) {
+      setEditorTabs((prev) => {
+        const fromIdx = prev.findIndex((t) => t.id === dragged.id)
+        const toIdx = prev.findIndex((t) => t.id === targetTabId)
+        if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev
+        const next = [...prev]
+        const [moved] = next.splice(fromIdx, 1)
+        next.splice(toIdx, 0, moved)
+        return next
+      })
+    }
+  }
+
+  const handleTabBarDrop = (event: React.DragEvent) => {
+    setDockDropHighlight(false)
+    const raw = event.dataTransfer.getData(TAB_DND_MIME)
+    if (!raw) return
+    event.preventDefault()
+    try {
+      const payload = JSON.parse(raw) as { sourceWindowId: string; tab: EditorTab }
+      if (!payload?.tab || payload.sourceWindowId === windowIdRef.current) return
+      setEditorTabs((prev) => (prev.some((t) => t.id === payload.tab.id) ? prev : [...prev, payload.tab]))
+      setActiveEditorTabID(payload.tab.id)
+      if (typeof BroadcastChannel !== "undefined") {
+        const ch = new BroadcastChannel(TAB_CHANNEL_NAME)
+        ch.postMessage({
+          type: "tab-transferred",
+          sourceWindowId: payload.sourceWindowId,
+          tabId: payload.tab.id,
+        })
+        ch.close()
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleTabDragEnd = (event: React.DragEvent, tab: EditorTab) => {
+    draggedTabRef.current = null
+    setDraggingTabId(null)
+    setDockDropHighlight(false)
+    if (event.dataTransfer.dropEffect !== "none") return
+    const barRect = tabBarRef.current?.getBoundingClientRect()
+    const outsideBar =
+      !barRect ||
+      event.clientY > barRect.bottom + 36 ||
+      event.clientY < barRect.top - 36 ||
+      event.clientX < 0 ||
+      event.clientY < 0 ||
+      event.clientX > window.innerWidth ||
+      event.clientY > window.innerHeight
+    if (outsideBar) {
+      detachTabToWindow(tab, event.screenX, event.screenY)
+    }
+  }
+
+  const runDesktopWindowControl = (action: "minimize" | "toggle-maximize" | "close") => {
+    const bridge = (window as unknown as {
+      veloceDesktop?: { windowControl?: (a: string) => Promise<unknown> }
+    }).veloceDesktop
+    void bridge?.windowControl?.(action)
+  }
+
   const closeEditorTab = (tabId: string) => {
     setEditorTabs((prev) => {
       const idx = prev.findIndex((tab) => tab.id === tabId)
@@ -746,6 +957,12 @@ function WorkbenchFramework() {
       } else if (mod && !event.altKey && !event.shiftKey && key === "j") {
         event.preventDefault()
         window.dispatchEvent(new CustomEvent("veloce:bottombar-toggle"))
+      } else if (mod && !event.altKey && !event.shiftKey && key === ",") {
+        event.preventDefault()
+        openSettingsTab()
+      } else if (mod && !event.altKey && !event.shiftKey && key === "n" && homePath) {
+        event.preventDefault()
+        openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新对话" : "New Chat")
       }
     }
     const onToggleLeft = () => setSidebarOpen((v) => !v)
@@ -804,7 +1021,8 @@ function WorkbenchFramework() {
 
   return (
     <div className={cn("flex flex-col overflow-hidden", isDesktop ? "desktop-acrylic-window" : "bg-background", viewportHeightClass)}>
-      {/* Persistent full-width Top Bar */}
+      {/* Persistent full-width Top Bar (hidden in detached windows) */}
+      {!isDetachedWindow && (
       <div className={cn("z-30 w-full shrink-0 border-b border-border", !layoutPrefs.showMenuBar && "[&_nav]:hidden")}>
       <DashboardSlot
         name="frame.topbar"
@@ -868,9 +1086,11 @@ function WorkbenchFramework() {
         }}
       />
       </div>
+      )}
 
       {/* Persistent Workbench Middle Row */}
       <div className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", layoutPrefs.primarySidebarSide === "right" && "flex-row-reverse")}>
+        {!isDetachedWindow && (
         <WorkbenchSidebar
           open={sidebarOpen}
           setOpen={setSidebarOpen}
@@ -883,20 +1103,40 @@ function WorkbenchFramework() {
           hasSettings={hasSettings}
           homePath={homePath}
         />
+        )}
 
         <div data-slot="sidebar-inset" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* VS Code Editor Tab Bar */}
-          <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b border-border bg-sidebar/60 select-none" role="tablist">
+          <div
+            ref={tabBarRef}
+            onDragOver={(e) => handleTabDragOver(e)}
+            onDragLeave={() => setDockDropHighlight(false)}
+            onDrop={handleTabBarDrop}
+            className={cn(
+              "flex h-9 shrink-0 items-center border-b border-border bg-sidebar/60 select-none transition-colors",
+              isDetachedWindow && isDesktop && "[-webkit-app-region:drag]",
+              dockDropHighlight && "bg-primary/15 ring-1 ring-inset ring-primary/50",
+            )}
+            role="tablist"
+          >
+            <div className={cn("flex h-full min-w-0 flex-1 items-center overflow-x-auto", isDetachedWindow && isDesktop && "[-webkit-app-region:no-drag]")}>
             {editorTabs.map((tab) => {
               const isActive = activeEditorTabID === tab.id
+              const isBeingDragged = draggingTabId === tab.id
               return (
                 <div
                   key={tab.id}
+                  data-tab-id={tab.id}
+                  draggable
+                  onDragStart={(e) => handleTabDragStart(e, tab)}
+                  onDragOver={(e) => handleTabDragOver(e, tab.id)}
+                  onDragEnd={(e) => handleTabDragEnd(e, tab)}
                   className={cn(
-                    "group relative flex h-9 shrink-0 items-center gap-1.5 border-r border-border/60 pl-3 pr-2 text-xs transition-colors",
+                    "group relative flex h-9 shrink-0 cursor-grab items-center gap-1.5 border-r border-border/60 pl-3 pr-2 text-xs transition-colors active:cursor-grabbing",
                     isActive
                       ? "bg-background font-medium text-foreground before:absolute before:inset-x-0 before:top-0 before:h-[2px] before:bg-primary"
                       : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                    isBeingDragged && "opacity-40",
                   )}
                 >
                   <button type="button" role="tab" aria-selected={isActive} onClick={() => selectEditorTab(tab)} className="max-w-[160px] truncate">
@@ -907,7 +1147,11 @@ function WorkbenchFramework() {
                     aria-label={language === "zh" ? "关闭标签页" : "Close tab"}
                     onClick={(e) => {
                       e.stopPropagation()
-                      closeEditorTab(tab.id)
+                      if (isDetachedWindow) {
+                        removeTabLocal(tab.id)
+                      } else {
+                        closeEditorTab(tab.id)
+                      }
                     }}
                     className={cn("rounded p-0.5 transition-opacity hover:bg-muted", isActive ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-75 hover:!opacity-100")}
                   >
@@ -916,7 +1160,7 @@ function WorkbenchFramework() {
                 </div>
               )
             })}
-            {homePath && (
+            {!isDetachedWindow && homePath && (
               <button
                 type="button"
                 onClick={() => openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")}
@@ -926,6 +1170,51 @@ function WorkbenchFramework() {
               >
                 <Plus size={14} />
               </button>
+            )}
+            </div>
+            {isDetachedWindow && (
+              <div className={cn("flex h-full shrink-0 items-center", isDesktop && "[-webkit-app-region:no-drag]")}>
+                {activeTab && (
+                  <button
+                    type="button"
+                    onClick={() => dockTabToMain(activeTab)}
+                    title={language === "zh" ? "停靠回主窗口" : "Dock back to main window"}
+                    aria-label={language === "zh" ? "停靠回主窗口" : "Dock back to main window"}
+                    className="flex h-7 items-center gap-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  >
+                    <PanelTop size={13} />
+                    <span className="hidden sm:inline">{language === "zh" ? "回到主窗口" : "Dock"}</span>
+                  </button>
+                )}
+                {isDesktop && (
+                  <div className="ml-1 flex h-full items-stretch border-l border-border/60">
+                    <button
+                      type="button"
+                      onClick={() => runDesktopWindowControl("minimize")}
+                      aria-label={language === "zh" ? "最小化" : "Minimize"}
+                      className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <span className="h-[1px] w-3 bg-current" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => runDesktopWindowControl("toggle-maximize")}
+                      aria-label={language === "zh" ? "最大化" : "Maximize"}
+                      className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <Maximize size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => runDesktopWindowControl("close")}
+                      aria-label={language === "zh" ? "关闭" : "Close"}
+                      className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -950,7 +1239,7 @@ function WorkbenchFramework() {
               const isTabHome = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
               if (isTabHome) return null
               const page = pageForPath("chat", cleanPath)
-              const Comp = page?.component
+              const Comp = page?.component as React.ComponentType<{ tabPath?: string; tabId?: string }> | undefined
               if (!Comp) return null
               const isTabFull = page?.layout === "full"
               return (
@@ -962,7 +1251,7 @@ function WorkbenchFramework() {
                     !isTabActive && "hidden",
                   )}
                 >
-                  <Comp />
+                  <Comp tabPath={tab.path} tabId={tab.id} />
                 </div>
               )
             })}
@@ -975,8 +1264,8 @@ function WorkbenchFramework() {
         </div>
       </div>
 
-      {/* Persistent full-width Status Bar */}
-      {layoutPrefs.showStatusBar && (
+      {/* Persistent full-width Status Bar (hidden in detached windows) */}
+      {!isDetachedWindow && layoutPrefs.showStatusBar && (
         <DashboardSlot name="frame.statusbar" className="w-full shrink-0" data={{ pathname: activeTabPath }} />
       )}
 

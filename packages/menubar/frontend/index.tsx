@@ -155,6 +155,7 @@ function MenuBar() {
                   labelZh: "新建标签页",
                   group: "1_new",
                   order: 10,
+                  shortcut: "Ctrl+N",
                   action: { kind: "open-tab", path: `${homePath}?new_session=1`, title: zh ? "新对话" : "New Chat" } as MenuBarAction,
                 },
               ]
@@ -165,6 +166,7 @@ function MenuBar() {
             labelZh: "首选项 / 设置",
             group: "2_prefs",
             order: 20,
+            shortcut: "Ctrl+,",
             action: { kind: "event", name: "veloce:framework-open-settings" },
           },
           {
@@ -173,6 +175,7 @@ function MenuBar() {
             labelZh: "重新加载窗口",
             group: "3_window",
             order: 90,
+            shortcut: "Ctrl+R",
             action: { kind: "command", commandId: "app.reload" },
           },
         ],
@@ -198,6 +201,7 @@ function MenuBar() {
             labelZh: "切换主侧边栏",
             group: "2_layout",
             order: 20,
+            shortcut: "Ctrl+B",
             action: { kind: "event", name: "veloce:framework-toggle-left-sidebar" },
           },
           {
@@ -206,6 +210,7 @@ function MenuBar() {
             labelZh: "切换辅助侧边栏",
             group: "2_layout",
             order: 30,
+            shortcut: "Ctrl+Alt+B",
             action: { kind: "command", commandId: "sidebar.toggle" },
           },
           {
@@ -214,6 +219,7 @@ function MenuBar() {
             labelZh: "切换底栏面板",
             group: "2_layout",
             order: 40,
+            shortcut: "Ctrl+J",
             action: { kind: "event", name: "veloce:bottombar-toggle" },
           },
         ],

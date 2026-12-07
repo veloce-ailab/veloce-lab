@@ -111,7 +111,14 @@ function openDiffInEditorTab(entry: GitDiffEntry) {
   window.dispatchEvent(new CustomEvent("veloce:git-open-diff", { detail: { key } }))
 }
 
-function readActiveDiffKey(): string {
+function readActiveDiffKey(tabPath?: string): string {
+  if (tabPath) {
+    const queryIdx = tabPath.indexOf("?")
+    if (queryIdx >= 0) {
+      const key = new URLSearchParams(tabPath.slice(queryIdx + 1)).get("key")
+      if (key) return key
+    }
+  }
   if (typeof window === "undefined") return ""
   try {
     const activeId = window.sessionStorage.getItem("veloce-framework-active-tab") || ""
@@ -127,11 +134,11 @@ function readActiveDiffKey(): string {
   }
 }
 
-function GitDiffEditorPage() {
+function GitDiffEditorPage({ tabPath }: { tabPath?: string } = {}) {
   const { language } = useI18n()
   const { resolvedTheme } = useTheme()
   const zh = language === "zh"
-  const [diffKey, setDiffKey] = useState<string>(() => readActiveDiffKey())
+  const [diffKey, setDiffKey] = useState<string>(() => readActiveDiffKey(tabPath))
 
   useEffect(() => {
     const sync = () => {

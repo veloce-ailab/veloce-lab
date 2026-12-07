@@ -51,7 +51,22 @@ interface EditorTarget {
   filePath: string
 }
 
-function readTargetFromActiveTab(): EditorTarget | null {
+function parseTargetFromPath(rawPath: string): EditorTarget | null {
+  const queryIdx = rawPath.indexOf("?")
+  if (queryIdx < 0) return null
+  const params = new URLSearchParams(rawPath.slice(queryIdx + 1))
+  const deviceId = params.get("device_id") || ""
+  const workspacePath = params.get("workspace_path") || ""
+  const filePath = params.get("path") || ""
+  if (!deviceId || !workspacePath || !filePath) return null
+  return { deviceId, workspacePath, filePath }
+}
+
+function readTargetFromActiveTab(tabPath?: string): EditorTarget | null {
+  if (tabPath) {
+    const parsed = parseTargetFromPath(tabPath)
+    if (parsed) return parsed
+  }
   if (typeof window === "undefined") return null
   try {
     const activeId = window.sessionStorage.getItem("veloce-framework-active-tab") || ""
@@ -59,26 +74,23 @@ function readTargetFromActiveTab(): EditorTarget | null {
     const tabs: Array<{ id: string; path: string }> = rawTabs ? JSON.parse(rawTabs) : []
     const activeTab = tabs.find((t) => t.id === activeId)
     const rawPath = activeTab?.path || `${window.location.pathname}${window.location.search}`
-    const queryIdx = rawPath.indexOf("?")
-    if (queryIdx < 0) return null
-    const params = new URLSearchParams(rawPath.slice(queryIdx + 1))
-    const deviceId = params.get("device_id") || ""
-    const workspacePath = params.get("workspace_path") || ""
-    const filePath = params.get("path") || ""
-    if (!deviceId || !workspacePath || !filePath) return null
-    return { deviceId, workspacePath, filePath }
+    return parseTargetFromPath(rawPath)
   } catch {
     return null
   }
 }
 
-export default function FileEditorPage() {
+function draftStorageKey(t: EditorTarget): string {
+  return `veloce-editor-draft:${t.deviceId}:${t.workspacePath}:${t.filePath}`
+}
+
+export default function FileEditorPage({ tabPath }: { tabPath?: string } = {}) {
   const { language } = useI18n()
   const { resolvedTheme } = useTheme()
   const { success, error } = useToast()
   const zh = language === "zh"
 
-  const [target, setTarget] = useState<EditorTarget | null>(() => readTargetFromActiveTab())
+  const [target, setTarget] = useState<EditorTarget | null>(() => readTargetFromActiveTab(tabPath))
   const [content, setContent] = useState("")
   const [dirty, setDirty] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -104,14 +116,33 @@ export default function FileEditorPage() {
   // Lock target on initial mount (each editor tab now stays mounted independently)
   useEffect(() => {
     if (target) return
-    const next = readTargetFromActiveTab()
+    const next = readTargetFromActiveTab(tabPath)
     if (next) setTarget(next)
-  }, [target])
+  }, [target, tabPath])
 
-  const loadFile = async (t: EditorTarget) => {
+  const loadFile = async (t: EditorTarget, ignoreDraft = false) => {
     setLoading(true)
     setLoadError("")
     try {
+      if (ignoreDraft) {
+        try {
+          window.localStorage.removeItem(draftStorageKey(t))
+        } catch {
+          // ignore
+        }
+      } else {
+        try {
+          const savedDraft = window.localStorage.getItem(draftStorageKey(t))
+          if (savedDraft !== null) {
+            setContent(savedDraft)
+            setDirty(true)
+            setLoading(false)
+            return
+          }
+        } catch {
+          // ignore
+        }
+      }
       const res = (
         await api.get("/explorer/read", {
           params: {
@@ -147,6 +178,11 @@ export default function FileEditorPage() {
         path: target.filePath,
         content,
       })
+      try {
+        window.localStorage.removeItem(draftStorageKey(target))
+      } catch {
+        // ignore
+      }
       setDirty(false)
       success(zh ? "文件已保存" : "File saved")
     } catch (cause) {
@@ -193,7 +229,7 @@ export default function FileEditorPage() {
             size="icon"
             className="h-6 w-6"
             disabled={loading}
-            onClick={() => void loadFile(target)}
+            onClick={() => void loadFile(target, true)}
             title={zh ? "重新加载文件" : "Reload file"}
           >
             <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
@@ -244,8 +280,16 @@ export default function FileEditorPage() {
               applyGlobalMonacoTheme(resolvedTheme === "dark")
             }}
             onChange={(value) => {
-              setContent(value ?? "")
+              const nextVal = value ?? ""
+              setContent(nextVal)
               setDirty(true)
+              if (target) {
+                try {
+                  window.localStorage.setItem(draftStorageKey(target), nextVal)
+                } catch {
+                  // ignore
+                }
+              }
             }}
             onMount={(instance) => {
               editorRef.current = instance
