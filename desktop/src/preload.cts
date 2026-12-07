@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld("veloceDesktop", {
   notifyConnectorApproval: (input: { id: string; taskID: string; title: string; body: string; approveLabel: string; rejectLabel: string }) => ipcRenderer.invoke("desktop:notify-connector-approval", input) as Promise<{ ok: boolean; duplicate?: boolean }>,
   dismissConnectorApproval: (taskID: string) => ipcRenderer.invoke("desktop:dismiss-connector-approval", taskID) as Promise<{ ok: boolean }>,
   runDesktopMenuAction: (action: "new-window" | "quit" | "close-window" | "copy" | "paste" | "cut" | "delete" | "undo" | "redo") => ipcRenderer.invoke("desktop:menu-action", action) as Promise<{ ok: boolean }>,
+  windowControl: (action: "minimize" | "toggle-maximize" | "close") => ipcRenderer.invoke("desktop:window-control", action) as Promise<{ ok: boolean; maximized?: boolean }>,
   openDesktopLink: (target: "official-site" | "github") => ipcRenderer.invoke("desktop:open-link", target) as Promise<{ ok: boolean }>,
   openExternalURL: (url: string) => ipcRenderer.invoke("desktop:open-external-url", url) as Promise<{ ok: boolean }>,
   setTitleBarTheme: (theme: "light" | "dark") => ipcRenderer.invoke("desktop:set-titlebar-theme", theme) as Promise<{ ok: boolean }>,

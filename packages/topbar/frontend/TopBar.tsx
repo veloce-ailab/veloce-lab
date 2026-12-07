@@ -1,4 +1,4 @@
-import { UserCircle } from "lucide-react"
+import { Minus, Square, UserCircle, X } from "lucide-react"
 import { Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import type { ComponentType, ReactNode } from "react"
@@ -69,13 +69,22 @@ export default function TopBar({ frame, leading, center, actions }: TopBarProps)
   const avatarClass =
     "flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted text-sm font-semibold text-foreground hover:bg-accent"
 
+  const desktop = isDesktopTarget()
+  const runWindowControl = (action: "minimize" | "toggle-maximize" | "close") => {
+    const bridge = (window as unknown as {
+      veloceDesktop?: { windowControl?: (a: string) => Promise<unknown> }
+    }).veloceDesktop
+    void bridge?.windowControl?.(action)
+  }
+
   return (
     <header
       className={cn(
-        "pwa-titlebar relative z-30 flex h-9 shrink-0 items-center justify-between border-b border-border/80 bg-background px-3 sm:px-4",
+        "pwa-titlebar relative z-30 flex h-9 shrink-0 items-center justify-between border-b border-border/80 bg-background pl-3 select-none",
+        desktop ? "pr-0 [-webkit-app-region:drag]" : "pr-3 sm:px-4",
       )}
     >
-      <div className="relative z-10 flex min-w-0 items-center gap-2">
+      <div className={cn("relative z-10 flex min-w-0 items-center gap-2", desktop && "[-webkit-app-region:no-drag]")}>
         {leading}
         <DashboardSlot name="header.brand.after" />
         {frame !== "framework" && (
@@ -86,10 +95,10 @@ export default function TopBar({ frame, leading, center, actions }: TopBarProps)
       </div>
       {center && (
         <div className="pointer-events-none absolute inset-x-0 flex items-center justify-center px-4">
-          <div className="pointer-events-auto max-w-full">{center}</div>
+          <div className={cn("pointer-events-auto max-w-full", desktop && "[-webkit-app-region:no-drag]")}>{center}</div>
         </div>
       )}
-      <div className="pwa-titlebar-actions relative z-10 flex min-w-0 items-center gap-1.5 sm:gap-2">
+      <div className={cn("pwa-titlebar-actions relative z-10 flex h-full min-w-0 items-center gap-1.5 sm:gap-2", desktop && "[-webkit-app-region:no-drag]")}>
         <DashboardSlot name="header.nav" />
         {publicSettings.top_nav_enabled && topNavItems.length > 0 && (
           <div className="hidden min-w-0 items-center gap-4 text-sm text-muted-foreground lg:flex">
@@ -121,6 +130,37 @@ export default function TopBar({ frame, leading, center, actions }: TopBarProps)
               </span>
             )}
           </>
+        )}
+        {desktop && (
+          <div className="ml-1 flex h-full items-stretch border-l border-border/60">
+            <button
+              type="button"
+              onClick={() => runWindowControl("minimize")}
+              aria-label="Minimize"
+              title="Minimize"
+              className="flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => runWindowControl("toggle-maximize")}
+              aria-label="Maximize"
+              title="Maximize"
+              className="flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Square size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => runWindowControl("close")}
+              aria-label="Close"
+              title="Close"
+              className="flex h-full w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+            >
+              <X size={14} />
+            </button>
+          </div>
         )}
       </div>
     </header>

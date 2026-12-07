@@ -261,14 +261,6 @@ function DesktopTitleBar({ overlay }: { overlay: boolean }) {
   }, [bridge])
 
   useEffect(() => {
-    let cancelled = false
-    return () => {
-      cancelled = true
-      unsubscribe?.()
-    }
-  }, [bridge])
-
-  useEffect(() => {
     if (!isSettingsOpen) return
     let cancelled = false
     void bridge?.getDesktopSettings().then((settings) => {

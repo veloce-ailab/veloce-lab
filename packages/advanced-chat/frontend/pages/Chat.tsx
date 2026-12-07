@@ -25,7 +25,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom"
 import { Activity, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, BookOpen, Bot, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Cloud, Coins, Copy, Eraser, Ellipsis, FileDiff, FileText, Folder, FolderOpen, GitBranch, Globe, HardDrive, List, ListFilter, ListTodo, Loader2, MessageCircleQuestion, MessageSquarePlus, Monitor, Paperclip, Pencil, Plus, Quote, RefreshCw, RotateCcw, Search, Send, Server, Settings, Shield, ShieldCheck, SlidersHorizontal, Sparkles, TerminalSquare, Trash2, TriangleAlert, Upload, User, Wrench, X } from "lucide-react"
 import { api, apiURL, getAuthToken, isDesktopTarget } from "@/lib/api"
 import { composerCommands, subscribeComposerCommands, type DashboardComposerCommand } from "@velocelab/dashboard/frontend"
-import { ChatSetupGuide } from "@/components/onboarding/SetupGuides"
 import { useI18n, type TranslationKey } from "@/lib/i18n"
 import type { PublicSettings } from "@/lib/public-settings"
 import { withPublicSettingsDefaults } from "@/lib/public-settings"
@@ -4488,7 +4487,6 @@ export default function Chat() {
   }, [isAdvanced, currentSession?.id, currentSession?.title])
   const chatHeaderToolbar = (
     <div className="flex items-center gap-1">
-      {isAdvanced && <ChatSetupGuide />}
       {isAdvanced && canOpenWorkspaceInVSCode && (
         <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => void openCurrentWorkspaceInVSCode()} aria-label={workspaceEditorCopy.openInVSCode} title={workspaceEditorCopy.openInVSCode}>
           <VSCodeIcon size={17} />

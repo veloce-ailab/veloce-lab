@@ -421,9 +421,6 @@ function stopBuiltinServer() {
  * else is the built-in one, which is the only origin the bridge trusts.
  */
 function trustedServerURL() {
-  if (desktopSettings.developerMode && /^https?:\/\//i.test(desktopSettings.serverURL)) {
-    return desktopSettings.serverURL.replace(/\/+$/, "")
-  }
   return builtinServerStatus.serverURL || `http://127.0.0.1:${preferredServerPort}`
 }
 
@@ -504,10 +501,8 @@ function createWindow() {
     minHeight: 640,
     title: desktopDisplayName,
     icon: iconPath,
+    frame: false,
     ...(process.platform === "win32" ? { backgroundMaterial: "acrylic" as const } : {}),
-    ...(titleBarOverlaySupported
-      ? { titleBarStyle: "hidden" as const, titleBarOverlay: titleBarOverlayOptions() }
-      : {}),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -695,6 +690,20 @@ function setupIPC() {
   handle("desktop:notify-task-complete", (event, input: unknown) => showDesktopTaskNotification(event.sender, input))
   handle("desktop:notify-connector-approval", (event, input: unknown) => showDesktopApprovalNotification(event.sender, input))
   handle("desktop:dismiss-connector-approval", (_event, taskID: unknown) => ({ ok: dismissDesktopApprovalNotification(typeof taskID === "string" ? taskID : "") }))
+  handle("desktop:window-control", (event, action: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    if (!win || win.isDestroyed()) return { ok: false }
+    if (action === "minimize") {
+      win.minimize()
+    } else if (action === "toggle-maximize") {
+      if (win.isMaximized()) win.unmaximize()
+      else win.maximize()
+    } else if (action === "close") {
+      win.close()
+    }
+    return { ok: true, maximized: win.isMaximized() }
+  })
+
   handle("desktop:menu-action", (event, action: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)
     if (action === "new-window") {
@@ -1287,10 +1296,7 @@ if (gotSingleInstanceLock) {
     updateBuiltinServerStatus({ enabled: builtinServerEnabled })
     createTray()
     createWindow()
-    if (desktopSettings.developerMode && desktopSettings.serverURL) {
-      serverReady = true
-      loadAppInWindows(desktopSettings.serverURL.replace(/\/+$/, ""))
-    } else if (builtinServerEnabled) {
+    if (builtinServerEnabled) {
       void ensureBuiltinServerRunning()
     }
     app.on("activate", showMainWindow)

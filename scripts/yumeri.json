@@ -101,10 +101,6 @@
       "module": "@velocelab/market",
       "config": {}
     },
-    "@velocelab/guide": {
-      "module": "@velocelab/guide",
-      "config": {}
-    },
     "@velocelab/community": {
       "module": "@velocelab/community",
       "config": {}

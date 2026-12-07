@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
   BrowserRouter,
+  HashRouter,
   Route,
   Routes,
 } from "react-router-dom";
@@ -78,8 +79,10 @@ function App() {
           <I18nProvider translations={translations}>
             <ToastProvider>
                 <DashboardSlot name="app.before" />
-                {isDesktop ? <DesktopShell /> : (
-                  <BrowserRouter>
+                {isDesktop && !rootFrame ? <DesktopShell /> : (() => {
+                  const RouterComponent = isDesktop ? HashRouter : BrowserRouter;
+                  return (
+                  <RouterComponent>
                     {extensionsReady ? (
                       <Routes>
                         {rootFrame ? (
@@ -107,8 +110,9 @@ function App() {
                         )}
                       </Routes>
                     ) : null}
-                  </BrowserRouter>
-                )}
+                  </RouterComponent>
+                  );
+                })()}
                 <DashboardSlot name="app.after" />
             </ToastProvider>
           </I18nProvider>

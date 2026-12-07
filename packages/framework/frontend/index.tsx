@@ -528,7 +528,7 @@ function WorkbenchFramework() {
   const isDesktop = isDesktopTarget()
   const homePath = frameHome("chat", "")
   const hasSettings = navSections("settings").length > 0
-  const viewportHeightClass = isDesktop ? "h-full" : "h-dvh"
+  const viewportHeightClass = "h-dvh"
 
   const [editorTabs, setEditorTabs] = useState<EditorTab[]>(() => {
     const stored = readStoredTabs()
