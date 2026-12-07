@@ -1,6 +1,9 @@
 import {
   ArrowLeft,
+  Download,
   ExternalLink,
+  PackageMinus,
+  Power,
   Puzzle,
   RefreshCw,
   Search,
@@ -8,8 +11,26 @@ import {
   Button,
   Card,
   CardContent,
-  CardHeader,
-  CardTitle,
+  BadgeCheck,
+  BookOpen,
+  Brain,
+  Ellipsis,
+  Folder,
+  Gauge,
+  GitBranch,
+  GitCommitVertical,
+  Globe,
+  KeyRound,
+  Laptop,
+  MessageCircleQuestion,
+  Server,
+  Shield,
+  Terminal,
+  Trash2,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   Input,
   PageTitleSlot,
   ResizableSidebar,
@@ -21,18 +42,54 @@ import {
   Skeleton,
   api,
   cn,
+  useEffect,
   useI18n,
   useQuery,
   useMutation,
   useQueryClient,
   useConfirmDialog,
   useSearchParams,
+  useState,
 } from "@velocelab/dashboard/frontend";
-import { categories, type RegistryIndex, type RegistryPackage } from "../src/types";
+import { categories, isInstanceAction, type PackageAction, type RegistryIndex, type RegistryPackage } from "../src/types";
 import { displayDate, filterPackages, localizedText, safeLink } from "./model";
 
 type RequestError = Error & { response?: { status?: number; data?: { error?: string } } };
-type PackageAction = "download" | "update" | "uninstall";
+type ActionRequest = { name: string; action: PackageAction; instanceId?: string };
+
+function RestartNotice() {
+  const { t } = useI18n();
+  const [timedOut, setTimedOut] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const deadline = Date.now() + 60_000;
+    async function checkDashboard() {
+      try {
+        const { data } = await api.get("/dashboard/manifest", {
+          params: { _: Date.now() }, signal: controller.signal, timeout: 3_000,
+        });
+        // An offline PWA or reverse proxy can return an HTML shell with HTTP 200.
+        if (!controller.signal.aborted && typeof data?.revision === "string" && Array.isArray(data.entries) && Array.isArray(data.assets)) {
+          window.location.reload();
+          return;
+        }
+      } catch { /* The worker can be unreachable while restarting. */ }
+      if (controller.signal.aborted) return;
+      if (Date.now() >= deadline) setTimedOut(true);
+      else timer = window.setTimeout(checkDashboard, 1_000);
+    }
+    // The previous worker schedules exit 500 ms after acknowledging the action.
+    let timer = window.setTimeout(checkDashboard, 1_500);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, []);
+  if (!timedOut) return null;
+  return (
+    <div role="status" className="space-y-2 text-sm">
+      <p>{t("market.restartTimeout")}</p>
+      <Button variant="outline" onClick={() => window.location.reload()}>{t("market.reload")}</Button>
+    </div>
+  );
+}
 
 function ErrorState({ title, detail, retry }: { title: string; detail?: string; retry?: () => void }) {
   const { t } = useI18n();
@@ -49,159 +106,170 @@ function ErrorState({ title, detail, retry }: { title: string; detail?: string; 
   );
 }
 
-function PackageDetail({ item, canManage, busy, onAction }: {
+const registryIcons = new Map(Object.entries({
+  server: Server, laptop: Laptop, terminal: Terminal, "message-circle-question": MessageCircleQuestion,
+  "git-commit-vertical": GitCommitVertical, "git-branch": GitBranch, folder: Folder, gauge: Gauge,
+  globe: Globe, "book-open": BookOpen, brain: Brain, shield: Shield, "key-round": KeyRound,
+}));
+
+function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onAction }: {
   item: RegistryPackage;
+  indexItem?: RegistryPackage;
   canManage: boolean;
+  canConfigure: boolean;
   busy: boolean;
-  onAction: (action: PackageAction, item: RegistryPackage) => void;
+  onAction: (action: PackageAction, item: RegistryPackage, instanceId?: string) => void;
 }) {
   const { t, language } = useI18n();
-  const published = displayDate(item.publishedAt, language);
+  const title = localizedText(item.title, language) || item.name;
+  const description = localizedText(item.description, language);
+  const Icon = registryIcons.get(item.icon ?? "");
+  const iconUrl = safeLink(item.icon);
+  const published = displayDate(item.publishedAt ?? (indexItem?.version === item.version ? indexItem.publishedAt : undefined), language);
+  const downloads = item.downloadsMonthly ?? indexItem?.downloadsMonthly;
   const links = ([
-    ["npm", item.npmUrl],
-    ["homepage", item.homepage],
-    ["repository", item.repository],
-  ] as const)
-    .map(([label, value]) => ({ label, href: safeLink(value) }))
-    .filter((link) => link.href);
-  const metadata = [
-    ["version", item.version],
-    ["category", t(`market.categories.${item.category}`)],
-    ["author", item.author],
-    ["license", item.license],
-    ["published", published],
-    ["downloads", item.downloadsMonthly?.toLocaleString(language)],
+    ["homepage", item.homepage], ["repository", item.repository], ["npm", item.npmUrl],
+  ] as const).map(([label, value]) => ({ label, href: safeLink(value) })).filter(link => link.href);
+  const facts = [
+    ["installedVersion", item.currentVersion],
+    ["releaseVersion", !item.localOnly && item.version !== item.currentVersion ? item.version : undefined],
+    ["category", !item.localOnly || item.category !== "other" ? t(`market.categories.${item.category}`) : undefined],
+    ["license", item.license], ["published", published], ["downloads", downloads?.toLocaleString(language)],
   ].filter(([, value]) => value);
   const peers = Object.entries(item.peerDependencies ?? {});
   const services = item.depend ?? [];
-  const hasDependencies = peers.length > 0 || services.length > 0;
+  const dependencies = item.installedDependencies ?? [];
+  const instances = item.instances ?? [];
+  const mainInstance = instances.length === 1 && instances[0].id === item.name ? instances[0] : undefined;
+  const otherDependents = item.requiredBy?.filter(name => !mainInstance?.requiredBy.includes(name)) ?? [];
+  const showInstances = instances.length > 0 && !mainInstance;
+  const showDependencies = peers.length > 0 || services.length > 0 || dependencies.length > 0;
+  const showDetails = facts.length > 0 || links.length > 0 || item.keywords.length > 0;
+  const canDelete = canConfigure && !!mainInstance;
+  const canUninstall = canManage && item.canUninstall;
+  const toggle = (instance: (typeof instances)[number], primary = false) => (
+    <Button size="sm" variant={primary ? "default" : "outline"}
+      disabled={busy || instance.requiredBy.length > 0 || (!instance.enabled && !item.installed)}
+      onClick={() => onAction(instance.enabled ? "disable" : "enable", item, instance.id)}>
+      <Power aria-hidden="true" data-icon="inline-start" />
+      {t(instance.enabled ? "market.disable" : "market.enable")}
+    </Button>
+  );
+  const requiredBy = (names: string[]) => names.length > 0 && (
+    <p className="market-detail-note">{t("market.requiredBy")} {names.join(", ")}</p>
+  );
 
   return (
-    <article className="market-detail-container space-y-5">
-      <header className="min-w-0 space-y-3">
-        <div>
-          <h1 className="flex flex-wrap items-center gap-2 text-3xl font-bold">
-            <span className="min-w-0 break-words">
-              {localizedText(item.title, language) || item.name}
-            </span>
+    <article className="market-detail-container">
+      <header className="market-detail-header">
+        {Icon && <span className="market-package-icon" aria-hidden="true"><Icon /></span>}
+        {iconUrl && <img key={iconUrl} className="market-package-icon" alt="" src={iconUrl} referrerPolicy="no-referrer"
+          onError={event => { event.currentTarget.hidden = true; }} />}
+        <div className="min-w-0 flex-1">
+          <h1 className="market-package-title">{title}</h1>
+          <div className="market-byline">
+            {item.author && <span>{item.author}</span>}
+            <span>{t(item.official ? "market.official" : "market.community")}</span>
+            {item.verified && <span className="market-verified"><BadgeCheck size={14} />{t("market.verified")}</span>}
+            {title !== item.name && <code>{item.name}</code>}
+          </div>
+          {description && <p className="market-summary">{description}</p>}
+          <div className="market-action-bar">
             <Badge variant="secondary">
-              {item.official ? t("market.official") : t("market.community")}
+              {t(mainInstance ? mainInstance.enabled ? "market.enabled" : "market.disabled" : item.installed ? "market.downloaded" : "market.notDownloaded")}
             </Badge>
-          </h1>
-          <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
-            {item.name}
-          </p>
-        </div>
-        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
-          {localizedText(item.description, language) || t("market.noDescription")}
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">
-            {item.installed ? `${t("market.downloaded")} · v${item.currentVersion}` : t("market.notDownloaded")}
-          </Badge>
-          {item.updateAvailable && <Badge>{t("market.updates")}</Badge>}
-        </div>
-        {item.builtin ? (
-          <p className="text-xs text-muted-foreground">{t("market.builtinHint")}</p>
-        ) : canManage && (
-          <div className="flex flex-wrap gap-2">
-            {!item.installed && !item.localOnly && (
-              <Button disabled={busy} onClick={() => onAction("download", item)}>{t("market.download")}</Button>
-            )}
-            {item.canUpdate && (
-              <Button disabled={busy} onClick={() => onAction("update", item)}>{t("market.update")}</Button>
-            )}
-            {item.canUninstall && (
-              <Button variant="destructive" disabled={busy} onClick={() => onAction("uninstall", item)}>{t("market.uninstall")}</Button>
-            )}
-            {item.installed && !item.canUninstall && (
-              <p className="text-xs text-muted-foreground">{t("market.transitiveHint")}</p>
-            )}
-          </div>
-        )}
-        {item.keywords.length > 0 && (
-          <div aria-label={t("market.keywords")} className="flex flex-wrap gap-2">
-            {item.keywords.map((keyword, index) => (
-              <Badge
-                variant="outline"
-                key={`${keyword}-${index}`}
-                className="h-auto max-w-full whitespace-normal break-all"
-              >
-                {keyword}
-              </Badge>
-            ))}
-          </div>
-        )}
-        {links.length > 0 && (
-          <div aria-label={t("market.links")} className="flex flex-wrap gap-2">
-            {links.map(({ label, href }) => (
-              <Button key={label} variant="outline" asChild>
-                <a href={href} target="_blank" rel="noopener noreferrer">
-                  {t(`market.${label}`)}
-                  <ExternalLink size={16} />
-                </a>
+            {mainInstance && !item.installed && <Badge variant="outline">{t("market.notDownloaded")}</Badge>}
+            {item.builtin && <Badge variant="outline" title={t("market.builtinHint")}>{t("market.builtin")}</Badge>}
+            {canConfigure && mainInstance && toggle(mainInstance, true)}
+            {canConfigure && item.installed && !instances.length && (
+              <Button size="sm" disabled={busy} onClick={() => onAction("enable", item)}>
+                <Power aria-hidden="true" data-icon="inline-start" />{t("market.enableDefault")}
               </Button>
-            ))}
+            )}
+            {canManage && !item.installed && !item.localOnly && !item.builtin && (
+              <Button size="sm" disabled={busy} onClick={() => onAction("download", item)}>
+                <Download aria-hidden="true" data-icon="inline-start" />{t("market.download")}
+              </Button>
+            )}
+            {item.updateAvailable && !item.builtin && (
+              canManage && item.canUpdate
+                ? <Button size="sm" disabled={busy} onClick={() => onAction("update", item)}>
+                    <RefreshCw aria-hidden="true" data-icon="inline-start" />{t("market.update")} · v{item.version}
+                  </Button>
+                : <Badge variant="outline">{t("market.updates")}</Badge>
+            )}
+            {(canDelete || canUninstall) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="icon-sm" variant="outline" disabled={busy} aria-label={t("market.moreActions")}><Ellipsis /></Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {canDelete && <DropdownMenuItem variant="destructive" disabled={mainInstance.requiredBy.length > 0}
+                    onSelect={() => onAction("delete", item, mainInstance.id)}><Trash2 aria-hidden="true" />{t("market.delete")}</DropdownMenuItem>}
+                  {canUninstall && <DropdownMenuItem variant="destructive" onSelect={() => onAction("uninstall", item)}>
+                    <PackageMinus aria-hidden="true" />{t("market.uninstall")}
+                  </DropdownMenuItem>}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+          {mainInstance && requiredBy(mainInstance.requiredBy)}
+          {canManage && !item.builtin && item.installed && !item.canUninstall && (!mainInstance?.requiredBy.length || otherDependents.length > 0) && (
+            <p className="market-detail-note">{t(otherDependents.length ? "market.uninstallRequiredBy" : "market.transitiveHint")} {otherDependents.join(", ")}</p>
+          )}
+          {!!item.updateConflicts?.length && <p className="market-detail-note">{t("market.incompatible")} {item.updateConflicts.join(", ")}</p>}
+        </div>
+      </header>
+      <PageTitleSlot />
+      <div className={cn("market-detail-body", (showInstances || showDependencies) && showDetails && "market-detail-columns")}>
+        {(showInstances || showDependencies) && (
+          <div className="market-detail-sections">
+            {showInstances && (
+              <section>
+                <h2>{t("market.instances")}</h2>
+                {instances.map(instance => (
+                  <div key={instance.id} className="market-instance">
+                    <div className="market-instance-row">
+                      <code>{instance.id}</code>
+                      <Badge variant="secondary">{t(instance.enabled ? "market.enabled" : "market.disabled")}</Badge>
+                      {canConfigure && <>
+                        {toggle(instance)}
+                        <Button size="sm" variant="ghost" disabled={busy || instance.requiredBy.length > 0}
+                          onClick={() => onAction("delete", item, instance.id)}>
+                          <Trash2 aria-hidden="true" data-icon="inline-start" />{t("market.delete")}
+                        </Button>
+                      </>}
+                    </div>
+                    {requiredBy(instance.requiredBy)}
+                  </div>
+                ))}
+              </section>
+            )}
+            {services.length > 0 && <section><h2>{t("market.services")}</h2>
+              <div className="market-tags">{services.map(service => <Badge key={service} variant="outline">{service}</Badge>)}</div>
+            </section>}
+            {peers.length > 0 && <section><h2>{t("market.dependencies")}</h2>
+              <dl className="market-facts">{peers.map(([name, range]) => <div key={name}><dt><code>{name}</code></dt><dd><code>{range}</code></dd></div>)}</dl>
+            </section>}
+            {dependencies.length > 0 && <section><h2>{t("market.installedDependencies")}</h2>
+              <ul className="market-dependency-list">{dependencies.map(name => <li key={name}><code>{name}</code></li>)}</ul>
+            </section>}
           </div>
         )}
-      </header>
-
-      <PageTitleSlot />
-
-      <div className={cn("grid min-w-0 items-start gap-4", hasDependencies && "market-detail-columns")}>
-        <Card className="min-w-0">
-          <CardHeader>
-            <CardTitle className="text-base">{t("market.details")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl className="space-y-3 text-sm">
-              {metadata.map(([key, value]) => (
-                <div key={key} className="market-metadata-row grid min-w-0 gap-3">
-                  <dt className="text-muted-foreground">{t(`market.${key}`)}</dt>
-                  <dd className="min-w-0 break-all">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          </CardContent>
-        </Card>
-        {hasDependencies && (
-          <Card className="min-w-0">
-            <CardHeader>
-              <CardTitle className="text-base">
-                {t(peers.length ? "market.dependencies" : "market.services")}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {peers.length > 0 && (
-                <dl className="space-y-3 text-sm">
-                  {peers.map(([name, version]) => (
-                    <div key={name} className="flex min-w-0 flex-wrap justify-between gap-x-4 gap-y-1">
-                      <dt className="min-w-0 break-all font-mono">{name}</dt>
-                      <dd className="min-w-0 break-all font-mono text-muted-foreground">{version}</dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-              {services.length > 0 && (
-                <div className="space-y-2">
-                  {peers.length > 0 && (
-                    <p className="text-sm text-muted-foreground">{t("market.services")}</p>
-                  )}
-                  <div className="flex flex-wrap gap-2">
-                    {services.map((name, index) => (
-                      <Badge
-                        key={`${name}-${index}`}
-                        variant="outline"
-                        className="h-auto max-w-full whitespace-normal break-all font-mono text-xs"
-                      >
-                        {name}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+        {showDetails && (
+          <aside className="market-detail-sections market-package-info">
+            {facts.length > 0 && <section><h2>{t("market.details")}</h2>
+              <dl className="market-facts">{facts.map(([key, value]) => <div key={key}><dt>{t(`market.${key}`)}</dt><dd>{value}</dd></div>)}</dl>
+            </section>}
+            {links.length > 0 && <section><h2>{t("market.links")}</h2>
+              <div className="market-links">{links.map(({ label, href }) => (
+                <a key={label} href={href} target="_blank" rel="noopener noreferrer">{t(`market.${label}`)}<ExternalLink size={13} /></a>
+              ))}</div>
+            </section>}
+            {item.keywords.length > 0 && <section><h2>{t("market.keywords")}</h2>
+              <div className="market-tags">{item.keywords.map((keyword, index) => <Badge key={index} variant="secondary">{keyword}</Badge>)}</div>
+            </section>}
+          </aside>
         )}
       </div>
     </article>
@@ -244,19 +312,19 @@ export default function Market() {
     retry: (count, error) => ![400, 404].includes(error.response?.status ?? 0) && count < 1,
   });
   const detailStatus = detail.error?.response?.status;
-  const operation = useMutation<{ restartRequired: boolean }, RequestError, { name: string; action: PackageAction }>({
+  const operation = useMutation<{ restartRequired: boolean }, RequestError, ActionRequest>({
     mutationFn: async (body) => (await api.post("/market/package/action", body, { timeout: 360_000 })).data,
     onError: () => { void client.invalidateQueries({ queryKey: ["market"] }); },
   });
-  const onAction = async (action: PackageAction, item: RegistryPackage) => {
+  const onAction = async (action: PackageAction, item: RegistryPackage, instanceId?: string) => {
     if (operation.isPending || operation.isSuccess) return;
     const accepted = await confirm({
-      title: `${t(`market.${action}`)} · ${item.name}`,
-      description: t(action === "uninstall" ? "market.uninstallConfirm" : "market.operationConfirm"),
+      title: `${t(`market.${action}`)} · ${instanceId ?? item.name}`,
+      description: t(action === "uninstall" || isInstanceAction(action) ? `market.${action}Confirm` : "market.operationConfirm"),
       confirmLabel: t(`market.${action}`),
-      destructive: action === "uninstall",
+      destructive: action === "uninstall" || action === "delete",
     });
-    if (accepted) operation.mutate({ action, name: item.name });
+    if (accepted) operation.mutate({ action, name: item.name, instanceId });
   };
   const listBody = (
     <aside className="flex h-full min-h-0 w-full flex-col border-r bg-card">
@@ -369,7 +437,13 @@ export default function Market() {
             <p>{t(list.data?.packages.length ? "market.emptyHint" : "market.registryEmpty")}</p>
           </div>
         ) : visible.map((item) => {
-          const packageBadge = `v${item.version} · ${item.official ? t("market.official") : t("market.community")}`;
+          const title = localizedText(item.title, language);
+          const source = t(item.official ? "market.official" : "market.community");
+          const packageBadge = item.localOnly && !item.currentVersion ? source : `v${item.version} · ${source}`;
+          const state = !item.installed ? "notDownloaded"
+            : item.instances?.some(instance => instance.enabled) ? "enabled"
+            : item.instances?.length ? "disabled" : "downloaded";
+          const stateLabel = t(`market.${state}`);
           return (
             <button
               key={item.name}
@@ -381,16 +455,20 @@ export default function Market() {
                 name === item.name ? "bg-primary text-primary-foreground" : "hover:bg-muted",
               )}
             >
+              <span role="img" aria-label={stateLabel} title={stateLabel} className={cn(
+                "h-2 w-2 shrink-0 rounded-full ring-1 ring-current",
+                state === "enabled" ? "bg-emerald-500" : state === "notDownloaded" ? "bg-muted-foreground/40" : "bg-amber-500",
+              )} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium">
-                  {localizedText(item.title, language) || item.name}
+                  {title || item.name}
                 </span>
-                <span className={cn(
+                {title && title !== item.name && <span className={cn(
                   "block truncate font-mono text-xs",
                   name === item.name ? "text-primary-foreground/70" : "text-muted-foreground",
                 )}>
                   {item.name}
-                </span>
+                </span>}
               </span>
               <Badge
                 variant="secondary"
@@ -440,7 +518,7 @@ export default function Market() {
             <p role="status" className="text-sm text-muted-foreground">{t("market.localFallback")}</p>
           )}
           {list.data && !list.data.canManage && (
-            <p className="text-sm text-muted-foreground">{t("market.readOnly")} {list.data.managementReason}</p>
+            <p className="text-sm text-muted-foreground">{list.data.canConfigure ? "" : t("market.readOnly")} {list.data.managementReason}</p>
           )}
           {operation.isPending && (
             <p role="status" className="text-sm">{t("market.operating")} {operation.variables.name}</p>
@@ -448,12 +526,7 @@ export default function Market() {
           {operation.isError && (
             <ErrorState title={t("market.operationFailed")} detail={`${operation.variables.name}: ${operation.error.response?.data?.error || t("market.operationUnknown")}`} />
           )}
-          {operation.isSuccess && (
-            <div role="status" className="space-y-2 text-sm">
-              <p>{t("market.restarting")}</p>
-              <Button variant="outline" onClick={() => window.location.reload()}>{t("market.reload")}</Button>
-            </div>
-          )}
+          {operation.isSuccess && operation.data.restartRequired && <RestartNotice />}
           <div className="lg:hidden">
             <Button variant="outline" className="gap-2" onClick={() => updateParam("package", "")}>
               <ArrowLeft size={16} />
@@ -478,7 +551,7 @@ export default function Market() {
               retry={detailStatus === 404 || detailStatus === 400 ? undefined : () => { void detail.refetch(); }}
             />
           ) : detail.data ? (
-            <PackageDetail item={detail.data} canManage={list.data?.canManage === true} busy={operation.isPending || operation.isSuccess} onAction={(action, item) => { void onAction(action, item); }} />
+            <PackageDetail item={detail.data} indexItem={list.data?.packages.find(item => item.name === name)} canManage={list.data?.canManage === true} canConfigure={list.data?.canConfigure === true} busy={operation.isPending || operation.isSuccess} onAction={onAction} />
           ) : null}
         </div>
       </section>

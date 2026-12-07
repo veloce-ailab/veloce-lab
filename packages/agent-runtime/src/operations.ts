@@ -283,6 +283,7 @@ export class ToolCallOperation extends Operation<ToolCallOperationInput, ToolCal
       try {
         const parsed = JSON.parse(output.result);
         if (parsed?.status === "pending_approval") return "pending_approval";
+        if (parsed?.status === "cancelled") return "cancelled";
         if (parsed?.status === "failed" || parsed?.status === "rejected") return "failed";
         if (["running", "queued", "approved"].includes(parsed?.status)) return "running";
       } catch {

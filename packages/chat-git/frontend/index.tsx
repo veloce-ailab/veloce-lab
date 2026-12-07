@@ -1049,7 +1049,7 @@ function GitStatusBarItem(props: Record<string, unknown>) {
         type="button"
         onClick={openGitTab}
         title={zh ? "打开源代码管理" : "Open Source Control"}
-        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-white/15"
+        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-current/15"
       >
         <GitBranch size={12} className="shrink-0" />
         <span>{zh ? "源代码管理" : "Source Control"}</span>
@@ -1068,7 +1068,7 @@ function GitStatusBarItem(props: Record<string, unknown>) {
         type="button"
         onClick={openGitTab}
         title={tooltip}
-        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-white/15"
+        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 font-mono text-[11px] leading-normal transition-colors hover:bg-current/15"
       >
         <GitBranch size={12} className="shrink-0" />
         <span>{gitData.current_branch}{dirty ? "*" : ""}</span>
@@ -1077,7 +1077,7 @@ function GitStatusBarItem(props: Record<string, unknown>) {
         type="button"
         onClick={openGitTab}
         title={tooltip}
-        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-1.5 font-mono text-[11px] leading-normal tabular-nums transition-colors hover:bg-white/15"
+        className="inline-flex h-[26px] cursor-pointer items-center gap-1 px-1.5 font-mono text-[11px] leading-normal tabular-nums transition-colors hover:bg-current/15"
       >
         <RefreshCw size={11} className={cn("shrink-0", statusQuery.isFetching && "animate-spin")} />
         <span>{gitData.behind}↓ {gitData.ahead}↑</span>

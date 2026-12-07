@@ -57,6 +57,7 @@ export interface DashboardDevServer {
   document(): Promise<string>;
   /** URL a source file is served from. */
   url(file: string): string;
+  notifyManifestChanged(): void;
   close(): Promise<void>;
 }
 
@@ -238,6 +239,9 @@ export async function startDashboardDevServer(options: DashboardDevServerOptions
         },
         url(file) {
           return sourceUrl(file);
+        },
+        notifyManifestChanged() {
+          instance.ws.send("veloce:dashboard-manifest", {});
         },
         async close() {
           releaseUpgrades();

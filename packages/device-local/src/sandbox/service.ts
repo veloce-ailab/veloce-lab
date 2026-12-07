@@ -10,10 +10,9 @@
 // container that ships bwrap without user namespaces used to mean "no sandbox at
 // all" — now it means Landlock takes over, and only when neither works is the
 // command refused.
-import { execFile } from "node:child_process";
+import { runCommandProcess, type ProcessOutcome } from "./process.js";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   confinedArgv,
   shellFor,
@@ -26,7 +25,6 @@ import { landlockLauncher } from "./landlock.js";
 import { defaultWritableRoots, sandboxLayout, sandboxTempRoot, type SandboxLayout } from "./layout.js";
 import { withSandboxHint } from "./refusal.js";
 
-const run = promisify(execFile);
 const PROBE_TIMEOUT_MS = 10_000;
 
 export interface SandboxRunRequest {
@@ -35,6 +33,7 @@ export interface SandboxRunRequest {
   /** Starting directory, resolved inside the workspace. */
   cwd?: string;
   command: string;
+  signal?: AbortSignal;
   windowsShell?: "cmd" | "pwsh";
   timeoutMs?: number;
   maxBufferBytes?: number;
@@ -76,57 +75,28 @@ export interface SandboxOptions {
   maxBufferBytes?: number;
 }
 
-interface Executed {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-  /** Set when the process could not be started at all. */
-  spawnError?: string;
-}
-
-async function execute(
+function execute(
   file: string,
   args: string[],
   cwd: string,
   timeoutMs: number,
   maxBufferBytes: number,
   temp: string,
-): Promise<Executed> {
-  try {
-    const { stdout, stderr } = await run(file, args, {
-      cwd,
-      env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp },
-      timeout: timeoutMs,
-      windowsHide: true,
-      maxBuffer: maxBufferBytes,
-    });
-    return { exitCode: 0, stdout, stderr, timedOut: false };
-  } catch (error) {
-    const failure = error as {
-      stdout?: string;
-      stderr?: string;
-      code?: number | string;
-      killed?: boolean;
-      syscall?: string;
-    };
-    return {
-      exitCode: typeof failure.code === "number" ? failure.code : 1,
-      stdout: String(failure.stdout ?? ""),
-      stderr: String(failure.stderr ?? ""),
-      timedOut: failure.killed === true && failure.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
-      spawnError: failure.syscall?.startsWith("spawn") && typeof failure.code === "string" ? failure.code : undefined,
-    };
-  }
+  signal?: AbortSignal,
+): Promise<ProcessOutcome> {
+  return runCommandProcess(file, args, {
+    cwd, timeoutMs, maxBuffer: maxBufferBytes, signal,
+    env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp },
+  });
 }
 
-async function executeConfined(info: SandboxBackendInfo, layout: SandboxLayout, shell: ShellInvocation, timeoutMs: number, limit: number): Promise<Executed> {
+async function executeConfined(info: SandboxBackendInfo, layout: SandboxLayout, shell: ShellInvocation, timeoutMs: number, limit: number, signal?: AbortSignal): Promise<ProcessOutcome> {
   const args = confinedArgv(info, layout, shell);
   if (info.backend === "appcontainer" && shell.file === "pwsh.exe") {
     // A cold download has its own deadline. The user's command has not started.
     const prepared = await execute(info.launcher, [
       "-sandbox-prepare-pwsh", layout.workspace, layout.tempDirectory, ...layout.writableRoots,
-    ], layout.tempDirectory, 10 * 60_000, 64 * 1024, layout.tempDirectory);
+    ], layout.tempDirectory, 10 * 60_000, 64 * 1024, layout.tempDirectory, signal);
     if (prepared.exitCode !== 0) {
       const reason = prepared.timedOut ? "runtime preparation timed out" : prepared.stderr || prepared.spawnError || prepared.exitCode;
       throw Error("Could not prepare PowerShell for AppContainer: " + reason);
@@ -135,17 +105,22 @@ async function executeConfined(info: SandboxBackendInfo, layout: SandboxLayout, 
     // Keep the prepared version for this command if the Store updates mid-run.
     if (preparedPackage) args.splice(3, 0, "--prepared-package", preparedPackage);
   }
-  const result = await execute(info.launcher, args, layout.cwd, timeoutMs, limit, layout.tempDirectory);
-  if (info.backend === "appcontainer" && !result.spawnError) {
-    const cleanup = await execute(
-      info.launcher, ["-sandbox-appcontainer-cleanup", ...args.slice(1)],
-      layout.tempDirectory, 120_000, 64 * 1024, layout.tempDirectory,
-    );
-    if (cleanup.exitCode !== 0) {
-      throw Error("Could not release AppContainer: " + (cleanup.stderr || cleanup.spawnError || cleanup.exitCode));
+  signal?.throwIfAborted();
+  let result: ProcessOutcome | undefined;
+  try {
+    result = await execute(info.launcher, args, layout.cwd, timeoutMs, limit, layout.tempDirectory, signal);
+    return result;
+  } finally {
+    if (info.backend === "appcontainer" && !result?.spawnError) {
+      const cleanup = await execute(
+        info.launcher, ["-sandbox-appcontainer-cleanup", ...args.slice(1)],
+        layout.tempDirectory, 120_000, 64 * 1024, layout.tempDirectory,
+      );
+      if (cleanup.exitCode !== 0) {
+        throw Error("Could not release AppContainer: " + (cleanup.stderr || cleanup.spawnError || cleanup.exitCode));
+      }
     }
   }
-  return result;
 }
 
 const firstLine = (value: string) => String(value ?? "").trim().split("\n")[0]?.trim() ?? "";
@@ -157,7 +132,7 @@ const firstLine = (value: string) => String(value ?? "").trim().split("\n")[0]?.
  */
 export function launcherFailure(
   info: SandboxBackendInfo,
-  executed: Executed,
+  executed: ProcessOutcome,
 ): string | undefined {
   if (executed.spawnError)
     return `${info.backend}: could not start ${info.launcher} (${executed.spawnError})`;
@@ -209,6 +184,7 @@ export class Sandbox implements SandboxService {
   async run(request: SandboxRunRequest): Promise<SandboxRunOutcome> {
     const command = String(request.command ?? "");
     if (!command.trim()) throw Error("command is required");
+    request.signal?.throwIfAborted();
     const temp = await this.createTemp("run-");
     try {
       return await this.runInTemp(request, command, temp);
@@ -248,7 +224,7 @@ export class Sandbox implements SandboxService {
     const maxBufferBytes = request.maxBufferBytes ?? this.maxBufferBytes;
     const failures = [...reasons];
     for (const info of usable) {
-      const executed = await executeConfined(info, layout, shell, timeoutMs, maxBufferBytes);
+      const executed = await executeConfined(info, layout, shell, timeoutMs, maxBufferBytes, request.signal);
       const failed = launcherFailure(info, executed);
       if (failed) {
         failures.push(failed);
@@ -259,7 +235,7 @@ export class Sandbox implements SandboxService {
     if (this.unsandboxed)
       return this.outcome(
         undefined,
-        await this.executeUnconfined(shell, layout, timeoutMs, maxBufferBytes),
+        await execute(shell.file, shell.args, layout.cwd, timeoutMs, maxBufferBytes, layout.tempDirectory, request.signal),
         command,
         layout.cwd,
       );
@@ -272,7 +248,7 @@ export class Sandbox implements SandboxService {
 
   private outcome(
     backend: SandboxBackend | undefined,
-    executed: Executed,
+    executed: ProcessOutcome,
     command: string,
     cwd: string,
   ): SandboxRunOutcome {
@@ -289,15 +265,6 @@ export class Sandbox implements SandboxService {
           : withSandboxHint(bounded, executed.exitCode, backend),
       timed_out: executed.timedOut,
     };
-  }
-
-  private executeUnconfined(
-    shell: ShellInvocation,
-    layout: SandboxLayout,
-    timeoutMs: number,
-    maxBufferBytes: number,
-  ): Promise<Executed> {
-    return execute(shell.file, shell.args, layout.cwd, timeoutMs, maxBufferBytes, layout.tempDirectory);
   }
 
   private resolve(): Promise<{ usable: SandboxBackendInfo[]; reasons: string[] }> {

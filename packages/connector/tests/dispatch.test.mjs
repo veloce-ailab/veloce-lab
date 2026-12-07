@@ -265,3 +265,25 @@ test("with no device to ask the seam still reports what it cannot serve", async 
     /No connector runtime serves the action "read_file"/,
   );
 });
+
+test("stopping one run cancels its approval and command, including a late success", async () => {
+  const { service, tasks } = await harness({ initialDevices: [{ id: "dev-1", user_id: 1, kind: "local", status: "online" }] });
+  const started = Promise.withResolvers();
+  service.registerType({
+    id: "local", label: { en: "Test", zh: "测试" },
+    async runTask(_task, _device, signal) {
+      started.resolve();
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      return { success: true };
+    },
+  });
+  const task = { device_id: "dev-1", action: "run_command", run_id: "run-a" };
+  await service.createTask(1, { ...task, requiresApproval: true });
+  await service.createTask(1, { ...task, run_id: "run-b", requiresApproval: true });
+  const command = service.createTask(1, task);
+  await started.promise;
+  await service.cancelRunTasks(1, "run-a");
+  assert.equal((await command).status, "cancelled");
+  assert.deepEqual(tasks.map((row) => row.status), ["cancelled", "pending_approval", "cancelled"]);
+  assert.ok(tasks[0].finished_at && tasks[2].finished_at);
+});

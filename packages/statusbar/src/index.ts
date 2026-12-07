@@ -44,9 +44,9 @@ export function apply(ctx: Context, pluginConfig: { accent?: "blue" | "surface" 
     statusbar: {
       config: {
         accent: {
-          zh: "状态栏配色风格（blue 为经典 VS Code 蓝色，surface 跟随主题背景）",
-          en: "Status bar accent style (blue for classic VS Code blue, surface to match theme)",
-          ja: "ステータスバーの配色スタイル（blue は VS Code ブルー、surface はテーマ連動）",
+          zh: "状态栏配色（blue 使用主题主色，surface 使用主题背景色）",
+          en: "Status bar color (blue uses the theme primary color, surface uses the theme surface)",
+          ja: "ステータスバーの配色（blue はテーマのメインカラー、surface はテーマの背景色）",
         },
       },
     },
