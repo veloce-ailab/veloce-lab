@@ -76,7 +76,7 @@ function executeAction(action: MenuBarAction, language: string) {
     return
   }
   if (action.kind === "event") {
-    window.dispatchEvent(new CustomEvent(action.name, { detail: action.detail }))
+    window.dispatchEvent(new CustomEvent(action.name, { detail: action.detail, cancelable: true }))
     return
   }
   if (action.kind === "url") {
@@ -195,6 +195,87 @@ function MenuBar() {
         ],
       },
       {
+        id: "edit",
+        label: "Edit",
+        labelZh: "编辑",
+        mnemonic: "E",
+        order: 15,
+        items: [
+          {
+            id: "edit.undo",
+            label: "Undo",
+            labelZh: "撤销",
+            group: "1_undo",
+            order: 10,
+            shortcut: "Ctrl+Z",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "undo" } },
+          },
+          {
+            id: "edit.redo",
+            label: "Redo",
+            labelZh: "重做",
+            group: "1_undo",
+            order: 20,
+            shortcut: "Ctrl+Y",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "redo" } },
+          },
+          {
+            id: "edit.cut",
+            label: "Cut",
+            labelZh: "剪切",
+            group: "2_clipboard",
+            order: 30,
+            shortcut: "Ctrl+X",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "cut" } },
+          },
+          {
+            id: "edit.copy",
+            label: "Copy",
+            labelZh: "复制",
+            group: "2_clipboard",
+            order: 40,
+            shortcut: "Ctrl+C",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "copy" } },
+          },
+          {
+            id: "edit.paste",
+            label: "Paste",
+            labelZh: "粘贴",
+            group: "2_clipboard",
+            order: 50,
+            shortcut: "Ctrl+V",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "paste" } },
+          },
+          {
+            id: "edit.select-all",
+            label: "Select All",
+            labelZh: "全选",
+            group: "3_select",
+            order: 60,
+            shortcut: "Ctrl+A",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "selectAll" } },
+          },
+          {
+            id: "edit.find",
+            label: "Find",
+            labelZh: "查找",
+            group: "4_find",
+            order: 70,
+            shortcut: "Ctrl+F",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "find" } },
+          },
+          {
+            id: "edit.replace",
+            label: "Replace",
+            labelZh: "替换",
+            group: "4_find",
+            order: 80,
+            shortcut: "Ctrl+H",
+            action: { kind: "event", name: "veloce:menubar-edit", detail: { command: "replace" } },
+          },
+        ],
+      },
+      {
         id: "view",
         label: "View",
         labelZh: "查看",
@@ -290,6 +371,45 @@ function MenuBar() {
       .sort((a, b) => (a.order ?? 50) - (b.order ?? 50))
   }, [remoteMenus, clientMenus, homePath, t, zh])
 
+  // Handle built-in Edit menu commands on the active element / clipboard
+  useEffect(() => {
+    const onEdit = async (event: Event) => {
+      if (event.defaultPrevented) return
+      const cmd = (event as CustomEvent<{ command?: string }>).detail?.command
+      if (!cmd) return
+      if (cmd === "paste") {
+        try {
+          const text = await navigator.clipboard.readText()
+          if (text && !document.execCommand("insertText", false, text)) {
+            const active = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null
+            if (active && typeof active.value === "string" && active.selectionStart !== null) {
+              const start = active.selectionStart
+              const end = active.selectionEnd ?? start
+              active.setRangeText(text, start, end, "end")
+              active.dispatchEvent(new Event("input", { bubbles: true }))
+            }
+          }
+        } catch {
+          document.execCommand("paste")
+        }
+        return
+      }
+      if (cmd === "copy" || cmd === "cut") {
+        const selected = window.getSelection()?.toString() || ""
+        if (selected && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(selected).catch(() => undefined)
+        }
+      }
+      try {
+        document.execCommand(cmd)
+      } catch {
+        // ignore
+      }
+    }
+    window.addEventListener("veloce:menubar-edit", onEdit)
+    return () => window.removeEventListener("veloce:menubar-edit", onEdit)
+  }, [])
+
   // Alt+<mnemonic> opens the matching menu (VS Code style)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -319,12 +439,19 @@ function MenuBar() {
         return (
           <DropdownMenu
             key={menu.id}
+            modal={false}
             open={openMenuId === menu.id}
             onOpenChange={(nextOpen) => setOpenMenuId(nextOpen ? menu.id : openMenuId === menu.id ? null : openMenuId)}
           >
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerEnter={() => {
+                  if (openMenuId !== null && openMenuId !== menu.id) {
+                    setOpenMenuId(menu.id)
+                  }
+                }}
                 className="flex h-6 items-center rounded px-2 text-xs text-foreground/85 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground"
               >
                 {title}

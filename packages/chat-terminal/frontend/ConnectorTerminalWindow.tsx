@@ -2,10 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { PointerEvent as ReactPointerEvent } from "react"
 import { createPortal } from "react-dom"
 import { Terminal as XTerm } from "@xterm/xterm"
-import type { IDisposable } from "@xterm/xterm"
+import type { IDisposable, IMarker } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
 import "@xterm/xterm/css/xterm.css"
 import { Maximize2, Minimize2, RefreshCw, TerminalSquare, X } from "lucide-react"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@velocelab/dashboard/frontend"
 import { api } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -78,6 +85,16 @@ export function ConnectorTerminalWindow({ deviceID, deviceName, deviceOS, worksp
   const inputQueueRef = useRef(Promise.resolve())
   const inputBufferRef = useRef("")
   const inputTimerRef = useRef<number | null>(null)
+  const oscDetectedRef = useRef(false)
+  const typedLineRef = useRef("")
+  const markersRef = useRef<Array<{ id: number; marker: IMarker; command: string; state: "running" | "success" | "error"; exitCode?: number }>>([])
+  const markerSeqRef = useRef(0)
+  const activeCmdRef = useRef<{
+    id: number
+    sawError: boolean
+    settleTimer: number | null
+  } | null>(null)
+  const [gutterDots, setGutterDots] = useState<Array<{ key: string; cmdId?: number; top: number; kind: "current" | "running" | "success" | "error"; title: string }>>([])
   const terminalSizeRef = useRef("")
   const statusRef = useRef<TerminalStatus>("connecting")
   const resizeTimerRef = useRef<number | null>(null)
@@ -89,11 +106,129 @@ export function ConnectorTerminalWindow({ deviceID, deviceName, deviceOS, worksp
     }
   }, [])
 
+  const syncGutterDots = useCallback(() => {
+    const terminal = terminalRef.current
+    const host = terminalHostRef.current
+    if (!terminal || !host) return
+    const buf = terminal.buffer.active
+    if (buf.type === "alternate") {
+      setGutterDots([])
+      return
+    }
+    const screenEl = host.querySelector(".xterm-screen") as HTMLElement | null
+    const rowHeight = screenEl && terminal.rows > 0 ? screenEl.clientHeight / terminal.rows : 16.2
+    const viewportY = buf.viewportY
+    const rows = terminal.rows
+    const dots: Array<{ key: string; top: number; kind: "current" | "running" | "success" | "error"; title: string }> = []
+    const occupiedLines = new Set<number>()
+
+    // Prune disposed markers and render visible command markers
+    markersRef.current = markersRef.current.filter((m) => !m.marker.isDisposed && m.marker.line >= 0)
+    for (const item of markersRef.current) {
+      const rel = item.marker.line - viewportY
+      if (rel < 0 || rel >= rows) continue
+      occupiedLines.add(item.marker.line)
+      const title =
+        item.state === "success"
+          ? `退出码: ${item.exitCode ?? 0}`
+          : item.state === "error"
+            ? `退出码: ${item.exitCode ?? 1}`
+            : "执行中..."
+      dots.push({
+        key: `cmd-${item.id}`,
+        cmdId: item.id,
+        top: rel * rowHeight + rowHeight / 2,
+        kind: item.state,
+        title,
+      })
+    }
+
+    // Current prompt line: hollow circle (VS Code style)
+    const cursorAbsLine = buf.baseY + buf.cursorY
+    const cursorRel = cursorAbsLine - viewportY
+    if (cursorRel >= 0 && cursorRel < rows && !occupiedLines.has(cursorAbsLine)) {
+      dots.push({
+        key: "current-prompt",
+        top: cursorRel * rowHeight + rowHeight / 2,
+        kind: "current",
+        title: "当前命令",
+      })
+    }
+    setGutterDots(dots)
+  }, [])
+
+  const updateCommandMarkerState = useCallback(
+    (id: number, state: "running" | "success" | "error", exitCode?: number) => {
+      const target = markersRef.current.find((m) => m.id === id)
+      if (target) {
+        target.state = state
+        target.exitCode = exitCode
+        syncGutterDots()
+      }
+    },
+    [syncGutterDots],
+  )
+
+  const createCommandDecoration = useCallback(
+    (terminal: XTerm, commandText = "") => {
+      const marker = terminal.registerMarker(0)
+      if (!marker) return null
+      const id = ++markerSeqRef.current
+      markersRef.current.push({ id, marker, command: commandText.trim(), state: "running" })
+      syncGutterDots()
+      return {
+        id,
+        sawError: false,
+        settleTimer: null as number | null,
+      }
+    },
+    [syncGutterDots],
+  )
+
+  const extractCommandAndOutput = useCallback((cmdId: number) => {
+    const terminal = terminalRef.current
+    const idx = markersRef.current.findIndex((m) => m.id === cmdId)
+    if (!terminal || idx === -1) return { command: "", output: "" }
+    const item = markersRef.current[idx]
+    const buf = terminal.buffer.active
+    const startLine = item.marker.line
+    const nextItem = markersRef.current[idx + 1]
+    const endLine = nextItem ? nextItem.marker.line - 1 : Math.max(startLine, buf.baseY + buf.cursorY - 1)
+    let command = item.command
+    if (!command && startLine >= 0) {
+      const raw = buf.getLine(startLine)?.translateToString(true) || ""
+      command = raw.replace(/^.*[$#%❯>]\s+/, "").trim()
+    }
+    const outputLines: string[] = []
+    for (let line = startLine + 1; line <= endLine; line++) {
+      const text = buf.getLine(line)?.translateToString(true)
+      if (text !== undefined) outputLines.push(text)
+    }
+    while (outputLines.length > 0 && outputLines[outputLines.length - 1].trim() === "") {
+      outputLines.pop()
+    }
+    return { command, output: outputLines.join("\n") }
+  }, [])
+
   const writeTerminalBytes = useCallback((bytes: Uint8Array) => {
     if (bytes.length > 0) {
       terminalRef.current?.write(bytes)
     }
-  }, [])
+    const active = activeCmdRef.current
+    if (active && !oscDetectedRef.current && bytes.length > 0) {
+      const text = new TextDecoder().decode(bytes)
+      if (/(command not found|permission denied|no such file|error:|fatal:|err!|traceback|exception|not recognized|exit status [1-9])/i.test(text)) {
+        active.sawError = true
+      }
+      if (active.settleTimer !== null) window.clearTimeout(active.settleTimer)
+      active.settleTimer = window.setTimeout(() => {
+        if (activeCmdRef.current === active) {
+          updateCommandMarkerState(active.id, active.sawError ? "error" : "success")
+          activeCmdRef.current = null
+        }
+      }, 450)
+    }
+  }, [updateCommandMarkerState])
 
   const currentTerminalDimensions = useCallback(() => {
     const terminal = terminalRef.current
@@ -188,12 +323,78 @@ export function ConnectorTerminalWindow({ deviceID, deviceName, deviceOS, worksp
     const fitAddon = new FitAddon()
     terminalRef.current = terminal
     fitAddonRef.current = fitAddon
+    const handleOsc = (data: string) => {
+      oscDetectedRef.current = true
+      const [code, arg] = data.split(";")
+      if (code === "C") {
+        if (activeCmdRef.current?.settleTimer) window.clearTimeout(activeCmdRef.current.settleTimer)
+        activeCmdRef.current = createCommandDecoration(terminal)
+      } else if (code === "D") {
+        const exitCode = arg !== undefined && arg !== "" ? Number(arg) : 0
+        if (activeCmdRef.current) {
+          if (activeCmdRef.current.settleTimer) window.clearTimeout(activeCmdRef.current.settleTimer)
+          updateCommandMarkerState(
+            activeCmdRef.current.id,
+            exitCode === 0 ? "success" : "error",
+            Number.isFinite(exitCode) ? exitCode : undefined,
+          )
+          activeCmdRef.current = null
+        }
+      }
+      return false
+    }
+    const osc633 = terminal.parser.registerOscHandler(633, handleOsc)
+    const osc133 = terminal.parser.registerOscHandler(133, handleOsc)
+    const onScrollDisp = terminal.onScroll(() => syncGutterDots())
+    const onRenderDisp = terminal.onRender(() => syncGutterDots())
+    const onCursorDisp = terminal.onCursorMove(() => syncGutterDots())
     terminal.loadAddon(fitAddon)
     terminal.open(host)
     currentTerminalDimensions()
-    window.requestAnimationFrame(() => currentTerminalDimensions())
-    inputDisposableRef.current = terminal.onData((data) => sendInput(data))
+    window.requestAnimationFrame(() => {
+      currentTerminalDimensions()
+      syncGutterDots()
+    })
+    inputDisposableRef.current = terminal.onData((data) => {
+      sendInput(data)
+      if (terminal.buffer.active.type === "alternate") {
+        typedLineRef.current = ""
+        return
+      }
+      if (data === "\x03" || data === "\x15") {
+        typedLineRef.current = ""
+      } else if (data === "\x7f" || data === "\b") {
+        typedLineRef.current = typedLineRef.current.slice(0, -1)
+      } else if (data.includes("\r")) {
+        const beforeCr = data.split("\r")[0] || ""
+        const cmdText = `${typedLineRef.current}${beforeCr}`.trim()
+        typedLineRef.current = ""
+        if (!oscDetectedRef.current) {
+          try {
+            if (activeCmdRef.current) {
+              if (activeCmdRef.current.settleTimer) window.clearTimeout(activeCmdRef.current.settleTimer)
+              updateCommandMarkerState(activeCmdRef.current.id, activeCmdRef.current.sawError ? "error" : "success")
+            }
+            activeCmdRef.current = createCommandDecoration(terminal, cmdText)
+          } catch {
+            // ignore decoration errors so terminal input is never blocked
+          }
+        }
+      } else if (!data.startsWith("\x1b")) {
+        typedLineRef.current += data
+      }
+    })
     return () => {
+      osc633.dispose()
+      osc133.dispose()
+      onScrollDisp.dispose()
+      onRenderDisp.dispose()
+      onCursorDisp.dispose()
+      markersRef.current = []
+      if (activeCmdRef.current?.settleTimer) {
+        window.clearTimeout(activeCmdRef.current.settleTimer)
+      }
+      activeCmdRef.current = null
       if (inputTimerRef.current !== null) {
         window.clearTimeout(inputTimerRef.current)
         inputTimerRef.current = null
@@ -416,13 +617,14 @@ export function ConnectorTerminalWindow({ deviceID, deviceName, deviceOS, worksp
   }
 
   const frame = (
-      <div ref={frameRef} className={cn("flex flex-col overflow-hidden bg-popover text-popover-foreground", inline ? "h-full min-h-0 w-full flex-1" : "pointer-events-auto absolute rounded-lg border border-border shadow-2xl")} style={inline ? undefined : frameStyle}>
+      <div ref={frameRef} className={cn("flex flex-col overflow-hidden", inline ? "h-full min-h-0 w-full flex-1 bg-[#020817]" : "pointer-events-auto absolute rounded-lg border border-border bg-popover text-popover-foreground shadow-2xl")} style={inline ? undefined : frameStyle}>
+        {!inline && (
         <div
-          className={cn("flex h-10 shrink-0 items-center gap-2 border-b border-border/80 bg-muted/60 px-3", !inline && !isMaximized && "cursor-move")}
-          onPointerDown={inline ? undefined : handleDragStart}
-          onPointerMove={inline ? undefined : handleDragMove}
-          onPointerUp={inline ? undefined : handleDragEnd}
-          onPointerCancel={inline ? undefined : handleDragEnd}
+          className={cn("flex h-10 shrink-0 items-center gap-2 border-b border-border/80 bg-muted/60 px-3", !isMaximized && "cursor-move")}
+          onPointerDown={handleDragStart}
+          onPointerMove={handleDragMove}
+          onPointerUp={handleDragEnd}
+          onPointerCancel={handleDragEnd}
           onDoubleClick={(event) => {
             if (!(event.target as HTMLElement | null)?.closest("button")) {
               setIsMaximized((maximized) => !maximized)
@@ -438,26 +640,136 @@ export function ConnectorTerminalWindow({ deviceID, deviceName, deviceOS, worksp
           <button type="button" className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" onClick={restartSession} aria-label={copy.restart} title={copy.restart}>
             <RefreshCw size={13} className={status === "connecting" ? "animate-spin" : ""} />
           </button>
-          {!inline && <button type="button" className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => setIsMaximized((maximized) => !maximized)} aria-label={isMaximized ? copy.restore : copy.maximize} title={isMaximized ? copy.restore : copy.maximize}>
+          <button type="button" className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => setIsMaximized((maximized) => !maximized)} aria-label={isMaximized ? copy.restore : copy.maximize} title={isMaximized ? copy.restore : copy.maximize}>
             {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          </button>}
-          {!inline && <button type="button" className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive" onClick={onClose} aria-label={copy.close} title={copy.close}>
+          </button>
+          <button type="button" className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive" onClick={onClose} aria-label={copy.close} title={copy.close}>
             <X size={14} />
-          </button>}
-        </div>
-
-        <div
-          ref={terminalHostRef}
-          className="min-h-0 min-w-0 flex-1 overflow-hidden bg-[#020817] [&_.xterm]:h-full [&_.xterm]:w-full [&_.xterm-viewport]:overflow-y-auto [&_.xterm-screen]:outline-none"
-          onClick={() => terminalRef.current?.focus()}
-        />
-
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/80 bg-muted/40 px-3 py-2">
-          <span className={cn("truncate text-xs text-muted-foreground", status === "error" && "text-destructive")}>{statusText}</span>
-          <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => terminalRef.current?.clear()} title={copy.clear}>
-            {copy.clear}
           </button>
         </div>
+        )}
+
+        <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[#020817]">
+          {/* VS Code-style command status gutter (hollow dot for current line, green/red/blue dots for commands) */}
+          <div className="relative w-5 shrink-0 select-none bg-[#020817]">
+            {gutterDots.map((dot) => {
+              const dotVisual = (
+                <span
+                  className={cn(
+                    "h-[7px] w-[7px] rounded-full transition-colors",
+                    dot.kind === "current"
+                      ? "border-[1.5px] border-slate-400/80 bg-transparent"
+                      : dot.kind === "success"
+                        ? "bg-[#22c55e]"
+                        : dot.kind === "error"
+                          ? "bg-[#ef4444]"
+                          : "bg-[#38bdf8]",
+                  )}
+                />
+              )
+              if (dot.cmdId === undefined) {
+                return (
+                  <span
+                    key={dot.key}
+                    title={dot.title}
+                    style={{ top: `${dot.top}px` }}
+                    className="pointer-events-none absolute left-1/2 flex h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full"
+                  >
+                    {dotVisual}
+                  </span>
+                )
+              }
+              const cmdId = dot.cmdId
+              return (
+                <DropdownMenu key={dot.key} modal={false}>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      title={dot.title}
+                      style={{ top: `${dot.top}px` }}
+                      className="absolute left-1/2 flex h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-none"
+                    >
+                      {dotVisual}
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" side="right" className="min-w-44">
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        const { command } = extractCommandAndOutput(cmdId)
+                        if (command) {
+                          sendInput(`${command}\r`)
+                          terminalRef.current?.focus()
+                        }
+                      }}
+                    >
+                      重新运行命令
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        const { command } = extractCommandAndOutput(cmdId)
+                        if (command) void navigator.clipboard?.writeText(command)
+                      }}
+                    >
+                      复制命令
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        const { command, output } = extractCommandAndOutput(cmdId)
+                        const combined = [command, output].filter(Boolean).join("\n")
+                        if (combined) void navigator.clipboard?.writeText(combined)
+                      }}
+                    >
+                      复制命令和输出
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        const { output } = extractCommandAndOutput(cmdId)
+                        if (output) void navigator.clipboard?.writeText(output)
+                      }}
+                    >
+                      复制输出
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        const { output } = extractCommandAndOutput(cmdId)
+                        const escaped = output
+                          .replace(/&/g, "&amp;")
+                          .replace(/</g, "&lt;")
+                          .replace(/>/g, "&gt;")
+                        const html = `<pre style="font-family:monospace;background:#020817;color:#e5e7eb;padding:8px;border-radius:4px;">${escaped}</pre>`
+                        void navigator.clipboard?.writeText(html)
+                      }}
+                    >
+                      将输出复制为 HTML
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )
+            })}
+          </div>
+          <div
+            ref={terminalHostRef}
+            className="min-h-0 min-w-0 flex-1 overflow-hidden bg-[#020817] [&_.xterm]:h-full [&_.xterm]:w-full [&_.xterm-screen]:outline-none [&_.xterm-viewport]:overflow-y-auto"
+            onClick={() => terminalRef.current?.focus()}
+          />
+        </div>
+
+        {(!inline || status === "error" || status === "exited") && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/80 bg-muted/40 px-3 py-1.5">
+          <span className={cn("truncate text-xs text-muted-foreground", status === "error" && "text-destructive")}>{statusText}</span>
+          <div className="flex items-center gap-1">
+            {inline && (
+              <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground" onClick={restartSession} title={copy.restart}>
+                {copy.restart}
+              </button>
+            )}
+            <button type="button" className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => terminalRef.current?.clear()} title={copy.clear}>
+              {copy.clear}
+            </button>
+          </div>
+        </div>
+        )}
 
         {!inline && !isMaximized && (
           <ResizeHandle

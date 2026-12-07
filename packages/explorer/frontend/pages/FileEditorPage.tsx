@@ -168,6 +168,51 @@ export default function FileEditorPage({ tabPath }: { tabPath?: string } = {}) {
     if (target) void loadFile(target)
   }, [target?.deviceId, target?.workspacePath, target?.filePath])
 
+  // Wire menubar Edit(E) commands directly into the active Monaco editor instance
+  useEffect(() => {
+    const onMenubarEdit = (event: Event) => {
+      const editor = editorRef.current
+      const domNode = editor?.getDomNode()
+      if (!editor || !domNode || domNode.offsetParent === null) return
+      const cmd = (event as CustomEvent<{ command?: string }>).detail?.command
+      if (!cmd) return
+      event.preventDefault()
+      editor.focus()
+      if (cmd === "undo") {
+        editor.trigger("menubar", "undo", null)
+      } else if (cmd === "redo") {
+        editor.trigger("menubar", "redo", null)
+      } else if (cmd === "cut") {
+        void editor.getAction("editor.action.clipboardCutAction")?.run()
+      } else if (cmd === "copy") {
+        void editor.getAction("editor.action.clipboardCopyAction")?.run()
+      } else if (cmd === "selectAll") {
+        void editor.getAction("editor.action.selectAll")?.run()
+      } else if (cmd === "find") {
+        void editor.getAction("actions.find")?.run()
+      } else if (cmd === "replace") {
+        void editor.getAction("editor.action.startFindReplaceAction")?.run()
+      } else if (cmd === "paste") {
+        void navigator.clipboard
+          ?.readText()
+          .then((text) => {
+            if (!text) return
+            const sel = editor.getSelection()
+            if (sel) {
+              editor.executeEdits("menubar", [{ range: sel, text, forceMoveMarkers: true }])
+            } else {
+              editor.trigger("menubar", "type", { text })
+            }
+          })
+          .catch(() => {
+            void editor.getAction("editor.action.clipboardPasteAction")?.run()
+          })
+      }
+    }
+    window.addEventListener("veloce:menubar-edit", onMenubarEdit)
+    return () => window.removeEventListener("veloce:menubar-edit", onMenubarEdit)
+  }, [])
+
   const save = async () => {
     if (!target || saving) return
     setSaving(true)

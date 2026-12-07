@@ -509,7 +509,11 @@ function BottomBar(data: Record<string, unknown>) {
       </div>
 
       {/* Panel body */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-background p-2.5">
+      <div
+        className={`flex min-h-0 flex-1 flex-col bg-background ${
+          !adding && activeDockedTab?.type === "terminal" ? "overflow-hidden p-0" : "overflow-auto p-2.5"
+        }`}
+      >
         {adding ? (
           <div className="space-y-2">
             <div className="text-xs font-medium text-muted-foreground">
