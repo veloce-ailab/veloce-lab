@@ -75,12 +75,14 @@ export default function TopBar({ frame, leading, center, actions }: TopBarProps)
         "pwa-titlebar relative z-30 flex h-9 shrink-0 items-center justify-between border-b border-border/80 bg-background px-3 sm:px-4",
       )}
     >
-      <div className="relative z-10 flex min-w-0 items-center gap-3">
+      <div className="relative z-10 flex min-w-0 items-center gap-2">
         {leading}
         <DashboardSlot name="header.brand.after" />
-        <Link to={brandPath} className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-semibold">{publicSettings.site_name || "Veloce Lab"}</span>
-        </Link>
+        {frame !== "framework" && (
+          <Link to={brandPath} className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-sm font-semibold">{publicSettings.site_name || "Veloce Lab"}</span>
+          </Link>
+        )}
       </div>
       {center && (
         <div className="pointer-events-none absolute inset-x-0 flex items-center justify-center px-4">
@@ -105,17 +107,21 @@ export default function TopBar({ frame, leading, center, actions }: TopBarProps)
           </div>
         )}
         {actions}
-        <ThemeSwitcher />
-        <LanguageSwitcher compact />
-        {frame !== "framework" && (accountPath ? (
-          <Link to={accountPath} className={avatarClass} title={label} aria-label={label}>
-            {avatar}
-          </Link>
-        ) : (
-          <span className={avatarClass} title={label}>
-            {avatar}
-          </span>
-        ))}
+        {frame !== "framework" && (
+          <>
+            <ThemeSwitcher />
+            <LanguageSwitcher compact />
+            {accountPath ? (
+              <Link to={accountPath} className={avatarClass} title={label} aria-label={label}>
+                {avatar}
+              </Link>
+            ) : (
+              <span className={avatarClass} title={label}>
+                {avatar}
+              </span>
+            )}
+          </>
+        )}
       </div>
     </header>
   )

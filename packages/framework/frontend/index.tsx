@@ -3,10 +3,19 @@ import { useLocation } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import {
   Bot,
+  Check,
+  Eye,
+  EyeOff,
   Home,
+  LayoutTemplate,
+  Maximize,
+  PanelBottom,
+  PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRight,
   Plus,
+  RotateCcw,
   Search,
   Settings as SettingsIcon,
   Terminal,
@@ -47,10 +56,42 @@ interface EditorTab {
 
 const EDITOR_TABS_KEY = "veloce-framework-editor-tabs"
 const ACTIVE_TAB_KEY = "veloce-framework-active-tab"
+const LAYOUT_PREFS_KEY = "veloce-framework-layout-prefs"
 const LEFT_SIDEBAR_WIDTH_KEY = "veloce-framework-left-sidebar-width"
 const DEFAULT_LEFT_WIDTH = 264
 const MIN_LEFT_WIDTH = 200
 const MAX_LEFT_WIDTH = 520
+
+interface WorkbenchLayoutPrefs {
+  showMenuBar: boolean
+  showActivityBar: boolean
+  showStatusBar: boolean
+  primarySidebarSide: "left" | "right"
+}
+
+const DEFAULT_LAYOUT_PREFS: WorkbenchLayoutPrefs = {
+  showMenuBar: true,
+  showActivityBar: true,
+  showStatusBar: true,
+  primarySidebarSide: "left",
+}
+
+function readLayoutPrefs(): WorkbenchLayoutPrefs {
+  if (typeof window === "undefined") return DEFAULT_LAYOUT_PREFS
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_PREFS_KEY)
+    if (!raw) return DEFAULT_LAYOUT_PREFS
+    const parsed = JSON.parse(raw)
+    return {
+      showMenuBar: parsed?.showMenuBar !== false,
+      showActivityBar: parsed?.showActivityBar !== false,
+      showStatusBar: parsed?.showStatusBar !== false,
+      primarySidebarSide: parsed?.primarySidebarSide === "right" ? "right" : "left",
+    }
+  } catch {
+    return DEFAULT_LAYOUT_PREFS
+  }
+}
 
 function readStoredTabs(): EditorTab[] {
   if (typeof window === "undefined") return []
@@ -168,6 +209,8 @@ function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
 function WorkbenchSidebar({
   open,
   setOpen,
+  showActivityBar,
+  side,
   activeTabPath,
   onOpenTab,
   onOpenSettings,
@@ -177,6 +220,8 @@ function WorkbenchSidebar({
 }: {
   open: boolean
   setOpen: (next: boolean) => void
+  showActivityBar: boolean
+  side: "left" | "right"
   activeTabPath: string
   onOpenTab: (path: string, title?: string) => void
   onOpenSettings: () => void
@@ -279,16 +324,20 @@ function WorkbenchSidebar({
     )
   }
 
+  if (!open && !showActivityBar) return null
+
   return (
     <aside
       style={{ width: open ? width : 48 }}
       className={cn(
-        "relative flex h-full min-h-0 shrink-0 flex-row overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none",
+        "relative flex h-full min-h-0 shrink-0 overflow-hidden bg-sidebar text-sidebar-foreground select-none",
+        side === "right" ? "flex-row-reverse border-l border-sidebar-border" : "flex-row border-r border-sidebar-border",
         !resizing && "transition-[width] duration-150 ease-out motion-reduce:transition-none",
       )}
     >
       {/* VS Code Activity Bar (48px) */}
-      <div className="flex w-12 shrink-0 flex-col items-center border-r border-sidebar-border/80 bg-sidebar py-1.5">
+      {showActivityBar && (
+      <div className={cn("flex w-12 shrink-0 flex-col items-center bg-sidebar py-1.5", side === "right" ? "border-l border-sidebar-border/80" : "border-r border-sidebar-border/80")}>
         <div className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
           <button
             type="button"
@@ -402,6 +451,7 @@ function WorkbenchSidebar({
           </button>
         </div>
       </div>
+      )}
 
       {/* VS Code Primary Side Bar */}
       <div inert={compact || undefined} className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", compact ? "hidden" : "flex")}>
@@ -665,20 +715,52 @@ function WorkbenchFramework() {
     (activeTabPath === homePath || activeTabPath.startsWith(`${homePath}/session/`))
 
   const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [layoutPrefs, setLayoutPrefs] = useState<WorkbenchLayoutPrefs>(readLayoutPrefs)
+  const [layoutDialogOpen, setLayoutDialogOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const commandTerm = searchQuery.trim().replace(/^>\s*/, "").toLowerCase()
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(LAYOUT_PREFS_KEY, JSON.stringify(layoutPrefs))
+    } catch {
+      // ignore
+    }
+  }, [layoutPrefs])
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
-      if (mod && (event.key.toLowerCase() === "k" || (event.shiftKey && event.key.toLowerCase() === "p"))) {
+      const key = event.key.toLowerCase()
+      if (mod && (key === "k" || (event.shiftKey && key === "p"))) {
         event.preventDefault()
         setSearchOpen(true)
+      } else if (mod && !event.altKey && !event.shiftKey && key === "b") {
+        event.preventDefault()
+        setSidebarOpen((v) => !v)
+      } else if (mod && event.altKey && key === "b") {
+        event.preventDefault()
+        const cmd = paletteCommands().find((c) => c.id === "sidebar.toggle")
+        void cmd?.run?.({ language, pathname: activeTabPath, navigate: openEditorTab, close: () => undefined })
+      } else if (mod && !event.altKey && !event.shiftKey && key === "j") {
+        event.preventDefault()
+        window.dispatchEvent(new CustomEvent("veloce:bottombar-toggle"))
       }
     }
+    const onToggleLeft = () => setSidebarOpen((v) => !v)
+    const onOpenSearch = () => setSearchOpen(true)
+    const onOpenSettingsEvent = () => openSettingsTab()
     window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
+    window.addEventListener("veloce:framework-toggle-left-sidebar", onToggleLeft)
+    window.addEventListener("veloce:framework-open-search", onOpenSearch)
+    window.addEventListener("veloce:framework-open-settings", onOpenSettingsEvent)
+    return () => {
+      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("veloce:framework-toggle-left-sidebar", onToggleLeft)
+      window.removeEventListener("veloce:framework-open-search", onOpenSearch)
+      window.removeEventListener("veloce:framework-open-settings", onOpenSettingsEvent)
+    }
   }, [])
 
   const filteredCommands = useMemo(() => {
@@ -723,9 +805,10 @@ function WorkbenchFramework() {
   return (
     <div className={cn("flex flex-col overflow-hidden", isDesktop ? "desktop-acrylic-window" : "bg-background", viewportHeightClass)}>
       {/* Persistent full-width Top Bar */}
+      <div className={cn("z-30 w-full shrink-0 border-b border-border", !layoutPrefs.showMenuBar && "[&_nav]:hidden")}>
       <DashboardSlot
         name="frame.topbar"
-        className="z-30 w-full shrink-0 border-b border-border"
+        className="w-full"
         data={{
           frame: "framework",
           leading: (
@@ -768,18 +851,31 @@ function WorkbenchFramework() {
               >
                 <Search size={17} />
               </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                onClick={() => setLayoutDialogOpen(true)}
+                aria-label={language === "zh" ? "自定义布局" : "Customize Layout"}
+                title={language === "zh" ? "自定义布局" : "Customize Layout"}
+              >
+                <LayoutTemplate size={15} />
+              </Button>
               <DashboardSlot name="topbar.actions" className="flex items-center gap-3" />
               <div id="chat-header-actions-slot" className="flex items-center gap-1" />
             </>
           ),
         }}
       />
+      </div>
 
       {/* Persistent Workbench Middle Row */}
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", layoutPrefs.primarySidebarSide === "right" && "flex-row-reverse")}>
         <WorkbenchSidebar
           open={sidebarOpen}
           setOpen={setSidebarOpen}
+          showActivityBar={layoutPrefs.showActivityBar}
+          side={layoutPrefs.primarySidebarSide}
           activeTabPath={activeTabPath}
           onOpenTab={openEditorTab}
           onOpenSettings={openSettingsTab}
@@ -856,7 +952,144 @@ function WorkbenchFramework() {
       </div>
 
       {/* Persistent full-width Status Bar */}
-      <DashboardSlot name="frame.statusbar" className="w-full shrink-0" data={{ pathname: activeTabPath }} />
+      {layoutPrefs.showStatusBar && (
+        <DashboardSlot name="frame.statusbar" className="w-full shrink-0" data={{ pathname: activeTabPath }} />
+      )}
+
+      {/* VS Code Customize Layout Dialog */}
+      <Dialog open={layoutDialogOpen} onOpenChange={setLayoutDialogOpen}>
+        <DialogContent className="max-w-md overflow-hidden p-0">
+          <div className="flex items-center justify-between border-b border-border px-4 py-2.5 pr-10">
+            <span className="text-sm font-medium">{language === "zh" ? "自定义布局" : "Customize Layout"}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7"
+              title={language === "zh" ? "重置为默认布局" : "Reset layout"}
+              onClick={() => {
+                setLayoutPrefs(DEFAULT_LAYOUT_PREFS)
+                setSidebarOpen(true)
+              }}
+            >
+              <RotateCcw size={14} />
+            </Button>
+          </div>
+          <div className="divide-y divide-border/70 p-2 text-xs">
+            {/* Visibility */}
+            <div className="space-y-0.5 pb-2">
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] text-muted-foreground">
+                <span>{language === "zh" ? "可见性" : "Visibility"}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLayoutPrefs((p) => ({ ...p, showMenuBar: !p.showMenuBar }))}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <LayoutTemplate size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "菜单栏" : "Menu Bar"}</span>
+                {layoutPrefs.showMenuBar ? <Eye size={14} className="text-primary" /> : <EyeOff size={14} className="text-muted-foreground/60" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutPrefs((p) => ({ ...p, showActivityBar: !p.showActivityBar }))}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <PanelLeft size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "活动栏" : "Activity Bar"}</span>
+                {layoutPrefs.showActivityBar ? <Eye size={14} className="text-primary" /> : <EyeOff size={14} className="text-muted-foreground/60" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen((v) => !v)}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <PanelLeft size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "主侧栏" : "Primary Side Bar"}</span>
+                <kbd className="rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">Ctrl+B</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const cmd = paletteCommands().find((c) => c.id === "sidebar.toggle")
+                  void cmd?.run?.({ language, pathname: activeTabPath, navigate: openEditorTab, close: () => undefined })
+                }}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <PanelRight size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "辅助侧边栏" : "Secondary Side Bar"}</span>
+                <kbd className="rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">Ctrl+Alt+B</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent("veloce:bottombar-toggle"))}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <PanelBottom size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "面板" : "Panel"}</span>
+                <kbd className="rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">Ctrl+J</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutPrefs((p) => ({ ...p, showStatusBar: !p.showStatusBar }))}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <PanelBottom size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "状态栏" : "Status Bar"}</span>
+                {layoutPrefs.showStatusBar ? <Eye size={14} className="text-primary" /> : <EyeOff size={14} className="text-muted-foreground/60" />}
+              </button>
+            </div>
+
+            {/* Primary Side Bar Position */}
+            <div className="space-y-0.5 py-2">
+              <div className="px-2 py-1 text-[11px] text-muted-foreground">
+                {language === "zh" ? "主侧栏位置" : "Primary Side Bar Position"}
+              </div>
+              <button
+                type="button"
+                onClick={() => setLayoutPrefs((p) => ({ ...p, primarySidebarSide: "left" }))}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <PanelLeft size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "左对齐" : "Left"}</span>
+                {layoutPrefs.primarySidebarSide === "left" && <Check size={14} className="text-primary" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutPrefs((p) => ({ ...p, primarySidebarSide: "right" }))}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <PanelRight size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "右对齐" : "Right"}</span>
+                {layoutPrefs.primarySidebarSide === "right" && <Check size={14} className="text-primary" />}
+              </button>
+            </div>
+
+            {/* Mode */}
+            <div className="space-y-0.5 pt-2">
+              <div className="px-2 py-1 text-[11px] text-muted-foreground">
+                {language === "zh" ? "模式" : "Mode"}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (document.fullscreenElement) {
+                    void document.exitFullscreen().catch(() => undefined)
+                  } else {
+                    void document.documentElement.requestFullscreen?.().catch(() => undefined)
+                  }
+                  setLayoutDialogOpen(false)
+                }}
+                className="flex w-full items-center gap-2.5 rounded px-2.5 py-1.5 text-left hover:bg-muted"
+              >
+                <Maximize size={14} className="shrink-0 text-muted-foreground" />
+                <span className="flex-1">{language === "zh" ? "全屏" : "Full Screen"}</span>
+                <kbd className="rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">F11</kbd>
+              </button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Lightweight Command Palette (zero plugin-specific API calls) */}
       <Dialog

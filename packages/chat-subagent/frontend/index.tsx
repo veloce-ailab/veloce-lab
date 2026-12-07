@@ -101,7 +101,6 @@ function SubagentTabContent(props: Record<string, unknown>) {
 }
 
 export function apply(ctx: DashboardContext) {
-  ctx.slot("chat.toolbar.sidebar", SubagentToolbarButton, "chat-subagent.toolbar", 18, "/chat")
   ctx.slot("chat.sidebar.tab-types", SubagentTabType, "chat-subagent.tab-type", 24, "/chat")
   ctx.slot("chat.sidebar.tab-content", SubagentTabContent, "chat-subagent.tab-content", 24, "/chat")
   ctx.paletteCommand({

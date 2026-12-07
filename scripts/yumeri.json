@@ -41,6 +41,10 @@
       "module": "@velocelab/topbar",
       "config": {}
     },
+    "@velocelab/menubar": {
+      "module": "@velocelab/menubar",
+      "config": {}
+    },
     "@velocelab/statusbar": {
       "module": "@velocelab/statusbar",
       "config": {}
