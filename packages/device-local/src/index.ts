@@ -39,6 +39,7 @@ import {
   readTextFile,
   replaceText,
   runCommand,
+  copyPath,
   writeTextFile,
 } from "./actions.js";
 import { pickFolder } from "./dialog.js";
@@ -122,6 +123,7 @@ const CAPABILITIES = [
   "list_files",
   "read_file",
   "write_file",
+  "copy_path",
   "replace_text",
   "file_sha256",
   "git_status",
@@ -462,6 +464,7 @@ export async function apply(ctx: Context, cfg: LocalDeviceConfig) {
         list_files: (_userId: number, input: Record<string, unknown>) => listDirectory(input),
         read_file: (_userId: number, input: Record<string, unknown>) => readTextFile(input),
         write_file: (_userId: number, input: Record<string, unknown>) => { if (!cfg.allowFileWrite) throw Error("Local file writes are disabled"); return writeTextFile(input); },
+        copy_path: (_userId: number, input: Record<string, unknown>) => { if (!cfg.allowFileWrite) throw Error("Local file writes are disabled"); return copyPath(input); },
         replace_text: (_userId: number, input: Record<string, unknown>) => { if (!cfg.allowFileWrite) throw Error("Local file writes are disabled"); return replaceText(input); },
         file_sha256: (_userId: number, input: Record<string, unknown>) => fileSha256(input),
         git_status: (_userId: number, input: Record<string, unknown>) => gitStatus(input),

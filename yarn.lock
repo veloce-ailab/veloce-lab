@@ -3109,6 +3109,22 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@velocelab/bottombar@workspace:packages/bottombar":
+  version: 0.0.0-use.local
+  resolution: "@velocelab/bottombar@workspace:packages/bottombar"
+  dependencies:
+    "@velocelab/dashboard": "npm:^0.1.7"
+    "@vitejs/plugin-react": "npm:^6.0.1"
+    lucide-react: "npm:^1.16.0"
+    react: "npm:^19.2.6"
+    react-dom: "npm:^19.2.6"
+    typescript: "npm:^5.9.2"
+    vite: "npm:^8.0.12"
+  peerDependencies:
+    yumeri: ^3.0.0
+  languageName: unknown
+  linkType: soft
+
 "@velocelab/browser@workspace:packages/browser":
   version: 0.0.0-use.local
   resolution: "@velocelab/browser@workspace:packages/browser"
@@ -3433,6 +3449,24 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@velocelab/framework@workspace:packages/framework":
+  version: 0.0.0-use.local
+  resolution: "@velocelab/framework@workspace:packages/framework"
+  dependencies:
+    "@tanstack/react-query": "npm:^5.100.14"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@vitejs/plugin-react": "npm:^6.0.1"
+    lucide-react: "npm:^1.16.0"
+    react: "npm:^19.2.6"
+    react-dom: "npm:^19.2.6"
+    react-router-dom: "npm:^7.13.1"
+    typescript: "npm:^5.9.2"
+    vite: "npm:^8.0.12"
+  peerDependencies:
+    yumeri: ^3.0.0
+  languageName: unknown
+  linkType: soft
+
 "@velocelab/guide@workspace:packages/guide":
   version: 0.0.0-use.local
   resolution: "@velocelab/guide@workspace:packages/guide"
@@ -3529,6 +3563,22 @@ __metadata:
     "@velocelab/advanced-chat": "npm:^0.1.5"
     "@vitejs/plugin-react": "npm:^6.0.1"
     react: "npm:^19.2.6"
+    vite: "npm:^8.0.12"
+  peerDependencies:
+    yumeri: ^3.0.0
+  languageName: unknown
+  linkType: soft
+
+"@velocelab/menubar@workspace:packages/menubar":
+  version: 0.0.0-use.local
+  resolution: "@velocelab/menubar@workspace:packages/menubar"
+  dependencies:
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@vitejs/plugin-react": "npm:^6.0.1"
+    lucide-react: "npm:^1.16.0"
+    react: "npm:^19.2.6"
+    react-dom: "npm:^19.2.6"
+    typescript: "npm:^5.9.2"
     vite: "npm:^8.0.12"
   peerDependencies:
     yumeri: ^3.0.0
@@ -7174,6 +7224,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"react-router-dom@npm:^7.13.1":
+  version: 7.18.7
+  resolution: "react-router-dom@npm:7.18.7"
+  dependencies:
+    react-router: "npm:7.18.7"
+  peerDependencies:
+    react: ">=18"
+    react-dom: ">=18"
+  checksum: 10c0/3fab30eca16a629d379c166d51f541fd710facc38a344931dd4ee9889f47100fe011a34a10eec00d6f39eb3a9b7a21beeea541896597311cba28d31a4480d077
+  languageName: node
+  linkType: hard
+
 "react-router-dom@npm:^7.15.1":
   version: 7.18.4
   resolution: "react-router-dom@npm:7.18.4"
@@ -7199,6 +7261,25 @@ __metadata:
     react-dom:
       optional: true
   checksum: 10c0/352d103f9d738c7bf56cbb135c0d3d44e6325d15e360f58b6e844c1f5f8cbcd4ccb2de347f14e53984683fc237505a045633e9cb92c5457a1162dae054e08a32
+  languageName: node
+  linkType: hard
+
+"react-router@npm:7.18.7":
+  version: 7.18.7
+  resolution: "react-router@npm:7.18.7"
+  dependencies:
+    cookie: "npm:^1.0.1"
+    set-cookie-parser: "npm:^2.6.0"
+  peerDependencies:
+    "@types/react": ">=18"
+    react: ">=18"
+    react-dom: ">=18"
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    react-dom:
+      optional: true
+  checksum: 10c0/6c7010ae75e15d55c663921f7e7083ec2bbb4859d70158f11e24f28f97132317abf9aaa4a2545b34da35623ee26a67f0367016c1d10a9c261f5c7ae518e352d0
   languageName: node
   linkType: hard
 

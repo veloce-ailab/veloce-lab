@@ -270,10 +270,6 @@
         "root": "./data"
       }
     },
-    "@velocelab/sandbox": {
-      "module": "@velocelab/sandbox",
-      "config": {}
-    },
     "@velocelab/connector": {
       "module": "@velocelab/connector",
       "config": {}

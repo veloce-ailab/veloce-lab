@@ -52,5 +52,19 @@ export function apply(ctx: Context) {
   }))
   ctx.route("/api/explorer/read").methods("GET").action(async (session: Session, query: URLSearchParams) => respond(session, () => connector.execute(uid(session), "read_file", input({ device_id: query.get("device_id"), workspace_path: query.get("workspace_path"), path: query.get("path") }))))
   ctx.route("/api/explorer/write").methods("POST").action(async (session: Session) => respond(session, async () => { const value = await body(session); return connector.execute(uid(session), "write_file", { ...input(value), content: String(value.content ?? "") }) }))
+  ctx.route("/api/explorer/copy").methods("POST").action(async (session: Session) => respond(session, async () => {
+    const value = await body(session);
+    const root = String(value.workspace_path ?? "").trim();
+    const sourcePath = String(value.source_path ?? "").trim();
+    const targetPath = String(value.target_path ?? "").trim();
+    if (!root || !sourcePath || !targetPath) throw Error("workspace_path, source_path, and target_path are required");
+    return connector.execute(uid(session), "copy_path", {
+      device_id: String(value.device_id ?? ""),
+      workspace_path: root,
+      source_path: sourcePath,
+      target_path: targetPath,
+      move: value.move === true,
+    });
+  }))
   ctx.route("/api/explorer/open").methods("POST").action(async (session: Session) => respond(session, async () => { const value = await body(session); const action = ["open_file_manager", "open_terminal", "open_vscode"].includes(String(value.action)) ? String(value.action) : ""; if (!action) throw Error("Unsupported open action"); return connector.execute(uid(session), action, input(value)) }))
 }

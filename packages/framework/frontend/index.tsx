@@ -929,24 +929,48 @@ function WorkbenchFramework() {
             )}
           </div>
 
-          {/* Main Editor Content */}
+          {/* Main Editor Content: keep every open tab mounted (hidden when inactive) so state is preserved */}
           <main className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", fullHeight ? "overflow-hidden bg-background" : "overflow-y-auto bg-muted/20")}>
             {HomePageComponent && (
               <div className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", (!isHomeTabActive || isSettingsTabActive) && "hidden")}>
                 <HomePageComponent />
               </div>
             )}
-            {isSettingsTabActive ? (
-              <EmbeddedSettingsView initialPath={activeTab?.path} />
-            ) : !isHomeTabActive && ActivePageComponent ? (
-              <div className={cn("w-full flex-1", fullHeight ? "h-full min-h-0 overflow-hidden" : "min-h-full p-4 sm:p-6 lg:p-8")}>
-                <ActivePageComponent />
-              </div>
-            ) : !HomePageComponent ? (
+            {editorTabs.map((tab) => {
+              const isTabActive = activeTab?.id === tab.id
+              if (tab.kind === "settings") {
+                if (!hasSettings) return null
+                return (
+                  <div key={tab.id} className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", !isTabActive && "hidden")}>
+                    <EmbeddedSettingsView initialPath={tab.path} />
+                  </div>
+                )
+              }
+              const cleanPath = tab.path.split("?")[0]
+              const isTabHome = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
+              if (isTabHome) return null
+              const page = pageForPath("chat", cleanPath)
+              const Comp = page?.component
+              if (!Comp) return null
+              const isTabFull = page?.layout === "full"
+              return (
+                <div
+                  key={tab.id}
+                  className={cn(
+                    "w-full flex-1",
+                    isTabFull ? "h-full min-h-0 overflow-hidden" : "min-h-full overflow-y-auto p-4 sm:p-6 lg:p-8",
+                    !isTabActive && "hidden",
+                  )}
+                >
+                  <Comp />
+                </div>
+              )
+            })}
+            {!HomePageComponent && editorTabs.length === 0 && (
               <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
                 {language === "zh" ? "未安装工作区页面插件" : "No workspace page plugin installed"}
               </div>
-            ) : null}
+            )}
           </main>
         </div>
       </div>

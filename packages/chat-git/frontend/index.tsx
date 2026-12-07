@@ -49,6 +49,177 @@ import { computeGitGraphLayout, type GitGraphRowLayout } from "./graph"
 
 loader.config({ monaco })
 
+interface GitDiffEntry {
+  file: WorkspaceGitFile
+  label: string
+  diff?: string
+}
+
+const gitDiffStore = new Map<string, GitDiffEntry>()
+
+function toHexColor(raw: string, fallback: string): string {
+  const value = raw.trim()
+  if (!value || typeof document === "undefined") return fallback
+  const el = document.createElement("span")
+  el.style.color = value
+  el.style.display = "none"
+  document.body.appendChild(el)
+  const computed = window.getComputedStyle(el).color
+  el.remove()
+  const match = computed.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+  if (!match) return fallback
+  const hex = (n: string) => Number(n).toString(16).padStart(2, "0")
+  return `#${hex(match[1])}${hex(match[2])}${hex(match[3])}`
+}
+
+function applyGlobalMonacoTheme(isDark: boolean): string {
+  const themeName = isDark ? "veloce-diff-dark" : "veloce-diff-light"
+  const style = typeof document !== "undefined" ? window.getComputedStyle(document.documentElement) : null
+  const bg = toHexColor(style?.getPropertyValue("--background") || "", isDark ? "#1e1e1e" : "#ffffff")
+  const fg = toHexColor(style?.getPropertyValue("--foreground") || "", isDark ? "#d4d4d4" : "#1f2328")
+  const muted = toHexColor(style?.getPropertyValue("--muted") || "", isDark ? "#2a2d2e" : "#f3f4f6")
+  const border = toHexColor(style?.getPropertyValue("--border") || "", isDark ? "#333333" : "#e5e7eb")
+  monaco.editor.defineTheme(themeName, {
+    base: isDark ? "vs-dark" : "vs",
+    inherit: true,
+    rules: [],
+    colors: {
+      "editor.background": bg,
+      "editor.foreground": fg,
+      "editorGutter.background": bg,
+      "editorLineHighlightBackground": `${muted}66`,
+      "editorWidget.background": muted,
+      "editorWidget.border": border,
+    },
+  })
+  return themeName
+}
+
+function openDiffInEditorTab(entry: GitDiffEntry) {
+  const key = `${entry.label}::${entry.file.path}`
+  gitDiffStore.set(key, entry)
+  const { name } = splitFilePath(entry.file.path)
+  const params = new URLSearchParams({ key })
+  window.dispatchEvent(
+    new CustomEvent("veloce:framework-open-tab", {
+      detail: {
+        path: `/chat/git/diff?${params.toString()}`,
+        title: `${name} (Diff)`,
+      },
+    }),
+  )
+  window.dispatchEvent(new CustomEvent("veloce:git-open-diff", { detail: { key } }))
+}
+
+function readActiveDiffKey(): string {
+  if (typeof window === "undefined") return ""
+  try {
+    const activeId = window.sessionStorage.getItem("veloce-framework-active-tab") || ""
+    const rawTabs = window.sessionStorage.getItem("veloce-framework-editor-tabs")
+    const tabs: Array<{ id: string; path: string }> = rawTabs ? JSON.parse(rawTabs) : []
+    const activeTab = tabs.find((t) => t.id === activeId)
+    const rawPath = activeTab?.path || `${window.location.pathname}${window.location.search}`
+    const queryIdx = rawPath.indexOf("?")
+    if (queryIdx < 0) return ""
+    return new URLSearchParams(rawPath.slice(queryIdx + 1)).get("key") || ""
+  } catch {
+    return ""
+  }
+}
+
+function GitDiffEditorPage() {
+  const { language } = useI18n()
+  const { resolvedTheme } = useTheme()
+  const zh = language === "zh"
+  const [diffKey, setDiffKey] = useState<string>(() => readActiveDiffKey())
+
+  useEffect(() => {
+    const sync = () => {
+      const next = readActiveDiffKey()
+      if (next) setDiffKey((cur) => (cur === next ? cur : next))
+    }
+    const onOpenDiff = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string }>).detail
+      if (detail?.key) setDiffKey(detail.key)
+    }
+    window.addEventListener("veloce:git-open-diff", onOpenDiff)
+    window.addEventListener("click", sync)
+    const timer = window.setInterval(sync, 400)
+    return () => {
+      window.removeEventListener("veloce:git-open-diff", onOpenDiff)
+      window.removeEventListener("click", sync)
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  const entry = diffKey ? gitDiffStore.get(diffKey) : undefined
+  const diffContents = useMemo(
+    () => (entry?.diff ? parseUnifiedDiff(entry.diff, entry.file.path) : null),
+    [entry],
+  )
+
+  if (!entry) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">
+        {zh ? "请在源代码管理中选择一个更改的文件查看差异" : "Select a changed file in Source Control to inspect its diff"}
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-background px-3 text-xs select-none">
+        <span className="truncate font-mono text-foreground/90" title={entry.file.path}>
+          {entry.file.path}
+        </span>
+        <span className="shrink-0 truncate text-muted-foreground">
+          {entry.label}
+          {entry.file.status ? ` · ${entry.file.status}` : ""}
+        </span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {diffContents ? (
+          <DiffEditor
+            height="100%"
+            original={diffContents.original}
+            modified={diffContents.modified}
+            language={diffContents.language}
+            theme={applyGlobalMonacoTheme(resolvedTheme === "dark")}
+            beforeMount={() => {
+              applyGlobalMonacoTheme(resolvedTheme === "dark")
+            }}
+            onMount={() => {
+              monaco.editor.setTheme(applyGlobalMonacoTheme(resolvedTheme === "dark"))
+            }}
+            options={{
+              readOnly: true,
+              originalEditable: false,
+              renderSideBySide: true,
+              minimap: { enabled: false },
+              wordWrap: "off",
+              automaticLayout: true,
+              renderOverviewRuler: false,
+              renderIndicators: true,
+              diffCodeLens: false,
+              fontSize: 13,
+            }}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center p-8 text-center text-sm text-muted-foreground">
+            {entry.file.status.includes("?")
+              ? zh
+                ? "未跟踪文件，暂无 Git 差异"
+                : "Untracked file; no Git diff yet."
+              : zh
+                ? "该文件暂无文本差异"
+                : "No text diff is available for this comparison."}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 interface WorkspaceGitFile {
   path: string
   status: string
@@ -294,7 +465,7 @@ function GitPanel(props: Record<string, unknown>) {
         <div key={`${staged ? "staged" : "change"}-${file.path}`} className={cn("group flex items-center gap-1 rounded px-2 py-1 text-xs hover:bg-muted/60", !showDir && "pl-6")}>
           <button
             type="button"
-            onClick={() => setSelectedDiff({
+            onClick={() => openDiffInEditorTab({
               file,
               label: staged ? (zh ? "已暂存的差异 (Index vs HEAD)" : "Staged diff (Index vs HEAD)") : (zh ? "工作区差异 (Working Tree)" : "Working tree diff"),
               diff: staged ? (file.staged_diff || file.diff) : file.diff,
@@ -851,7 +1022,7 @@ function GitPanel(props: Record<string, unknown>) {
                                     <button
                                       key={`${commit.hash}-${file.path}`}
                                       type="button"
-                                      onClick={() => setSelectedDiff({
+                                      onClick={() => openDiffInEditorTab({
                                         file,
                                         label: `${commit.short_hash} · ${commit.subject}`,
                                         diff: file.diff,
@@ -1088,6 +1259,12 @@ function GitStatusBarItem(props: Record<string, unknown>) {
 }
 
 export default function apply(ctx: DashboardContext) {
+  ctx.page({
+    frame: "chat",
+    path: "/chat/git/diff",
+    component: GitDiffEditorPage,
+    layout: "full",
+  })
   ctx.slot("chat.sidebar.tab-types", GitTabType, "chat-git.tab-type", 15, "/chat")
   ctx.slot("chat.sidebar.tab-content", GitTabContent, "chat-git.tab-content", 15, "/chat")
   ctx.slot("statusbar.left", GitStatusBarItem, "chat-git.statusbar", 10)

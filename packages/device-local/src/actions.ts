@@ -13,7 +13,7 @@
 import { runCommandProcess } from "./sandbox/process.js";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { arch, homedir, hostname, platform, release } from "node:os";
 import path from "node:path";
 
@@ -253,6 +253,38 @@ export async function writeTextFile(
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, content, "utf8");
   return { path: target, size: Buffer.byteLength(content), ...lineDiff(previous, content) };
+}
+
+export async function copyPath(
+  input: Record<string, unknown>,
+): Promise<{ source_path: string; target_path: string; moved: boolean }> {
+  const workspacePath = input.workspace_path;
+  const { target: source } = workingPath({
+    workspace_path: workspacePath,
+    path: input.source_path,
+  });
+  const { target } = workingPath({
+    workspace_path: workspacePath,
+    path: input.target_path,
+  });
+  if (source === target) throw Error("Source and target paths are identical");
+  if (target.startsWith(`${source}${path.sep}`)) {
+    throw Error("Cannot copy or move a directory into itself");
+  }
+  await stat(source);
+  await mkdir(path.dirname(target), { recursive: true });
+  const move = input.move === true;
+  if (move) {
+    try {
+      await rename(source, target);
+    } catch {
+      await cp(source, target, { recursive: true, force: false, errorOnExist: true });
+      await rm(source, { recursive: true, force: true });
+    }
+  } else {
+    await cp(source, target, { recursive: true, force: false, errorOnExist: true });
+  }
+  return { source_path: source, target_path: target, moved: move };
 }
 
 export async function listDirectory(
