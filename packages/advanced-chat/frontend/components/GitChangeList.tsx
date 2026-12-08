@@ -1,5 +1,5 @@
 import { FileCode2, FileMinus2, FilePenLine, FilePlus2, FileQuestion } from "lucide-react"
-import { cn } from "@/lib/utils"
+import { cn } from "@velocelab/dashboard/frontend"
 
 export interface GitChangeFile {
   path: string
