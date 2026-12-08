@@ -88,6 +88,7 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
 
   const chat = ctx.component["advanced-chat"] as AdvancedChatService;
   const controllers = new Map<string, AbortController>();
+  const continuationLocks = new Set<string>();
 
   const notifyMainChat = async (userId: number, sessionId: string, parentRunId: string, finishedTaskId: string) => {
     if (!cfg.autoContinueMainChat) return;
@@ -137,28 +138,37 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
     }
 
     // 2. No active run is currently executing — fall back to starting a follow-up turn once the batch is done.
+    const lockKey = `${userId}:${sessionId}:${parentRunId || finishedTaskId}`;
+    if (continuationLocks.has(lockKey)) return;
+    continuationLocks.add(lockKey);
     let tasks: any[];
-    if (parentRunId) {
-      tasks = await db.select("advanced_chat_subagent_tasks", {
-        user_id: userId,
-        session_id: sessionId,
-        parent_run_id: parentRunId,
-      });
-      const unnotified = tasks.filter((t) => t.continuation_started !== true && t.status !== "cancelled");
-      if (!unnotified.length || tasks.some((t) => ["queued", "running"].includes(String(t.status)))) return;
-      tasks = unnotified;
-      await db.update(
-        "advanced_chat_subagent_tasks",
-        { user_id: userId, session_id: sessionId, parent_run_id: parentRunId },
-        { continuation_started: true, updated_at: new Date().toISOString() },
-      );
-    } else {
-      tasks = [finished];
-      await db.update(
-        "advanced_chat_subagent_tasks",
-        { id: finishedTaskId, user_id: userId },
-        { continuation_started: true, updated_at: new Date().toISOString() },
-      );
+    try {
+      if (parentRunId) {
+        tasks = await db.select("advanced_chat_subagent_tasks", {
+          user_id: userId,
+          session_id: sessionId,
+          parent_run_id: parentRunId,
+        });
+        const unnotified = tasks.filter((t) => t.continuation_started !== true && t.status !== "cancelled");
+        if (!unnotified.length || tasks.some((t) => ["queued", "running"].includes(String(t.status)))) return;
+        tasks = unnotified;
+        await db.update(
+          "advanced_chat_subagent_tasks",
+          { user_id: userId, session_id: sessionId, parent_run_id: parentRunId },
+          { continuation_started: true, updated_at: new Date().toISOString() },
+        );
+      } else {
+        const latest: any = await db.selectOne("advanced_chat_subagent_tasks", { id: finishedTaskId, user_id: userId });
+        if (!latest || latest.continuation_started === true || latest.status === "cancelled") return;
+        tasks = [latest];
+        await db.update(
+          "advanced_chat_subagent_tasks",
+          { id: finishedTaskId, user_id: userId },
+          { continuation_started: true, updated_at: new Date().toISOString() },
+        );
+      }
+    } finally {
+      continuationLocks.delete(lockKey);
     }
 
     const source: any = await db.selectOne("advanced_chat_sessions", { id: sessionId, user_id: userId });
@@ -215,13 +225,13 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
     const timer = setTimeout(() => controller.abort(new Error("Sub-agent timed out")), timeoutMs);
 
     void (async () => {
-      await db.update(
-        "advanced_chat_subagent_tasks",
-        { id: taskRow.id, user_id: userId },
-        { status: "running", error: "", updated_at: new Date().toISOString(), finished_at: null },
-      );
-
       try {
+        await db.update(
+          "advanced_chat_subagent_tasks",
+          { id: taskRow.id, user_id: userId },
+          { status: "running", error: "", updated_at: new Date().toISOString(), finished_at: null },
+        );
+
         const prompt = isFollowUp
           ? [taskRow.context ? `Additional context:\n${taskRow.context}` : "", taskRow.task].filter(Boolean).join("\n\n")
           : [
@@ -281,7 +291,7 @@ export async function apply(ctx: Context, cfg: ChatSubagentConfig) {
         controllers.delete(taskRow.id);
       }
 
-      await notifyMainChat(userId, taskRow.session_id, taskRow.parent_run_id, taskRow.id);
+      await notifyMainChat(userId, taskRow.session_id, taskRow.parent_run_id, taskRow.id).catch(() => undefined);
     })();
   };
 
