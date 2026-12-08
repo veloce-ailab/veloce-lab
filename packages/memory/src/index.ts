@@ -478,8 +478,13 @@ export async function apply(ctx: Context, cfg: MemoryConfig) {
         await db.remove("advanced_chat_memory_documents", { id, user_id: uid });
       s.respond({ success: true }, "json");
     });
-  const ownedGroup = async (uid: number, groupId: string) =>
-    db.selectOne("advanced_chat_chat_groups", { id: groupId, user_id: uid });
+  const ownedGroup = async (uid: number, groupId: string) => {
+    const chatGroups = (ctx as any).getComponent?.("chat-groups") as
+      | { getGroupWithMembers(userId: number, groupId: string): Promise<{ group?: unknown }> }
+      | undefined;
+    if (!chatGroups) return undefined;
+    return (await chatGroups.getGroupWithMembers(uid, groupId)).group;
+  };
   const groupMemory = async (uid: number, groupId: string, id?: string) =>
     db.selectOne(
       "advanced_chat_memory_documents",
