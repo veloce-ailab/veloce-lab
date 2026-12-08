@@ -2994,6 +2994,8 @@ __metadata:
     "@tanstack/react-query": "npm:^5.100.14"
     "@velocelab/adapters": "npm:^0.1.4"
     "@velocelab/agent-runtime": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/database-core": "npm:^0.1.1"
     "@velocelab/file": "npm:^0.1.2"
     "@velocelab/message": "npm:^0.1.4"
     "@velocelab/user": "npm:^0.1.5"
@@ -3023,6 +3025,8 @@ __metadata:
 "@velocelab/audit@workspace:packages/audit":
   version: 0.0.0-use.local
   resolution: "@velocelab/audit@workspace:packages/audit"
+  dependencies:
+    "@velocelab/database-core": "npm:^0.1.1"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3077,7 +3081,6 @@ __metadata:
     "@types/react": "npm:^19"
     "@types/react-dom": "npm:^19"
     "@types/react-is": "npm:^19"
-    "@velocelab/sandbox": "npm:0.1.0"
     "@xterm/addon-fit": "npm:^0.10.0"
     "@xterm/xterm": "npm:^5.3.0"
     class-variance-authority: "npm:^0.7.1"
@@ -3104,6 +3107,7 @@ __metadata:
   resolution: "@velocelab/billing@workspace:packages/billing"
   dependencies:
     "@velocelab/dashboard": "npm:^0.1.6"
+    "@velocelab/database-core": "npm:^0.1.1"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3154,6 +3158,8 @@ __metadata:
   resolution: "@velocelab/channel-admin@workspace:packages/channel-admin"
   dependencies:
     "@velocelab/adapters": "npm:^0.1.4"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/database-core": "npm:^0.1.1"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3162,6 +3168,10 @@ __metadata:
 "@velocelab/channel@workspace:packages/channel":
   version: 0.0.0-use.local
   resolution: "@velocelab/channel@workspace:packages/channel"
+  dependencies:
+    "@velocelab/advanced-chat": "npm:^0.1.6"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/database-core": "npm:^0.1.1"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3190,6 +3200,8 @@ __metadata:
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
     "@velocelab/dashboard": "npm:^0.1.6"
+    "@velocelab/database-core": "npm:^0.1.1"
+    "@velocelab/file": "npm:^0.1.2"
     "@velocelab/sidebar": "npm:^0.1.3"
     "@vitejs/plugin-react": "npm:^6.0.1"
     lucide-react: "npm:^1.16.0"
@@ -3230,6 +3242,23 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@velocelab/chat-groups@workspace:packages/chat-groups":
+  version: 0.0.0-use.local
+  resolution: "@velocelab/chat-groups@workspace:packages/chat-groups"
+  dependencies:
+    "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.6"
+    "@velocelab/database-core": "npm:^0.1.1"
+    "@vitejs/plugin-react": "npm:^6.0.1"
+    lucide-react: "npm:^1.16.0"
+    react: "npm:^19.2.6"
+    react-dom: "npm:^19.2.6"
+    vite: "npm:^8.0.12"
+  peerDependencies:
+    yumeri: ^3.0.0
+  languageName: unknown
+  linkType: soft
+
 "@velocelab/chat-side-ask@workspace:packages/chat-side-ask":
   version: 0.0.0-use.local
   resolution: "@velocelab/chat-side-ask@workspace:packages/chat-side-ask"
@@ -3255,6 +3284,7 @@ __metadata:
   resolution: "@velocelab/chat-subagent@workspace:packages/chat-subagent"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3265,7 +3295,9 @@ __metadata:
   resolution: "@velocelab/chat-terminal@workspace:packages/chat-terminal"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/connector": "npm:^0.1.3"
     "@velocelab/dashboard": "npm:^0.1.6"
+    "@velocelab/database-core": "npm:^0.1.1"
     "@velocelab/sidebar": "npm:^0.1.3"
     "@vitejs/plugin-react": "npm:^6.0.1"
     "@xterm/addon-fit": "npm:^0.10.0"
@@ -3303,6 +3335,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/community@workspace:packages/community"
   dependencies:
+    "@velocelab/dashboard": "npm:^0.1.8"
     "@vitejs/plugin-react": "npm:^6.0.1"
     react: "npm:^19.2.6"
     vite: "npm:^8.0.12"
@@ -3316,6 +3349,7 @@ __metadata:
   resolution: "@velocelab/companion@workspace:packages/companion"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
     "@velocelab/file": "npm:^0.1.2"
     "@vitejs/plugin-react": "npm:^6.0.1"
     lucide-react: "npm:^1.16.0"
@@ -3333,6 +3367,7 @@ __metadata:
   resolution: "@velocelab/connector@workspace:packages/connector"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3366,6 +3401,7 @@ __metadata:
   resolution: "@velocelab/delivery@workspace:packages/delivery"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
     "@vitejs/plugin-react": "npm:^6.0.1"
     react: "npm:^19.2.6"
     vite: "npm:^8.0.12"
@@ -3435,6 +3471,7 @@ __metadata:
   resolution: "@velocelab/external-plugin@workspace:packages/external-plugin"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
     "@velocelab/mcp": "npm:^0.1.2"
   peerDependencies:
     yumeri: ^3.0.0
@@ -3461,19 +3498,6 @@ __metadata:
     react-dom: "npm:^19.2.6"
     react-router-dom: "npm:^7.13.1"
     typescript: "npm:^5.9.2"
-    vite: "npm:^8.0.12"
-  peerDependencies:
-    yumeri: ^3.0.0
-  languageName: unknown
-  linkType: soft
-
-"@velocelab/guide@workspace:packages/guide":
-  version: 0.0.0-use.local
-  resolution: "@velocelab/guide@workspace:packages/guide"
-  dependencies:
-    "@velocelab/dashboard": "npm:^0.1.6"
-    "@vitejs/plugin-react": "npm:^6.0.1"
-    react: "npm:^19.2.6"
     vite: "npm:^8.0.12"
   peerDependencies:
     yumeri: ^3.0.0
@@ -3522,6 +3546,9 @@ __metadata:
   resolution: "@velocelab/knowledge@workspace:packages/knowledge"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.5"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/database-core": "npm:^0.1.1"
+    "@velocelab/file": "npm:^0.1.2"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3551,6 +3578,7 @@ __metadata:
   resolution: "@velocelab/mcp@workspace:packages/mcp"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3561,6 +3589,7 @@ __metadata:
   resolution: "@velocelab/memory@workspace:packages/memory"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.5"
+    "@velocelab/dashboard": "npm:^0.1.8"
     "@vitejs/plugin-react": "npm:^6.0.1"
     react: "npm:^19.2.6"
     vite: "npm:^8.0.12"
@@ -3695,20 +3724,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@velocelab/sandbox@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@velocelab/sandbox@npm:0.1.0"
-  peerDependencies:
-    yumeri: ^3.0.0
-  checksum: 10c0/6e058099d8f45d60e1b9f1e6e533ec5c83173bcb9161917671850653ae4e7a427cf7f6c0fc557683c3965b5dde0dab3f8712164655859e569e937fdd3eacf34e
-  languageName: node
-  linkType: hard
-
 "@velocelab/scheduler@workspace:packages/scheduler":
   version: 0.0.0-use.local
   resolution: "@velocelab/scheduler@workspace:packages/scheduler"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3750,6 +3771,8 @@ __metadata:
   resolution: "@velocelab/skill@workspace:packages/skill"
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
+    "@velocelab/file": "npm:^0.1.2"
   peerDependencies:
     yumeri: ^3.0.0
   languageName: unknown
@@ -3845,6 +3868,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@velocelab/uptime@workspace:packages/uptime"
   dependencies:
+    "@velocelab/dashboard": "npm:^0.1.8"
     "@velocelab/database-core": "npm:^0.1.1"
   peerDependencies:
     yumeri: ^3.0.0
@@ -3871,6 +3895,7 @@ __metadata:
   dependencies:
     "@velocelab/advanced-chat": "npm:^0.1.4"
     "@velocelab/connector": "npm:^0.1.3"
+    "@velocelab/dashboard": "npm:^0.1.8"
     "@velocelab/file": "npm:^0.1.2"
   peerDependencies:
     yumeri: ^3.0.0

@@ -73,11 +73,6 @@ declare module "@yumerijs/types" {
     advanced_chat_user_settings: ModelTypes.HarnessUserSettings;
     advanced_chat_files: ModelTypes.AdvancedChatFile;
     advanced_chat_run_events: ModelTypes.AdvancedChatRunEvent;
-    advanced_chat_chat_groups: ModelTypes.AdvancedChatChatGroup;
-    advanced_chat_chat_group_members: ModelTypes.AdvancedChatChatGroupMember;
-    advanced_chat_chat_group_messages: ModelTypes.AdvancedChatChatGroupMessage;
-    advanced_chat_private_conversations: ModelTypes.AdvancedChatPrivateConversation;
-    advanced_chat_private_messages: ModelTypes.AdvancedChatPrivateMessage;
     advanced_chat_scheduled_tasks: ModelTypes.AdvancedChatScheduledTask;
     advanced_chat_workspaces: ModelTypes.AdvancedChatWorkspace;
     advanced_chat_session_tasks: ModelTypes.AdvancedChatSessionTask;

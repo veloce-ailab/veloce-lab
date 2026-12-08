@@ -9,12 +9,10 @@ function GroupsSidebarView(props: Record<string, unknown>) {
 }
 import Agents from "./pages/Agents";
 import AgentEditor from "./pages/AgentEditor";
-import AgentGroupsPage from "./pages/AgentGroupsPage";
-import ChatGroups from "./pages/ChatGroups";
 import AdvancedChatManagement from "./pages/AdvancedChatManagement";
 import AssistantSettings from "./pages/AssistantSettings";
 import { Navigate, type DashboardContext } from "@velocelab/dashboard/frontend";
-import { Bot, LayoutGrid, MessageSquare, MessagesSquare, Plus, RefreshCw, Settings } from "lucide-react";
+import { Bot, MessageSquare, Plus, RefreshCw, Settings } from "lucide-react";
 import { registerBuiltinOperationRenderers } from "./lib/operation-renderers";
 
 const AdvancedChatRedirect = () => <Navigate to="/settings/chat" replace />;
@@ -56,13 +54,6 @@ export function apply(ctx: DashboardContext) {
   ctx.frame({ id: "chat", path: "/chat", component: ChatWorkspace });
   ctx.page({ frame: "chat", path: "/chat", component: Chat, home: true, layout: "full" });
   ctx.page({ frame: "chat", path: "/chat/session/:id", component: Chat, layout: "full" });
-  ctx.page({
-    frame: "chat",
-    path: "/chat/groups",
-    component: ChatGroups,
-    nav: { id: "chat-groups", label: "聊天群组", icon: MessagesSquare, order: 20, scope: "chat", group: "direct" },
-  });
-  ctx.page({ frame: "chat", path: "/chat/groups/:groupID", component: ChatGroups });
   ctx.slot("framework.sidebar.view", GroupsSidebarView, "chat.groups.sidebar", 20);
   ctx.page({
     frame: "chat",
@@ -71,12 +62,6 @@ export function apply(ctx: DashboardContext) {
     nav: { id: "chat-agents", labelKey: "nav.agents", icon: Bot, order: 10, scope: "chat", group: "agents" },
   });
   ctx.page({ frame: "chat", path: "/chat/agents/:id", component: AgentEditor });
-  ctx.page({
-    frame: "chat",
-    path: "/chat/agent-groups/*",
-    component: AgentGroupsPage,
-    nav: { id: "chat-agent-groups", label: "工作室", icon: LayoutGrid, order: 40, scope: "chat", group: "agents" },
-  });
 
   // The console sidebar lists unscoped navigation, which is how the chat area is
   // reached from the rest of the console.
