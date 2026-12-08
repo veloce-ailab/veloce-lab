@@ -97,6 +97,9 @@ const publicAPIPrefixes = [
   "/api/auth/provider/",
   "/api/auth/callback/",
 ];
+const publicAPIPatterns = [
+  /^\/api\/message-channels\/[^/]+\/[^/]+\/webhook$/,
+];
 const assetPattern = /\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx|css|map|json|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|wasm)$/i;
 
 /** Static files the pre-authentication pages are built from. */
@@ -113,7 +116,8 @@ export function isPublicRequest(pathname: string) {
   if (publicPaths.has(pathname)) return true;
   if (isAssetRequest(pathname)) return true;
   if (publicAPIPaths.has(pathname)) return true;
-  return publicAPIPrefixes.some((prefix) => pathname.startsWith(prefix));
+  if (publicAPIPrefixes.some((prefix) => pathname.startsWith(prefix))) return true;
+  return publicAPIPatterns.some((pattern) => pattern.test(pathname));
 }
 
 /** True when the caller wants a payload rather than a document. */
@@ -855,6 +859,9 @@ export async function apply(ctx: Context, config: AuthConfig) {
       }
       if (requestedPermission !== undefined) updates.permission_level = requestedPermission;
       const updated = await userService.update(target.id, updates);
+      if (secret) {
+        await db.remove("user_sessions", { user_id: target.id });
+      }
       session.respond({ user: updated ? publicUser(updated) : publicUser(target) }, "json");
     });
 
@@ -893,6 +900,8 @@ export async function apply(ctx: Context, config: AuthConfig) {
         session.respond({ error: "configured" }, "json");
         return;
       }
+      await db.remove("auth_identities", { user_id: id });
+      await db.remove("user_sessions", { user_id: id });
       await db.remove("users", { id });
       session.respond({ success: true }, "json");
     });
