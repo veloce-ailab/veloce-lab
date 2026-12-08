@@ -11,7 +11,8 @@
 // from anyone: enabled is a column, the provider reads it every run, and the
 // next run simply does not see the plugin.
 import { randomBytes, randomUUID } from "node:crypto";
-import { join, relative, sep } from "node:path";
+import { rm } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Database, Schema, Session } from "yumeri";
 import "@velocelab/dashboard";
 import "@velocelab/advanced-chat";
@@ -361,8 +362,31 @@ export async function apply(ctx: Context, cfg: ExternalPluginConfig) {
     // A plugin that disappeared from the repository stops existing here too.
     for (const plugin of await pluginsOf(userId)) {
       if (plugin.marketplaceId === marketplaceId && !keep.has(plugin.slug)) {
+        await cleanupPluginState(userId, plugin.mcpServers.map((s: any) => String(s.id)));
         await db.remove("external_plugins", { id: plugin.id, user_id: userId });
       }
+    }
+  };
+
+  const resolveInside = (baseDir: string, ...segments: string[]): string => {
+    const base = resolve(baseDir);
+    for (const seg of segments) {
+      if (seg.includes("\0")) throw Error("Invalid path segment");
+    }
+    const candidate = resolve(base, ...segments);
+    const rel = relative(base, candidate);
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw Error("Path escapes target directory");
+    }
+    return candidate;
+  };
+
+  const cleanupPluginState = async (userId: number, serverIds: string[]) => {
+    for (const serverId of serverIds) {
+      if (!serverId) continue;
+      await db.remove("external_plugin_credentials", { user_id: userId, server_id: serverId }).catch(() => undefined);
+      await db.remove("external_plugin_oauth", { user_id: userId, server_id: serverId }).catch(() => undefined);
+      await db.remove("external_plugin_oauth_states", { user_id: userId, server_id: serverId }).catch(() => undefined);
     }
   };
 
@@ -406,7 +430,8 @@ export async function apply(ctx: Context, cfg: ExternalPluginConfig) {
     });
     if (!marketplace) throw Error("The marketplace this plugin came from is gone");
     const slug = String(row.slug);
-    const target = join(root, String(marketplace.directory), "plugins", slug);
+    const pluginsRoot = resolveInside(root, String(marketplace.directory), "plugins");
+    const target = resolveInside(pluginsRoot, slug);
     // The commit is the exact pin, a branch or tag is what the marketplace
     // asked to follow, and the default branch is the last resort.
     let failure: unknown;
@@ -424,8 +449,9 @@ export async function apply(ctx: Context, cfg: ExternalPluginConfig) {
       const line = detail.split("\n").map((entry) => entry.trim()).find(Boolean) ?? detail;
       throw Error(`${source.url} could not be fetched: ${line.replace(/^fatal:\s*/i, "")}`);
     }
+    const contentDir = source.path ? resolveInside(target, String(source.path)) : target;
     const parsed = parsePluginFiles(
-      await collectPluginFiles(source.path ? join(target, String(source.path)) : target),
+      await collectPluginFiles(contentDir),
     );
     if (!parsed) throw Error("Nothing in that repository could be read as a plugin");
     await db.update(
@@ -494,10 +520,20 @@ export async function apply(ctx: Context, cfg: ExternalPluginConfig) {
       return sync(userId, row);
     },
     async removeMarketplace(userId: number, id: string) {
-      const row = await readMarketplace(userId, id);
+      const row: any = await readMarketplace(userId, id);
       if (!row) return false;
+      const plugins = (await pluginsOf(userId)).filter((plugin) => plugin.marketplaceId === id);
+      for (const plugin of plugins) {
+        await cleanupPluginState(userId, plugin.mcpServers.map((s: any) => String(s.id)));
+      }
       await db.remove("external_plugins", { marketplace_id: id, user_id: userId });
       await db.remove("external_plugin_marketplaces", { id, user_id: userId });
+      try {
+        const dir = resolveInside(root, String(row.directory || id));
+        await rm(dir, { recursive: true, force: true });
+      } catch {
+        // Ignore invalid or already-removed directories.
+      }
       return true;
     },
     plugins: pluginsOf,
@@ -870,7 +906,7 @@ export async function apply(ctx: Context, cfg: ExternalPluginConfig) {
 <script>
 (() => {
   const payload = ${data};
-  try { if (window.opener) window.opener.postMessage(payload, "*") } catch (error) {}
+  try { if (window.opener) window.opener.postMessage(payload, window.location.origin) } catch (error) {}
   setTimeout(() => { try { window.close() } catch (error) {} }, 1200);
 })();
 </script>
