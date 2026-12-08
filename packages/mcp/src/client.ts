@@ -18,14 +18,52 @@ export class McpClient {
     private readonly maxResponseBytes = 4 << 20,
   ) {}
 
-  private async request(method: string, params: unknown = {}): Promise<any> {
+  private makeSignal(signal?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
+    return signal ? AbortSignal.any([signal, timeout]) : timeout;
+  }
+
+  private async readBoundedText(response: Response): Promise<string> {
+    const contentLength = Number(response.headers.get("content-length") ?? 0);
+    if (Number.isFinite(contentLength) && contentLength > this.maxResponseBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw Error("MCP response is too large");
+    }
+    if (!response.body) return "";
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let text = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalBytes += value.byteLength;
+        if (totalBytes > this.maxResponseBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw Error("MCP response is too large");
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+      return text;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private async request(
+    method: string,
+    params: unknown = {},
+    signal?: AbortSignal,
+  ): Promise<any> {
     const url = new URL(this.endpoint);
     if (!/^https?:$/.test(url.protocol))
       throw Error("MCP server URL must use HTTP(S)");
     const id = ++this.nextRequestId;
     const response = await fetch(url, {
       method: "POST",
-      signal: AbortSignal.timeout(this.requestTimeoutMs),
+      signal: this.makeSignal(signal),
       headers: {
         accept: "application/json, text/event-stream",
         "content-type": "application/json",
@@ -39,8 +77,8 @@ export class McpClient {
     if (!response.ok)
       throw Error(`MCP server returned HTTP ${response.status}`);
     const type = response.headers.get("content-type")?.toLowerCase() ?? "";
+    const text = await this.readBoundedText(response);
     if (type.includes("text/event-stream")) {
-      const text = await response.text();
       for (const event of text.split(/\n\s*\n/)) {
         const data = event
           .split("\n")
@@ -58,27 +96,28 @@ export class McpClient {
       }
       throw Error("MCP stream ended without a response");
     }
-    const text = await response.text();
-    if (Buffer.byteLength(text) > this.maxResponseBytes)
-      throw Error("MCP response is too large");
     const payload = JSON.parse(text);
     if (Array.isArray(payload))
       return payload.find((item) => item.result || item.error);
     return payload;
   }
 
-  async initialize() {
+  async initialize(signal?: AbortSignal) {
     if (this.initialized) return;
-    const result = await this.request("initialize", {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "veloce-advanced-chat", version: "1.0.0" },
-    });
+    const result = await this.request(
+      "initialize",
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "veloce-advanced-chat", version: "1.0.0" },
+      },
+      signal,
+    );
     if (result?.error)
       throw Error(result.error.message || "MCP initialize failed");
     const notice = await fetch(new URL(this.endpoint), {
       method: "POST",
-      signal: AbortSignal.timeout(30_000),
+      signal: this.makeSignal(signal),
       headers: {
         accept: "application/json, text/event-stream",
         "content-type": "application/json",
@@ -97,9 +136,9 @@ export class McpClient {
     this.initialized = true;
   }
 
-  async listTools() {
-    await this.initialize();
-    const response = await this.request("tools/list", {});
+  async listTools(signal?: AbortSignal) {
+    await this.initialize(signal);
+    const response = await this.request("tools/list", {}, signal);
     if (response?.error)
       throw Error(response.error.message || "MCP tools/list failed");
     return Array.isArray(response?.result?.tools) ? response.result.tools : [];
@@ -108,12 +147,17 @@ export class McpClient {
   async callTool(
     name: string,
     argumentsValue: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<McpToolResult> {
-    await this.initialize();
-    const response = await this.request("tools/call", {
-      name,
-      arguments: argumentsValue,
-    });
+    await this.initialize(signal);
+    const response = await this.request(
+      "tools/call",
+      {
+        name,
+        arguments: argumentsValue,
+      },
+      signal,
+    );
     if (response?.error)
       throw Error(response.error.message || "MCP tools/call failed");
     const result = response?.result ?? {};
