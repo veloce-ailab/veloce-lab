@@ -639,7 +639,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         seq: 999999, event: "cancelled", payload: "{}", created_at: timestamp,
       });
     }
-    const connector = ctx.getComponent("connector") as {
+    const connector = (ctx as any).getComponent?.("connector") as {
       cancelRunTasks(userId: number, runId: string): Promise<void>;
     } | undefined;
     await connector?.cancelRunTasks(run.user_id, run.id);
@@ -2745,14 +2745,15 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           return cancelledResult();
         }
         const finishedAt = new Date().toISOString();
+        const runStatus = finishReason === "error" ? "failed" : "completed";
         const completed = await db.update(
           "advanced_chat_runs",
           { id: runId, user_id: userId, status: "running" },
           {
             tool_calls: toolCallDetails.length,
             current_round: round,
-            status: "completed",
-            status_message: "",
+            status: runStatus,
+            status_message: runStatus === "failed" ? "Upstream completion failed" : "",
             assistant_message_id: assistantMessageId,
             tool_call_details: JSON.stringify(toolCallDetails),
             first_token_ms: firstTokenMS,

@@ -36,21 +36,27 @@ export function registerSessionTaskTools(
           : [];
         if (!items.length || items.length > 50)
           throw Error("tasks must contain 1-50 items");
+        const validated = items.map((item: any) => {
+          const title = text(item?.title, 200);
+          if (!title) throw Error("each task needs a non-empty title");
+          return {
+            title,
+            description: text(item?.description, 2000),
+          };
+        });
         await db.remove("advanced_chat_session_tasks", {
           user_id: context.userId,
           session_id: context.sessionId,
         });
         const now = new Date().toISOString();
-        for (let index = 0; index < items.length; index += 1) {
-          const title = text(items[index]?.title, 200);
-          if (!title) throw Error("each task needs a non-empty title");
+        for (let index = 0; index < validated.length; index += 1) {
           await db.create("advanced_chat_session_tasks", {
             id: `task-${randomUUID()}`,
             user_id: context.userId,
             session_id: context.sessionId,
             position: index + 1,
-            title,
-            description: text(items[index]?.description, 2000),
+            title: validated[index].title,
+            description: validated[index].description,
             status: "pending",
             note: "",
             created_at: now,
