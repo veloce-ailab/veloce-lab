@@ -78,6 +78,7 @@ const desktopApprovalNotificationOwners = new Map<string, Electron.WebContents>(
 const desktopApprovalNotifications = new Map<string, Notification>()
 let builtinServerEnabled = true
 let builtinServerProcess: ChildProcess | null = null
+let builtinServerStartPromise: Promise<BuiltinServerStatus> | null = null
 let builtinServerRestarts = 0
 let serverReady = false
 let activeServerURL = ""
@@ -92,6 +93,7 @@ function titleBarOverlayOptions(theme = desktopTitleBarTheme || (nativeTheme.sho
 }
 
 function applyTitleBarOverlayTheme() {
+  if (!titleBarOverlaySupported) return
   for (const window of appWindows) {
     if (window && !window.isDestroyed()) {
       window.setTitleBarOverlay(titleBarOverlayOptions())
@@ -333,76 +335,91 @@ async function waitForServer(url: string, timeoutMs: number) {
   throw new Error(`The built-in server did not answer within ${Math.round(timeoutMs / 1000)} seconds`)
 }
 
-async function ensureBuiltinServerRunning() {
+async function ensureBuiltinServerRunning(): Promise<BuiltinServerStatus> {
   if (builtinServerProcess && !builtinServerProcess.killed && serverReady) {
     return builtinServerStatus
   }
-  try {
-    if (!fs.existsSync(serverEntry)) {
-      throw new Error(
-        `The built-in server payload is missing (${serverEntry}). Run \`npm run build:server\` (after \`yarn build\` in the repository root).`,
-      )
-    }
-    updateBuiltinServerStatus({ phase: "checking", message: "Preparing the built-in server", serverURL: "" })
-    const port = await resolveServerPort()
-    devLog(`port ${port}`)
-    await ensureDesktopServerConfig(port)
-    await fsp.writeFile(desktopServerLogPath(), "")
-    const runtime = fs.existsSync(serverRuntimePath) ? serverRuntimePath : process.execPath
-    const env: NodeJS.ProcessEnv = {
-      ...desktopProcessEnv(),
-      VELOCE_ROOT: process.env.VELOCE_ROOT || desktopServerDir(),
-      NODE_ENV: "production",
-      PORT: String(port),
-    }
-    if (runtime === process.execPath) {
-      // No bundled runtime: the shell's own Node is the next best thing.
-      env.ELECTRON_RUN_AS_NODE = "1"
-    }
-    updateBuiltinServerStatus({ phase: "starting", message: "Starting the built-in server", version: app.getVersion() })
-    devLog(`server: ${runtime} ${serverEntry} start -c ${desktopServerConfigPath()}`)
-    devLog(`config: ${desktopServerConfigPath()}`)
-    devLog(`log:    ${desktopServerLogPath()}`)
-    const child = spawn(runtime, [serverEntry, "start", "-c", desktopServerConfigPath()], {
-      cwd: serverRoot,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    })
-    builtinServerProcess = child
-    child.stdout?.on("data", (chunk: Buffer) => void appendServerLog(chunk))
-    child.stderr?.on("data", (chunk: Buffer) => void appendServerLog(chunk))
-    child.on("exit", () => {
-      builtinServerProcess = null
-      serverReady = false
-      if (isQuitting || !builtinServerEnabled) return
-      if (builtinServerRestarts < 3) {
-        builtinServerRestarts += 1
-        updateBuiltinServerStatus({ phase: "starting", message: "Restarting the built-in server", version: "" })
-        void ensureBuiltinServerRunning()
-        return
-      }
-      updateBuiltinServerStatus({ phase: "error", message: `The built-in server stopped. See ${desktopServerLogPath()}`, version: "" })
-    })
-    const url = `http://127.0.0.1:${port}`
-    devLog(`waiting for ${url}/api/public/settings`)
-    await waitForServer(url, 25_000)
-    serverReady = true
-    builtinServerRestarts = 0
-    updateBuiltinServerStatus({ phase: "running", message: "Built-in server is running", serverURL: url, version: app.getVersion() })
-    loadAppInWindows(url)
-  void refreshRecentSessions()
-    return builtinServerStatus
-  } catch (error) {
-    serverReady = false
-    const message = error instanceof Error ? error.message : "Failed to start the built-in server"
-    // Printed even without --dev: a shell that fails to start is exactly when
-    // someone is looking at a terminal.
-    process.stderr.write(`[desktop] built-in server failed: ${error instanceof Error ? error.stack || error.message : String(error)}\n`)
-    updateBuiltinServerStatus({ phase: "error", message })
-    void showServerFailure(message)
-    return builtinServerStatus
+  if (builtinServerStartPromise) {
+    return builtinServerStartPromise
   }
+  const run = (async (): Promise<BuiltinServerStatus> => {
+    try {
+      if (!fs.existsSync(serverEntry)) {
+        throw new Error(
+          `The built-in server payload is missing (${serverEntry}). Run \`npm run build:server\` (after \`yarn build\` in the repository root).`,
+        )
+      }
+      updateBuiltinServerStatus({ phase: "checking", message: "Preparing the built-in server", serverURL: "" })
+      const port = await resolveServerPort()
+      devLog(`port ${port}`)
+      await ensureDesktopServerConfig(port)
+      await fsp.writeFile(desktopServerLogPath(), "")
+      const runtime = fs.existsSync(serverRuntimePath) ? serverRuntimePath : process.execPath
+      const env: NodeJS.ProcessEnv = {
+        ...desktopProcessEnv(),
+        VELOCE_ROOT: process.env.VELOCE_ROOT || desktopServerDir(),
+        NODE_ENV: "production",
+        PORT: String(port),
+      }
+      if (runtime === process.execPath) {
+        // No bundled runtime: the shell's own Node is the next best thing.
+        env.ELECTRON_RUN_AS_NODE = "1"
+      }
+      updateBuiltinServerStatus({ phase: "starting", message: "Starting the built-in server", version: app.getVersion() })
+      devLog(`server: ${runtime} ${serverEntry} start -c ${desktopServerConfigPath()}`)
+      devLog(`config: ${desktopServerConfigPath()}`)
+      devLog(`log:    ${desktopServerLogPath()}`)
+      const child = spawn(runtime, [serverEntry, "start", "-c", desktopServerConfigPath()], {
+        cwd: serverRoot,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      })
+      builtinServerProcess = child
+      child.stdout?.on("data", (chunk: Buffer) => void appendServerLog(chunk))
+      child.stderr?.on("data", (chunk: Buffer) => void appendServerLog(chunk))
+      child.on("exit", () => {
+        if (builtinServerProcess !== child) return
+        builtinServerProcess = null
+        serverReady = false
+        if (isQuitting || !builtinServerEnabled) return
+        if (builtinServerRestarts < 3) {
+          builtinServerRestarts += 1
+          updateBuiltinServerStatus({ phase: "starting", message: "Restarting the built-in server", version: "" })
+          void ensureBuiltinServerRunning()
+          return
+        }
+        updateBuiltinServerStatus({ phase: "error", message: `The built-in server stopped. See ${desktopServerLogPath()}`, version: "" })
+      })
+      const url = `http://127.0.0.1:${port}`
+      devLog(`waiting for ${url}/api/public/settings`)
+      await waitForServer(url, 25_000)
+      if (builtinServerProcess !== child) {
+        return builtinServerStatus
+      }
+      serverReady = true
+      builtinServerRestarts = 0
+      updateBuiltinServerStatus({ phase: "running", message: "Built-in server is running", serverURL: url, version: app.getVersion() })
+      loadAppInWindows(url)
+      void refreshRecentSessions()
+      return builtinServerStatus
+    } catch (error) {
+      serverReady = false
+      const message = error instanceof Error ? error.message : "Failed to start the built-in server"
+      // Printed even without --dev: a shell that fails to start is exactly when
+      // someone is looking at a terminal.
+      process.stderr.write(`[desktop] built-in server failed: ${error instanceof Error ? error.stack || error.message : String(error)}\n`)
+      updateBuiltinServerStatus({ phase: "error", message })
+      void showServerFailure(message)
+      return builtinServerStatus
+    }
+  })()
+  builtinServerStartPromise = run
+  return run.finally(() => {
+    if (builtinServerStartPromise === run) {
+      builtinServerStartPromise = null
+    }
+  })
 }
 
 function stopBuiltinServer() {
@@ -414,6 +431,16 @@ function stopBuiltinServer() {
   builtinServerProcess = null
   serverReady = false
   child.kill()
+  const forceKillTimer = setTimeout(() => {
+    try {
+      if (child.exitCode === null && !child.killed) {
+        child.kill("SIGKILL")
+      }
+    } catch {
+      // Process already exited.
+    }
+  }, 5_000)
+  forceKillTimer.unref()
 }
 
 /**
@@ -421,6 +448,9 @@ function stopBuiltinServer() {
  * else is the built-in one, which is the only origin the bridge trusts.
  */
 function trustedServerURL() {
+  if (desktopSettings.developerMode && /^https?:\/\//i.test(desktopSettings.serverURL)) {
+    return desktopSettings.serverURL.replace(/\/+$/, "")
+  }
   return builtinServerStatus.serverURL || `http://127.0.0.1:${preferredServerPort}`
 }
 
@@ -628,7 +658,7 @@ function isTrustedSender(frameURL: string) {
   if (!frameURL) return false
   try {
     const parsed = new URL(frameURL)
-    if (parsed.protocol === "file:") return decodeURIComponent(parsed.pathname) === shellPagePath
+    if (parsed.protocol === "file:") return path.resolve(fileURLToPath(parsed)) === path.resolve(shellPagePath)
     return parsed.origin === trustedOrigin()
   } catch {
     return false
