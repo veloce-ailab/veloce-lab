@@ -7576,11 +7576,7 @@ function normalizeWorkspaceSkill(value: unknown): WorkspaceSkill | null {
   }
 }
 
-function validateAttachment(file: File, settings: AdvancedChatSettings, copy: ChatCopy) {
-  const type = attachmentFileType(file)
-  if (!mimeAllowed(type, settings.attachment_allowed_types)) {
-    return copy.attachmentTypeBlocked.replace("{file}", file.name).replace("{type}", type)
-  }
+function validateAttachment(_file: File, _settings: AdvancedChatSettings, _copy: ChatCopy) {
   return ""
 }
 

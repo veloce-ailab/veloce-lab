@@ -451,9 +451,11 @@ export function apply(ctx: Context) {
         },
       },
       group: {
+        account: { zh: "账户", en: "Account", ja: "アカウント" },
         general: { zh: "通用", en: "General", ja: "一般" },
         ai: { zh: "智能体", en: "Agents", ja: "エージェント" },
         chat: { zh: "聊天", en: "Chat", ja: "チャット" },
+        extensions: { zh: "扩展", en: "Extensions", ja: "拡張機能" },
         system: { zh: "系统", en: "System", ja: "システム" },
       },
     },

@@ -16,5 +16,5 @@ function PluginVersionNotice({ name }: { name?: string }) {
   const update = item.availableVersion && item.availableVersion !== item.currentVersion
   return <Badge variant={update ? "outline" : "secondary"}>{update ? `可更新：${item.currentVersion} → ${item.availableVersion}` : `已是最新：${item.currentVersion}`}{item.fixedVersion ? ` · 已固定 ${item.fixedVersion}` : ""}</Badge>
 }
-export function apply(ctx: DashboardContext) { ctx.page({ frame: "settings", path: "/settings/plugin-updates", component: UpdateCheckerPage, nav: { id: "settings-plugin-updates", label: "插件更新", icon: RefreshCw, order: 55, scope: "settings", group: "general" } }); ctx.slot("settings.plugins.header", PluginVersionNotice, "update-checker.plugin-version-notice", 20) }
+export function apply(ctx: DashboardContext) { ctx.page({ frame: "settings", path: "/settings/plugin-updates", component: UpdateCheckerPage, nav: { id: "settings-plugin-updates", label: "插件更新", icon: RefreshCw, order: 30, scope: "settings", group: { id: "extensions", labelKey: "settings.group.extensions", order: 50 } } }); ctx.slot("settings.plugins.header", PluginVersionNotice, "update-checker.plugin-version-notice", 20) }
 export default apply

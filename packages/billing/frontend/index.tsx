@@ -7,7 +7,7 @@ export function apply(ctx: DashboardContext) {
     frame: "settings",
     path: "/settings/model-prices",
     component: ModelPrices,
-    nav: { id: "billing.modelPrices", labelKey: "billing.modelPrices", icon: DollarSign, order: 55, scope: "settings", group: { id: "ai", labelKey: "channelAdmin.settingsGroup", order: 20 } },
+    nav: { id: "billing.modelPrices", labelKey: "billing.modelPrices", icon: DollarSign, order: 55, scope: "settings", group: { id: "ai", labelKey: "channelAdmin.settingsGroup", order: 30 } },
   });
   // Quotas sit beside the price list but answer a different question: the price list
   // says what a token costs, this says how much of that cost a user may run up.
@@ -15,7 +15,7 @@ export function apply(ctx: DashboardContext) {
     frame: "settings",
     path: "/settings/user-quotas",
     component: UserQuotas,
-    nav: { id: "billing.userQuotas", labelKey: "billing.userQuotas", icon: Users, order: 56, scope: "settings", group: { id: "ai", labelKey: "channelAdmin.settingsGroup", order: 20 } },
+    nav: { id: "billing.userQuotas", labelKey: "billing.userQuotas", icon: Users, order: 56, scope: "settings", group: { id: "ai", labelKey: "channelAdmin.settingsGroup", order: 30 } },
   });
 }
 

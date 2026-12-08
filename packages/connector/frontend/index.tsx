@@ -6,7 +6,19 @@ import ConnectorCredentials from "./pages/ConnectorCredentials";
 const DevicesRedirect = () => <Navigate to="/settings/devices" replace />;
 
 export function apply(ctx: DashboardContext) {
-  ctx.page({ frame: "chat", path: "/chat/devices/*", component: DevicesRedirect });
+  ctx.page({ frame: "chat", path: "/chat/devices", component: DevicesRedirect });
+  ctx.page({
+    frame: "chat",
+    path: "/chat/devices/detail",
+    component: AdvancedChatDeviceDetail,
+    minimumPermissionLevel: 10,
+  });
+  ctx.page({
+    frame: "chat",
+    path: "/chat/devices/:id",
+    component: AdvancedChatDeviceDetail,
+    minimumPermissionLevel: 10,
+  });
   ctx.page({
     frame: "settings",
     path: "/settings/devices",

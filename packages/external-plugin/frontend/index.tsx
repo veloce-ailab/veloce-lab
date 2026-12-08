@@ -8,7 +8,7 @@ export function apply(ctx: DashboardContext) {
     frame: "settings",
     path: "/settings/external-plugins",
     component: ExternalPlugins,
-    nav: { id: "external-plugin.title", labelKey: "external-plugin.title", icon: Puzzle, order: 57, scope: "settings", group: { id: "ai", labelKey: "channelAdmin.settingsGroup", order: 20 } },
+    nav: { id: "external-plugin.title", labelKey: "external-plugin.title", icon: Puzzle, order: 57, scope: "settings", group: { id: "ai", labelKey: "channelAdmin.settingsGroup", order: 30 } },
   });
 }
 

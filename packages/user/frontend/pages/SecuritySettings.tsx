@@ -57,7 +57,7 @@ interface PasskeyCredential {
  * with the account page: the package that authenticates requests keeps nothing
  * that has to be rendered after a session exists.
  */
-export default function SecuritySettings() {
+export default function SecuritySettings({ embedded = false }: { embedded?: boolean }) {
   const { language, t } = useI18n()
   const copy = language === "zh" ? zhSecurityCopy : enSecurityCopy
   const queryClient = useQueryClient()
@@ -199,10 +199,17 @@ export default function SecuritySettings() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold">{copy.securitySettings}</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{copy.securityDescription}</p>
-      </div>
+      {embedded ? (
+        <div className="pt-2">
+          <h2 className="text-xl font-semibold">{copy.securitySettings}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">{copy.securityDescription}</p>
+        </div>
+      ) : (
+        <div>
+          <h1 className="text-3xl font-bold">{copy.securitySettings}</h1>
+          <p className="mt-2 text-sm text-muted-foreground">{copy.securityDescription}</p>
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         {publicSettings.sms_enabled && (

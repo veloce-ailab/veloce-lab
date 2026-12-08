@@ -315,10 +315,6 @@ export default function ChatGroups() {
       const next: GroupAttachment[] = []
       for (const file of Array.from(files)) {
         const type = groupAttachmentFileType(file)
-        if (!groupMimeAllowed(type, fileSettings?.attachment_allowed_types || defaultGroupAttachmentTypes)) {
-          error(zh ? `不支持的附件类型：${file.name}` : `Attachment type is not allowed: ${file.name}`)
-          continue
-        }
         const formData = new FormData()
         formData.append("file", file)
         const response = await api.post("/user/advanced-chat/files", formData)

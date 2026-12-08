@@ -241,7 +241,7 @@ function settingsNavigationGroups(t: Translate, permissionLevel: number): Settin
 
 /** Default order of the shell's own buckets; a declared section keeps its own order. */
 function settingsGroupOrder(id: string) {
-  const order: Record<string, number> = { general: 10, ai: 20, chat: 30, system: 40 }
+  const order: Record<string, number> = { account: 10, general: 20, ai: 30, chat: 40, extensions: 50, system: 60 }
   return order[id] ?? 100
 }
 

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
-import { Globe2, Info, KeyRound, Save, ShieldCheck } from "lucide-react"
+import { ExternalLink, Globe2, Info, KeyRound, Save, ShieldCheck } from "lucide-react"
 import {
   Button,
   Card,
@@ -87,7 +87,7 @@ export default function SystemSettings({ section = "proxy" }: { section?: System
   })
 
   const page = section === "about"
-    ? { title: "软件信息", description: "查看当前服务端和桌面端构建版本。" }
+    ? { title: "软件信息", description: "了解 Veloce Lab 项目信息、构建版本与开源协议。" }
     : { title: "网络代理", description: "配置群组和模型上游请求使用的网络代理。" }
   return (
     <div className="space-y-6">
@@ -100,9 +100,11 @@ export default function SystemSettings({ section = "proxy" }: { section?: System
           <h1 className="text-3xl font-bold">{page.title}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{page.description}</p>
         </div>
-        <div className="flex gap-2">
-          <Button className="gap-2" disabled={save.isPending || settings.isLoading} onClick={() => save.mutate()}><Save size={16} />保存更改</Button>
-        </div>
+        {section === "proxy" && (
+          <div className="flex gap-2">
+            <Button className="gap-2" disabled={save.isPending || settings.isLoading} onClick={() => save.mutate()}><Save size={16} />保存更改</Button>
+          </div>
+        )}
       </div>
 
       {section === "proxy" && <>
@@ -141,18 +143,49 @@ export default function SystemSettings({ section = "proxy" }: { section?: System
         </Card>
       </>}
 
-      {section === "about" &&
+      {section === "about" && <>
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2"><ShieldCheck size={18} />软件信息</CardTitle>
-            <CardDescription>当前服务端和桌面端构建版本。</CardDescription>
+            <CardTitle className="flex items-center gap-2"><ShieldCheck size={18} />Veloce Lab</CardTitle>
+            <CardDescription>你的新一代个人助理</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              Veloce Lab 是一个面向个人助理的 harness，基于 YumeriJS 框架构建，为 AI 能力、插件、工具和工作流提供统一的运行环境。
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <a href="https://github.com/veloce-ailab/veloce-lab" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted">
+                GitHub 仓库<ExternalLink size={13} />
+              </a>
+              <a href="https://yumeri.dev" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted">
+                Built on YumeriJS<ExternalLink size={13} />
+              </a>
+              <a href="https://github.com/veloce-ailab/veloce-lab/blob/main/LICENSE" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted">
+                AGPL-3.0 许可证<ExternalLink size={13} />
+              </a>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Info size={18} />版本与环境</CardTitle>
+            <CardDescription>当前服务端、桌面端构建版本与运行环境信息。</CardDescription>
           </CardHeader>
           <CardContent className="space-y-1">
+            <SettingsRow title="产品名称" description="Veloce Lab — 面向个人助理的统一运行环境"><span className="text-sm font-medium">Veloce Lab</span></SettingsRow>
             <SettingsRow title="后端版本" description="服务端 API 构建版本"><span className="font-mono text-sm">{form.backend_version || "dev"}</span></SettingsRow>
             <SettingsRow title="Desktop 前端版本" description="Electron 应用内置 Web 前端版本"><span className="font-mono text-sm">{import.meta.env.VITE_APP_VERSION || "0.1.0"}</span></SettingsRow>
-            <SettingsRow title="站点名称" description="产品名称固定为 Veloce"><span className="text-sm text-muted-foreground">Veloce</span></SettingsRow>
+            <SettingsRow title="底层框架" description="插件与服务运行框架"><span className="font-mono text-sm">YumeriJS</span></SettingsRow>
+            <SettingsRow title="运行要求" description="SQLite 插件依赖内置 node:sqlite"><span className="font-mono text-sm">Node.js ≥ 24 LTS</span></SettingsRow>
+            <SettingsRow title="开源许可证" description="本项目采用 AGPL-3.0 开源协议">
+              <a href="https://github.com/veloce-ailab/veloce-lab/blob/main/LICENSE" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-sm text-primary hover:underline">
+                AGPL-3.0<ExternalLink size={13} />
+              </a>
+            </SettingsRow>
           </CardContent>
-        </Card>}
+        </Card>
+      </>}
       <DashboardSlot name={`settings.${section}.after`} />
     </div>
   )

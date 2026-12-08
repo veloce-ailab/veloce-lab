@@ -7,7 +7,7 @@ export default function apply(ctx: DashboardContext) {
     frame: "settings",
     path: "/settings/tools",
     component: ToolsSettings,
-    nav: { id: "settings-tools", labelKey: "tools.title", icon: Wrench, order: 55, scope: "settings", group: { id: "general", labelKey: "settings.group.general", order: 10 } },
+    nav: { id: "settings-tools", labelKey: "tools.title", icon: Wrench, order: 40, scope: "settings", group: { id: "extensions", labelKey: "settings.group.extensions", order: 50 } },
   })
   ctx.paletteCommand({
     id: "tools.manage",

@@ -9,7 +9,6 @@ function GroupsSidebarView(props: Record<string, unknown>) {
 }
 import Agents from "./pages/Agents";
 import AgentEditor from "./pages/AgentEditor";
-import AdvancedChatManagement from "./pages/AdvancedChatManagement";
 import AssistantSettings from "./pages/AssistantSettings";
 import { Navigate, type DashboardContext } from "@velocelab/dashboard/frontend";
 import { Bot, MessageSquare, Plus, RefreshCw, Settings } from "lucide-react";
@@ -73,12 +72,6 @@ export function apply(ctx: DashboardContext) {
     component: AssistantSettings,
     minimumPermissionLevel: 10,
     nav: { id: "advanced-chat-assistant", labelKey: "advancedChat.assistant", icon: Bot, order: 40, minimumPermissionLevel: 10, scope: "settings", group: "ai" },
-  });
-  ctx.page({
-    frame: "settings",
-    path: "/settings/chat",
-    component: AdvancedChatManagement,
-    nav: { id: "advanced-chat-settings", labelKey: "advancedChat.settings", icon: MessageSquare, order: 10, scope: "settings", group: { id: "chat", labelKey: "advancedChat.settingsGroup", order: 30 } },
   });
   ctx.page({ frame: "settings", path: "/settings/advanced-chat", component: AdvancedChatRedirect });
 }

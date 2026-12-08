@@ -1,5 +1,6 @@
 import type { ChangeEvent } from "react"
 import { useEffect, useRef, useState } from "react"
+import SecuritySettings from "./SecuritySettings"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Camera, Languages, UserCircle } from "lucide-react"
 import {
@@ -165,6 +166,8 @@ export default function ProfileSettings() {
         <PageInlineSlot className="lg:col-span-2" slotKey="primary" />
         <PageInlineSlot className="lg:col-span-2" slotKey="secondary" />
       </div>
+
+      <SecuritySettings embedded />
     </div>
   )
 }
@@ -201,7 +204,7 @@ function avatarInitials(value: string) {
 }
 
 const zhProfileCopy = {
-  subtitle: "管理账号资料、头像和控制台语言。",
+  subtitle: "管理账号资料、头像、控制台语言与安全设置。",
   avatar: "头像",
   uploadAvatar: "上传头像",
   avatarHint: "支持 JPEG、PNG、GIF 或 WebP，最大 2 MB。",
@@ -214,7 +217,7 @@ const zhProfileCopy = {
 }
 
 const enProfileCopy: typeof zhProfileCopy = {
-  subtitle: "Manage your account details, avatar and console language.",
+  subtitle: "Manage your account details, avatar, console language and security settings.",
   avatar: "Avatar",
   uploadAvatar: "Upload avatar",
   avatarHint: "JPEG, PNG, GIF, or WebP up to 2 MB.",

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, KeyRound, Laptop, Plus, RefreshCcw, Save, Server, Settings, Square, Terminal, Trash2, XCircle } from "lucide-react"
-import { Link, useNavigate, useParams } from "react-router-dom"
+import { KeyRound, Laptop, Plus, RefreshCcw, Save, Server, Settings, Square, Terminal, Trash2, XCircle } from "lucide-react"
+import { Link, useParams, useSearchParams } from "react-router-dom"
 import { api } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { Button } from "@/components/ui/button"
@@ -159,10 +159,10 @@ function normalizeConnectorType(value: unknown): ConnectorTypeInfo | null {
 export default function AdvancedChatDevices() {
   const { language } = useI18n()
   const copy = language === "zh" ? zhCopy : language === "ja" ? jaCopy : enCopy
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { success, error } = useToast()
   const { confirm, confirmDialog } = useConfirmDialog()
+  const [isAddDialogOpen, setIsAddDialogOpen] = useState(false)
   const [selectedAddTypeID, setSelectedAddTypeID] = useState("")
   const [deletingDeviceID, setDeletingDeviceID] = useState("")
   const [editingDeviceID, setEditingDeviceID] = useState("")
@@ -244,6 +244,17 @@ export default function AdvancedChatDevices() {
     }
   }
 
+  const openDeviceDetail = (device: ConnectorDevice) => {
+    window.dispatchEvent(
+      new CustomEvent("veloce:framework-open-tab", {
+        detail: {
+          path: `/chat/devices/detail?id=${encodeURIComponent(device.id)}`,
+          title: device.name,
+        },
+      }),
+    )
+  }
+
   return (
     <div className="space-y-6">
       {confirmDialog}
@@ -252,59 +263,68 @@ export default function AdvancedChatDevices() {
           <h1 className="text-3xl font-bold">{copy.title}</h1>
           <div className="mt-2 text-sm text-muted-foreground">{copy.subtitle}</div>
         </div>
-        <Button variant="outline" className="gap-2" onClick={() => refetch()} disabled={isFetching}>
-          <RefreshCcw size={16} />
-          {copy.refresh}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button className="gap-2" onClick={() => setIsAddDialogOpen(true)}>
+            <Plus size={16} />
+            {copy.addDevice}
+          </Button>
+          <Button variant="outline" className="gap-2" onClick={() => refetch()} disabled={isFetching}>
+            <RefreshCcw size={16} />
+            {copy.refresh}
+          </Button>
+        </div>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Plus size={18} />
-            {copy.addDevice}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {creatableTypes.length === 0 ? (
-            <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-              {copy.noCreatableTypes}
-            </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap gap-2">
-                {creatableTypes.map((type) => (
-                  <Button
-                    key={type.id}
-                    type="button"
-                    variant={selectedAddTypeID === type.id ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setSelectedAddTypeID(type.id)}
-                  >
-                    {pickLocalizedText(type.label, language, type.id)}
-                  </Button>
-                ))}
+      <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Plus size={18} />
+              {copy.addDevice}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            {creatableTypes.length === 0 ? (
+              <div className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+                {copy.noCreatableTypes}
               </div>
-              {selectedAddType?.description && (
-                <p className="text-xs text-muted-foreground">
-                  {pickLocalizedText(selectedAddType.description, language)}
-                </p>
-              )}
-              <DashboardSlot
-                name="connector.devices.add"
-                scope="/settings/devices"
-                data={{
-                  devices,
-                  connectorTypes,
-                  creatableTypes,
-                  selectedTypeId: selectedAddTypeID,
-                  refreshDevices: () => queryClient.invalidateQueries({ queryKey: devicesQueryKey }),
-                }}
-              />
-            </>
-          )}
-        </CardContent>
-      </Card>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {creatableTypes.map((type) => (
+                    <Button
+                      key={type.id}
+                      type="button"
+                      variant={selectedAddTypeID === type.id ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setSelectedAddTypeID(type.id)}
+                    >
+                      {pickLocalizedText(type.label, language, type.id)}
+                    </Button>
+                  ))}
+                </div>
+                {selectedAddType?.description && (
+                  <p className="text-xs text-muted-foreground">
+                    {pickLocalizedText(selectedAddType.description, language)}
+                  </p>
+                )}
+                <DashboardSlot
+                  name="connector.devices.add"
+                  scope="/settings/devices"
+                  data={{
+                    devices,
+                    connectorTypes,
+                    creatableTypes,
+                    selectedTypeId: selectedAddTypeID,
+                    refreshDevices: () => queryClient.invalidateQueries({ queryKey: devicesQueryKey }),
+                    closeDialog: () => setIsAddDialogOpen(false),
+                  }}
+                />
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Card>
         <CardHeader>
@@ -324,11 +344,11 @@ export default function AdvancedChatDevices() {
                   className="cursor-pointer rounded-md border p-4 transition-colors hover:bg-muted/30"
                   role="button"
                   tabIndex={0}
-                  onClick={() => navigate(`/settings/devices/${encodeURIComponent(device.id)}`)}
+                  onClick={() => openDeviceDetail(device)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault()
-                      navigate(`/settings/devices/${encodeURIComponent(device.id)}`)
+                      openDeviceDetail(device)
                     }
                   }}
                 >
@@ -423,7 +443,8 @@ export default function AdvancedChatDevices() {
 
 export function AdvancedChatDeviceDetail() {
   const { id = "" } = useParams()
-  const deviceID = id.trim()
+  const [searchParams] = useSearchParams()
+  const deviceID = (id || searchParams.get("id") || "").trim()
   const { language } = useI18n()
   const copy = language === "zh" ? zhCopy : language === "ja" ? jaCopy : enCopy
   const queryClient = useQueryClient()
@@ -540,15 +561,10 @@ export function AdvancedChatDeviceDetail() {
   const recentTasks = tasks.filter((task) => !isActiveConnectorTask(task.status))
 
   return (
-    <div className="space-y-6">
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <Button asChild variant="ghost" className="-ml-3 mb-2 gap-2">
-            <Link to="/settings/devices">
-              <ArrowLeft size={16} />
-              {copy.backToDevices}
-            </Link>
-          </Button>
           <h1 className="truncate text-3xl font-bold">{device?.name || copy.deviceDetail}</h1>
           <div className="mt-2 text-sm text-muted-foreground">{copy.deviceDetailSubtitle}</div>
         </div>
@@ -679,6 +695,7 @@ export function AdvancedChatDeviceDetail() {
           )}
         </CardContent>
       </Card>
+      </div>
     </div>
   )
 }

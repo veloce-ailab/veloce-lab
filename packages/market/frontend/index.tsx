@@ -13,9 +13,9 @@ export default function apply(ctx: DashboardContext) {
       id: "settings-market",
       labelKey: "market.title",
       icon: Store,
-      order: 52,
+      order: 20,
       scope: "settings",
-      group: "general",
+      group: { id: "extensions", labelKey: "settings.group.extensions", order: 50 },
       minimumPermissionLevel: 10,
     },
   });
