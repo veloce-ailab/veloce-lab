@@ -1,5 +1,5 @@
 import { Context } from "yumeri";
-import { AdapterInput, AdapterRegistry, anthropicChatMessages } from "@velocelab/adapters";
+import { AdapterInput, AdapterRegistry, anthropicChatMessages, streamSSELines } from "@velocelab/adapters";
 import type { ChatMessage } from "@velocelab/adapters";
 export const depend = ["adapters"];
 export const provide: string[] = [];
@@ -9,14 +9,13 @@ export function anthropicMessages(messages: ChatMessage[] | undefined) {
 }
 
 async function stream(response: Response, onDelta: (delta: string) => void) {
-  const text = await response.text();
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith("data:")) continue;
+  await streamSSELines(response, (line) => {
+    if (!line.startsWith("data:")) return;
     try {
       const value = JSON.parse(line.slice(5));
       if (value.type === "content_block_delta" && typeof value.delta?.text === "string") onDelta(value.delta.text);
     } catch {}
-  }
+  });
 }
 export function apply(ctx: Context) {
   (ctx.component.adapters as AdapterRegistry).register({
@@ -25,9 +24,8 @@ export function apply(ctx: Context) {
       urlPath: "/v1/messages",
       headers: {
         "Content-Type": "application/json",
-        Accept: "application/json",
-        "x-api-key": input.apiKey,
-        Authorization: `Bearer ${input.apiKey}`,
+        Accept: input.stream ? "text/event-stream" : "application/json",
+        ...(input.apiKey ? { "x-api-key": input.apiKey } : {}),
         "anthropic-version": "2023-06-01",
       },
       body: {
