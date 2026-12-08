@@ -4,28 +4,17 @@ import type {
   AdapterInput,
   AdapterRegistry,
 } from "@velocelab/adapters";
-import { fetchOpenAICompatibleBalance, imageGenerationParams, openAIChatMessages, openAIChatTools } from "@velocelab/adapters";
+import { fetchOpenAICompatibleBalance, imageGenerationParams, openAIChatMessages, openAIChatTools, streamSSELines } from "@velocelab/adapters";
 export const depend = ["adapters"];
 export const provide: string[] = [];
 async function stream(response: Response, onDelta: (delta: string) => void) {
-  if (!response.body) return;
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line.startsWith("data:") || line.slice(5).trim() === "[DONE]") continue;
-      try {
-        const delta = JSON.parse(line.slice(5)).choices?.[0]?.delta?.content;
-        if (typeof delta === "string" && delta) onDelta(delta);
-      } catch { /* Ignore malformed SSE frames. */ }
-    }
-  }
+  await streamSSELines(response, (line) => {
+    if (!line.startsWith("data:") || line.slice(5).trim() === "[DONE]") return;
+    try {
+      const delta = JSON.parse(line.slice(5)).choices?.[0]?.delta?.content;
+      if (typeof delta === "string" && delta) onDelta(delta);
+    } catch { /* Ignore malformed SSE frames. */ }
+  });
 }
 
 function parse(body: unknown) {
