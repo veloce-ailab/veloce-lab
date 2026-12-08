@@ -2,8 +2,14 @@ import { randomUUID } from "node:crypto";
 import { Context, Database, Session } from "yumeri";
 import "@velocelab/dashboard";
 import "@velocelab/advanced-chat";
-import "@velocelab/advanced-chat";
+import type { AdvancedChatDelivery } from "@velocelab/advanced-chat";
 import { ensureTables } from "./tables.js";
+
+declare module "@yumerijs/types" {
+  interface Tables {
+    advanced_chat_deliveries: AdvancedChatDelivery;
+  }
+}
 export const depend = ["dashboard", "database", "advanced-chat"];
 export const provide = ["delivery"];
 export async function apply(ctx: Context) {

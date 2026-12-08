@@ -4,8 +4,14 @@ import path from "node:path";
 import { Context, Database, Schema, Session } from "yumeri";
 import "@velocelab/dashboard";
 import "@velocelab/advanced-chat";
-import "@velocelab/advanced-chat";
+import type { AdvancedChatMemoryDocument } from "@velocelab/advanced-chat";
 import { ensureTables } from "./tables.js";
+
+declare module "@yumerijs/types" {
+  interface Tables {
+    advanced_chat_memory_documents: AdvancedChatMemoryDocument;
+  }
+}
 export const depend = ["database", "dashboard", "advanced-chat"];
 export const provide = ["memory"];
 export interface MemoryConfig { root: string; maxInjectedChars: string; maxCharsPerDocument: string; }

@@ -2,10 +2,16 @@ import { randomUUID } from "node:crypto";
 import { Context, Database, Schema, Session } from "yumeri";
 import "@velocelab/dashboard";
 import "@velocelab/advanced-chat";
-import "@velocelab/advanced-chat";
+import type { HarnessMCPServer } from "@velocelab/advanced-chat";
 import { McpClient } from "./client.js";
 export { McpClient } from "./client.js";
 import { ensureTables } from "./tables.js";
+
+declare module "@yumerijs/types" {
+  interface Tables {
+    advanced_chat_mcp_servers: HarnessMCPServer;
+  }
+}
 export const depend = ["dashboard", "advanced-chat", "database"];
 export const provide = ["mcp"];
 export interface McpConfig { allowPrivateNetworkTargets: boolean; requestTimeoutMs: string; maxResponseBytes: string; maxToolsPerServer: string; }

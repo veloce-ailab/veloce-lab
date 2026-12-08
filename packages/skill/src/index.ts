@@ -2,8 +2,21 @@ import { randomUUID } from "node:crypto";
 import { Context, Database, Session } from "yumeri";
 import "@velocelab/dashboard";
 import "@velocelab/advanced-chat";
+import type {
+  AdvancedChatPackagedSkill,
+  AdvancedChatSkillPackage,
+  AdvancedChatSkillPackageFile,
+} from "@velocelab/advanced-chat";
 import "@velocelab/file";
 import { ensureTables } from "./tables.js";
+
+declare module "@yumerijs/types" {
+  interface Tables {
+    advanced_chat_skill_packages: AdvancedChatSkillPackage;
+    advanced_chat_packaged_skills: AdvancedChatPackagedSkill;
+    advanced_chat_skill_package_files: AdvancedChatSkillPackageFile;
+  }
+}
 import {
   formatCompatibilitySummary,
   isSkillCompatible,

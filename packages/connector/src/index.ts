@@ -2,7 +2,18 @@ import { Context, Database, Schema, Session } from "yumeri";
 import { randomUUID } from "node:crypto";
 import "@velocelab/dashboard";
 import "@velocelab/advanced-chat";
+import type {
+  AdvancedChatConnectorCredential,
+  AdvancedChatConnectorCredentialBinding,
+} from "@velocelab/advanced-chat";
 import { ensureTables } from "./tables.js";
+
+declare module "@yumerijs/types" {
+  interface Tables {
+    advanced_chat_connector_credentials: AdvancedChatConnectorCredential;
+    advanced_chat_connector_credential_bindings: AdvancedChatConnectorCredentialBinding;
+  }
+}
 import {
   sandboxEscalation,
   withSandboxEscalation,

@@ -71,17 +71,7 @@ declare module "@yumerijs/types" {
     advanced_chat_messages: ModelTypes.HarnessMessage;
     advanced_chat_runs: ModelTypes.HarnessRun;
     advanced_chat_user_settings: ModelTypes.HarnessUserSettings;
-    advanced_chat_mcp_servers: ModelTypes.HarnessMCPServer;
     advanced_chat_files: ModelTypes.AdvancedChatFile;
-    advanced_chat_knowledge_bases: ModelTypes.AdvancedChatKnowledgeBase;
-    advanced_chat_memory_documents: ModelTypes.AdvancedChatMemoryDocument;
-    advanced_chat_knowledge_documents: ModelTypes.AdvancedChatKnowledgeDocument;
-    advanced_chat_connector_credentials: ModelTypes.AdvancedChatConnectorCredential;
-    advanced_chat_connector_credential_bindings: ModelTypes.AdvancedChatConnectorCredentialBinding;
-    advanced_chat_skill_packages: ModelTypes.AdvancedChatSkillPackage;
-    advanced_chat_packaged_skills: ModelTypes.AdvancedChatPackagedSkill;
-    advanced_chat_skill_package_files: ModelTypes.AdvancedChatSkillPackageFile;
-    advanced_chat_knowledge_chunks: ModelTypes.AdvancedChatKnowledgeChunk;
     advanced_chat_run_events: ModelTypes.AdvancedChatRunEvent;
     advanced_chat_chat_groups: ModelTypes.AdvancedChatChatGroup;
     advanced_chat_chat_group_members: ModelTypes.AdvancedChatChatGroupMember;
@@ -89,9 +79,7 @@ declare module "@yumerijs/types" {
     advanced_chat_private_conversations: ModelTypes.AdvancedChatPrivateConversation;
     advanced_chat_private_messages: ModelTypes.AdvancedChatPrivateMessage;
     advanced_chat_scheduled_tasks: ModelTypes.AdvancedChatScheduledTask;
-    advanced_chat_deliveries: ModelTypes.AdvancedChatDelivery;
     advanced_chat_workspaces: ModelTypes.AdvancedChatWorkspace;
-    advanced_chat_workspace_files: ModelTypes.AdvancedChatWorkspaceFile;
     advanced_chat_session_tasks: ModelTypes.AdvancedChatSessionTask;
     advanced_chat_session_folders: ModelTypes.AdvancedChatSessionFolder;
   }

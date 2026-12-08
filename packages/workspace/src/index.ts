@@ -2,9 +2,16 @@ import { randomUUID } from "node:crypto";
 import "@velocelab/dashboard";
 import { Context, Database, Schema, Session } from "yumeri";
 import "@velocelab/advanced-chat";
+import type { AdvancedChatWorkspaceFile } from "@velocelab/advanced-chat";
 import "@velocelab/connector";
 import "@velocelab/file";
 import { ensureTables } from "./tables.js";
+
+declare module "@yumerijs/types" {
+  interface Tables {
+    advanced_chat_workspace_files: AdvancedChatWorkspaceFile;
+  }
+}
 export const depend = ["database", "dashboard", "connector", "file"];
 export const provide = ["workspace"];
 export interface WorkspaceService {
