@@ -295,7 +295,7 @@ function BottomBar(data: Record<string, unknown>) {
     }
   }, [height])
 
-  if (!sessionID || !isDesktopViewport || !visible) return null
+  if (!sessionID || !isDesktopViewport) return null
 
   const activeDockedTab = bottomTabs.find((tab) => tab.id === activePanel)
   const slotData = {
@@ -349,7 +349,7 @@ function BottomBar(data: Record<string, unknown>) {
       }}
       onDrop={(e) => handleDrop(e)}
       style={maximized ? { height: "100%" } : { height }}
-      className={`hidden w-full shrink-0 flex-col overflow-hidden border-t border-border bg-sidebar text-sidebar-foreground transition-colors md:flex ${
+      className={`${visible ? "hidden md:flex" : "hidden"} w-full shrink-0 flex-col overflow-hidden border-t border-border bg-sidebar text-sidebar-foreground transition-colors ${
         maximized ? "absolute inset-0 z-30 border-t-0" : ""
       } ${dragOver ? "ring-2 ring-inset ring-primary/70" : ""}`}
     >

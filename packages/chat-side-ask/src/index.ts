@@ -321,23 +321,6 @@ export function apply(ctx: Context) {
   const db = ctx.component.database as Database;
   const adapters = ctx.component.adapters as AdapterRegistry;
 
-  const statusbar = (
-    (ctx.getCore() as unknown as { getComponent?: (name: string) => unknown }).getComponent?.("statusbar")
-    ?? (ctx.component as unknown as Record<string, unknown>)?.statusbar
-  ) as { register(item: Record<string, unknown>): () => void } | undefined;
-  if (statusbar) {
-    const dispose = statusbar.register({
-      id: "chat-side-ask.entry",
-      align: "right",
-      order: 22,
-      icon: "message-circle",
-      text: "侧边问话",
-      tooltip: "打开侧边问话标签页（纯对话，感知主对话执行状态）",
-      action: { kind: "sidebar-tab", tabType: "side-ask", label: "侧边问话" },
-    });
-    ctx.affect(dispose);
-  }
-
   const requireUser = (session: Session): { id: number } | undefined => {
     const current = session.properties.user as { id?: number } | undefined;
     if (current?.id === undefined) {
