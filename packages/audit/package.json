@@ -10,5 +10,8 @@
   },
   "peerDependencies": {
     "yumeri": "^3.0.0"
+  },
+  "dependencies": {
+    "@velocelab/database-core": "^0.1.1"
   }
 }

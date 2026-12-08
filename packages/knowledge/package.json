@@ -9,7 +9,10 @@
     "build": "../../node_modules/.bin/tsc -p tsconfig.json && ../../node_modules/.bin/vite build"
   },
   "dependencies": {
-    "@velocelab/advanced-chat": "^0.1.5"
+    "@velocelab/advanced-chat": "^0.1.5",
+    "@velocelab/dashboard": "^0.1.8",
+    "@velocelab/database-core": "^0.1.1",
+    "@velocelab/file": "^0.1.2"
   },
   "peerDependencies": {
     "yumeri": "^3.0.0"
