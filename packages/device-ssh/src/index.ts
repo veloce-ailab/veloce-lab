@@ -13,6 +13,8 @@ import {
 } from "@velocelab/connector";
 import type { SSHService } from "@velocelab/ssh";
 import "@velocelab/advanced-chat";
+import { SSHTerminalManager } from "./terminal.js";
+import { SSHMCPManager } from "./mcp.js";
 import { RemoteSshSandbox, shellQuote } from "./sandbox.js";
 export * from "./sandbox.js";
 
@@ -48,11 +50,21 @@ const CAPABILITIES = [
   "list_files",
   "read_file",
   "write_file",
+  "copy_path",
   "replace_text",
   "file_sha256",
   "git_status",
   "git_action",
   "run_command",
+  "terminal_open",
+  "terminal_input",
+  "terminal_read",
+  "terminal_resize",
+  "terminal_close",
+  "mcp_list_tools",
+  "mcp_call_tool",
+  "list_mcp_processes",
+  "stop_mcp_process",
 ];
 
 function resolveScopedRemotePath(requested: string, workspacePath: string): string {
@@ -129,6 +141,12 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
   const db = ctx.component.database as Database;
   const connector = ctx.component.connector as ConnectorService;
   const ssh = ctx.component.ssh as SSHService;
+  const terminals = new SSHTerminalManager(ssh.manager);
+  const mcp = new SSHMCPManager(ssh.manager);
+  ctx.affect(() => {
+    terminals.dispose();
+    mcp.dispose();
+  });
   const remoteSandbox = new RemoteSshSandbox({
     allowUnsandboxed: cfg.allowUnsandboxedCommands === true,
     writableRoots: String(cfg.sandboxWritablePaths ?? "")
@@ -351,6 +369,19 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
         if (!stagedNames) await runGit(["add", "-A"]);
         return { success: true, result: (await runGit(["commit", "-m", msg])).trim() || "committed" };
       }
+      case "commit_push": {
+        const msg = message.trim();
+        if (!msg) throw Error("A commit message is required");
+        const stagedNames = (await runGit(["diff", "--cached", "--name-only"])).trim();
+        if (!stagedNames) await runGit(["add", "-A"]);
+        const commitOut = await runGit(["commit", "-m", msg]);
+        const branch = (await runGit(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+        const upstream = await runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).catch(() => "");
+        const pushOut = upstream.trim()
+          ? await runGit(["push"])
+          : await runGit(["push", "--set-upstream", "origin", branch]);
+        return { success: true, result: [commitOut.trim(), pushOut.trim()].filter(Boolean).join("\n") || "committed & pushed" };
+      }
       case "fetch":
         return { success: true, result: (await runGit(["fetch", "--all", "--prune"])).trim() || "fetched" };
       case "pull":
@@ -365,6 +396,14 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
         const branch = assertSafeGitRef(target, "branch name");
         return { success: true, result: (await runGit(["checkout", "-b", branch])).trim() || `created ${branch}` };
       }
+      case "stash": {
+        const args = message.trim() ? ["stash", "push", "-m", message.trim()] : ["stash", "push"];
+        return { success: true, result: (await runGit(args)).trim() || "stashed" };
+      }
+      case "stash_pop":
+        return { success: true, result: (await runGit(["stash", "pop"])).trim() || "popped stash" };
+      case "rollback":
+        return { success: true, result: (await runGit(["checkout", "--", "."])).trim() || "rolled back" };
       case "commit_files": {
         const commitHash = assertSafeCommitHash(target);
         const raw = await runGit(["-c", "core.quotepath=false", "show", "--name-status", "--format=", commitHash, "--"]);
@@ -621,6 +660,42 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
         const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         return ssh.manager.writeFile(userId, connId, target, String(input.content ?? ""));
       },
+      copy_path: async (userId, input, device) => {
+        if (!cfg.allowFileWrite) throw Error("Remote SSH file writes are disabled");
+        const connId = connectionIdFor(device);
+        const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
+        const source = await resolveVerifiedRemotePath(userId, connId, String(input.source_path ?? input.from ?? input.path ?? ""), root);
+        const dest = await resolveVerifiedRemotePath(userId, connId, String(input.destination_path ?? input.to ?? input.target_path ?? ""), root);
+        const destDir = path.posix.dirname(dest);
+        const res = await ssh.manager.exec(
+          userId,
+          connId,
+          `mkdir -p ${shellQuote(destDir)} && cp -a -- ${shellQuote(source)} ${shellQuote(dest)}`,
+          { cwd: root || undefined, timeout_ms: 60_000, source: "ai" },
+        );
+        if (res.exit_code !== 0) {
+          throw Error(res.stderr.trim() || res.stdout.trim() || `copy_path failed (exit ${res.exit_code})`);
+        }
+        return { ok: true, source_path: source, destination_path: dest };
+      },
+      terminal_open: (userId, input, device) =>
+        terminals.execute(userId, connectionIdFor(device), `${userId}:${String(device.id)}`, "terminal_open", input),
+      terminal_input: (userId, input, device) =>
+        terminals.execute(userId, connectionIdFor(device), `${userId}:${String(device.id)}`, "terminal_input", input),
+      terminal_read: (userId, input, device) =>
+        terminals.execute(userId, connectionIdFor(device), `${userId}:${String(device.id)}`, "terminal_read", input),
+      terminal_resize: (userId, input, device) =>
+        terminals.execute(userId, connectionIdFor(device), `${userId}:${String(device.id)}`, "terminal_resize", input),
+      terminal_close: (userId, input, device) =>
+        terminals.execute(userId, connectionIdFor(device), `${userId}:${String(device.id)}`, "terminal_close", input),
+      mcp_list_tools: (userId, input, device) =>
+        mcp.listTools(userId, connectionIdFor(device), input),
+      mcp_call_tool: (userId, input, device) =>
+        mcp.callTool(userId, connectionIdFor(device), input),
+      list_mcp_processes: (_userId, _input, device) =>
+        mcp.listProcesses(connectionIdFor(device)),
+      stop_mcp_process: (_userId, input) =>
+        mcp.stop(String(input.key ?? "")),
       replace_text: async (userId, input, device) => {
         if (!cfg.allowFileWrite) throw Error("Remote SSH file writes are disabled");
         const connId = connectionIdFor(device);

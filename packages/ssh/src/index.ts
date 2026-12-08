@@ -2,12 +2,12 @@ import { Context, Session } from "yumeri";
 import type { AdvancedChatService } from "@velocelab/advanced-chat";
 import "@velocelab/dashboard";
 import "@velocelab/sidebar";
-import { SSHConnectionManager, type SSHConnectionInfo } from "./manager.js";
+import { SSHConnectionManager, type PersistedSSHConnection, type SSHConnectionInfo } from "./manager.js";
 
-export type { SSHCommandLog, SSHConnectOptions, SSHConnectionInfo } from "./manager.js";
+export type { PersistedSSHConnection, SSHCommandLog, SSHConnectOptions, SSHConnectionInfo, SSHConnectionStore } from "./manager.js";
 export { SSHConnectionManager } from "./manager.js";
 
-export const depend = ["dashboard", "sidebar", "advanced-chat"];
+export const depend = ["database", "dashboard", "sidebar", "advanced-chat"];
 export const provide = ["ssh"];
 
 export interface SSHService {
@@ -22,7 +22,7 @@ declare module "yumeri" {
   }
 }
 
-export function apply(ctx: Context) {
+export async function apply(ctx: Context) {
   ctx.component.dashboard.addEntry({
     id: "ssh",
     dev: new URL("../frontend/index.tsx", import.meta.url).pathname,
@@ -30,8 +30,70 @@ export function apply(ctx: Context) {
     plugin: "ssh",
   });
 
+  const db = ctx.component.database as {
+    extend(table: string, columns: Record<string, unknown>, options?: Record<string, unknown>): Promise<void>;
+    select(table: string, query: Record<string, unknown>): Promise<Record<string, unknown>[]>;
+    selectOne(table: string, query: Record<string, unknown>): Promise<Record<string, unknown> | undefined>;
+    create(table: string, data: Record<string, unknown>): Promise<unknown>;
+    update(table: string, query: Record<string, unknown>, data: Record<string, unknown>): Promise<unknown>;
+    remove(table: string, query: Record<string, unknown>): Promise<unknown>;
+  };
+  await db.extend("ssh_connections", {
+    id: { type: "string", primary: true },
+    user_id: { type: "integer", nullable: false },
+    label: { type: "string", nullable: false },
+    host: { type: "string", nullable: false },
+    port: { type: "integer", initial: 22 },
+    username: { type: "string", nullable: false },
+    password: { type: "string", initial: "" },
+    private_key: { type: "text", initial: "" },
+    passphrase: { type: "string", initial: "" },
+    cwd: { type: "string", initial: "" },
+    created_at: { type: "string", nullable: false },
+  });
+
   const chat = ctx.component["advanced-chat"] as AdvancedChatService;
-  const manager = new SSHConnectionManager();
+  const manager = new SSHConnectionManager({
+    store: {
+      loadAll: async () => {
+        const rows = await db.select("ssh_connections", {});
+        return rows as unknown as PersistedSSHConnection[];
+      },
+      upsert: async (record) => {
+        const existing = await db.selectOne("ssh_connections", { id: record.id });
+        if (existing) {
+          await db.update("ssh_connections", { id: record.id }, {
+            label: record.label,
+            host: record.host,
+            port: record.port,
+            username: record.username,
+            password: record.password || "",
+            private_key: record.private_key || "",
+            passphrase: record.passphrase || "",
+            cwd: record.cwd,
+          });
+        } else {
+          await db.create("ssh_connections", {
+            id: record.id,
+            user_id: record.user_id,
+            label: record.label,
+            host: record.host,
+            port: record.port,
+            username: record.username,
+            password: record.password || "",
+            private_key: record.private_key || "",
+            passphrase: record.passphrase || "",
+            cwd: record.cwd,
+            created_at: record.created_at,
+          });
+        }
+      },
+      remove: async (id) => {
+        await db.remove("ssh_connections", { id });
+      },
+    },
+  });
+  await manager.loadFromStore();
   ctx.affect(() => manager.disposeAll());
 
   ctx.registerComponent("ssh", {
@@ -345,6 +407,13 @@ export function apply(ctx: Context) {
       session.status = 400;
       session.respond({ error: error instanceof Error ? error.message : String(error) }, "json");
     }
+  });
+
+  ctx.route("/api/user/ssh/connections/:id/test").methods("POST").action(async (session: Session, _query, id: string) => {
+    const user = requireUser(session);
+    if (!user) return;
+    const result = await manager.testConnection(user.id, id);
+    session.respond(result, "json");
   });
 
   ctx.route("/api/user/ssh/connections/:id/disconnect").methods("POST").action(async (session: Session, _query, id: string) => {

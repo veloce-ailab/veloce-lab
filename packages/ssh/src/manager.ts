@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { Client, type SFTPWrapper } from "ssh2";
+import { Client, type ClientChannel, type SFTPWrapper } from "ssh2";
 
 export interface SSHCommandLog {
   id: string;
@@ -43,16 +43,45 @@ export interface SSHConnectOptions {
   ready_timeout_ms?: number;
 }
 
+export interface PersistedSSHConnection {
+  id: string;
+  user_id: number;
+  label: string;
+  host: string;
+  port: number;
+  username: string;
+  password?: string;
+  private_key?: string;
+  passphrase?: string;
+  cwd: string;
+  created_at: string;
+}
+
+export interface SSHConnectionStore {
+  loadAll(): Promise<PersistedSSHConnection[]>;
+  upsert(record: PersistedSSHConnection): Promise<void>;
+  remove(id: string): Promise<void>;
+}
+
 interface ActiveSSHConnection {
   info: SSHConnectionInfo;
-  client: Client;
+  credentials: {
+    password?: string;
+    private_key?: string;
+    passphrase?: string;
+    ready_timeout_ms?: number;
+  };
+  client?: Client;
   sftp?: SFTPWrapper;
   sftpPromise?: Promise<SFTPWrapper>;
+  connectPromise?: Promise<void>;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 const MAX_OUTPUT_CHARS = 200_000;
 const MAX_LOGS_PER_CONNECTION = 30;
 const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 function shellQuote(value: string): string {
@@ -74,6 +103,164 @@ function resolveRemotePath(requested: string, cwd: string): string {
 
 export class SSHConnectionManager {
   private readonly connections = new Map<string, ActiveSSHConnection>();
+  private readonly store?: SSHConnectionStore;
+  private readonly idleTimeoutMs: number;
+
+  constructor(options?: { store?: SSHConnectionStore; idleTimeoutMs?: number }) {
+    this.store = options?.store;
+    this.idleTimeoutMs = Math.max(10_000, Number(options?.idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS);
+  }
+
+  async loadFromStore(): Promise<void> {
+    if (!this.store) return;
+    try {
+      const records = await this.store.loadAll();
+      for (const item of records) {
+        if (!item?.id || !item?.host || !item?.username || !Number.isFinite(Number(item.user_id))) continue;
+        const authMethod: "password" | "privateKey" = item.private_key ? "privateKey" : "password";
+        const now = item.created_at || new Date().toISOString();
+        const info: SSHConnectionInfo = {
+          id: String(item.id),
+          user_id: Number(item.user_id),
+          label: String(item.label || `${item.username}@${item.host}`),
+          host: String(item.host),
+          port: Number(item.port) || 22,
+          username: String(item.username),
+          auth_method: authMethod,
+          cwd: String(item.cwd ?? ""),
+          status: "connected",
+          connected_at: now,
+          last_active_at: now,
+          command_count: 0,
+          recent_logs: [],
+        };
+        this.connections.set(info.id, {
+          info,
+          credentials: {
+            ...(item.password ? { password: String(item.password) } : {}),
+            ...(item.private_key ? { private_key: String(item.private_key) } : {}),
+            ...(item.passphrase ? { passphrase: String(item.passphrase) } : {}),
+          },
+        });
+      }
+    } catch {
+      // Ignore unreadable store on startup
+    }
+  }
+
+  private persistEntry(entry: ActiveSSHConnection): void {
+    if (!this.store) return;
+    void this.store.upsert({
+      id: entry.info.id,
+      user_id: entry.info.user_id,
+      label: entry.info.label,
+      host: entry.info.host,
+      port: entry.info.port,
+      username: entry.info.username,
+      password: entry.credentials.password || "",
+      private_key: entry.credentials.private_key || "",
+      passphrase: entry.credentials.passphrase || "",
+      cwd: entry.info.cwd,
+      created_at: entry.info.connected_at,
+    }).catch(() => undefined);
+  }
+
+  private touchIdleTimer(entry: ActiveSSHConnection): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    if (!entry.client) return;
+    const timer = setTimeout(() => {
+      this.closeTransport(entry);
+    }, this.idleTimeoutMs);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  }
+
+  private closeTransport(entry: ActiveSSHConnection): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    const client = entry.client;
+    entry.client = undefined;
+    entry.sftp = undefined;
+    entry.sftpPromise = undefined;
+    if (client) {
+      try { client.end(); } catch { /* ignore */ }
+    }
+  }
+
+  private async openTransport(entry: ActiveSSHConnection): Promise<void> {
+    if (entry.client) {
+      this.touchIdleTimer(entry);
+      return;
+    }
+    if (entry.connectPromise) {
+      await entry.connectPromise;
+      this.touchIdleTimer(entry);
+      return;
+    }
+    const promise = (async () => {
+      const client = new Client();
+      const { password, private_key: privateKey, passphrase, ready_timeout_ms } = entry.credentials;
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const done = (err?: Error) => {
+          if (settled) return;
+          settled = true;
+          if (err) {
+            try { client.end(); } catch { /* ignore */ }
+            reject(err);
+          } else {
+            resolve();
+          }
+        };
+
+        client.once("ready", () => done());
+        client.once("error", (err) => done(err instanceof Error ? err : new Error(String(err))));
+        client.once("close", () => {
+          if (!settled) done(new Error("SSH connection closed before ready"));
+        });
+
+        client.connect({
+          host: entry.info.host,
+          port: entry.info.port,
+          username: entry.info.username,
+          ...(privateKey ? { privateKey, ...(passphrase ? { passphrase } : {}) } : { password }),
+          readyTimeout: Math.max(3000, Math.min(60_000, Number(ready_timeout_ms) || 15_000)),
+          keepaliveInterval: 15_000,
+          keepaliveCountMax: 4,
+        });
+      });
+
+      entry.client = client;
+      entry.info.last_error = undefined;
+      entry.info.last_active_at = new Date().toISOString();
+      this.touchIdleTimer(entry);
+
+      client.on("error", (err) => {
+        entry.info.last_error = err instanceof Error ? err.message : String(err);
+        if (entry.client === client) this.closeTransport(entry);
+      });
+      client.on("close", () => {
+        if (entry.client === client) this.closeTransport(entry);
+      });
+      client.on("end", () => {
+        if (entry.client === client) this.closeTransport(entry);
+      });
+    })();
+
+    entry.connectPromise = promise;
+    try {
+      await promise;
+    } finally {
+      if (entry.connectPromise === promise) {
+        entry.connectPromise = undefined;
+      }
+    }
+  }
 
   list(userId: number): SSHConnectionInfo[] {
     return [...this.connections.values()]
@@ -94,15 +281,42 @@ export class SSHConnectionManager {
     };
   }
 
-  private requireActive(userId: number, connectionId: string): ActiveSSHConnection {
+  private async ensureConnected(userId: number, connectionId: string): Promise<ActiveSSHConnection> {
     const entry = this.connections.get(connectionId);
     if (!entry || entry.info.user_id !== userId) {
       throw new Error(`SSH connection "${connectionId}" not found`);
     }
-    if (entry.info.status !== "connected") {
-      throw new Error(`SSH connection "${connectionId}" is ${entry.info.status}`);
-    }
+    await this.openTransport(entry);
+    this.touchIdleTimer(entry);
     return entry;
+  }
+
+  async testConnection(userId: number, connectionId: string): Promise<{ ok: boolean; latency_ms: number; cwd?: string; error?: string }> {
+    const startedAt = Date.now();
+    try {
+      const entry = await this.ensureConnected(userId, connectionId);
+      let cwd = entry.info.cwd;
+      try {
+        const res = await this.rawExec(entry, "pwd", 10_000);
+        const detected = res.stdout.trim().split(/\r?\n/)[0]?.trim();
+        if (detected) {
+          cwd = detected;
+          if (!entry.info.cwd) {
+            entry.info.cwd = detected;
+            this.persistEntry(entry);
+          }
+        }
+      } catch {
+        // Non-POSIX shells might not support pwd; connection itself succeeded
+      }
+      return { ok: true, latency_ms: Date.now() - startedAt, cwd };
+    } catch (err) {
+      return {
+        ok: false,
+        latency_ms: Date.now() - startedAt,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async connect(userId: number, options: SSHConnectOptions): Promise<SSHConnectionInfo> {
@@ -125,38 +339,6 @@ export class SSHConnectionManager {
     const id = `ssh_${randomBytes(6).toString("hex")}`;
     const label = String(options.label ?? "").trim() || `${username}@${host}${port === 22 ? "" : `:${port}`}`;
     const authMethod: "password" | "privateKey" = privateKey ? "privateKey" : "password";
-    const client = new Client();
-
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const done = (err?: Error) => {
-        if (settled) return;
-        settled = true;
-        if (err) {
-          try { client.end(); } catch { /* ignore */ }
-          reject(err);
-        } else {
-          resolve();
-        }
-      };
-
-      client.once("ready", () => done());
-      client.once("error", (err) => done(err instanceof Error ? err : new Error(String(err))));
-      client.once("close", () => {
-        if (!settled) done(new Error("SSH connection closed before ready"));
-      });
-
-      client.connect({
-        host,
-        port,
-        username,
-        ...(privateKey ? { privateKey, ...(passphrase ? { passphrase } : {}) } : { password }),
-        readyTimeout: Math.max(3000, Math.min(60_000, Number(options.ready_timeout_ms) || 15_000)),
-        keepaliveInterval: 15_000,
-        keepaliveCountMax: 4,
-      });
-    });
-
     const now = new Date().toISOString();
     const info: SSHConnectionInfo = {
       id,
@@ -173,29 +355,18 @@ export class SSHConnectionManager {
       command_count: 0,
       recent_logs: [],
     };
-    const entry: ActiveSSHConnection = { info, client };
-    this.connections.set(id, entry);
+    const entry: ActiveSSHConnection = {
+      info,
+      credentials: {
+        ...(password ? { password } : {}),
+        ...(privateKey ? { private_key: privateKey } : {}),
+        ...(passphrase ? { passphrase } : {}),
+        ...(options.ready_timeout_ms ? { ready_timeout_ms: options.ready_timeout_ms } : {}),
+      },
+    };
 
-    client.on("error", (err) => {
-      entry.info.status = "error";
-      entry.info.last_error = err instanceof Error ? err.message : String(err);
-      entry.sftp = undefined;
-      entry.sftpPromise = undefined;
-    });
-    client.on("close", () => {
-      if (entry.info.status === "connected") {
-        entry.info.status = "disconnected";
-      }
-      entry.sftp = undefined;
-      entry.sftpPromise = undefined;
-    });
-    client.on("end", () => {
-      if (entry.info.status === "connected") {
-        entry.info.status = "disconnected";
-      }
-      entry.sftp = undefined;
-      entry.sftpPromise = undefined;
-    });
+    await this.openTransport(entry);
+    this.connections.set(id, entry);
 
     // Resolve initial working directory if not specified
     if (!entry.info.cwd) {
@@ -208,6 +379,7 @@ export class SSHConnectionManager {
       }
     }
 
+    this.persistEntry(entry);
     return { ...entry.info, recent_logs: [] };
   }
 
@@ -219,7 +391,12 @@ export class SSHConnectionManager {
   ): Promise<{ stdout: string; stderr: string; exit_code: number | null; timed_out: boolean }> {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
-      entry.client.exec(command, (err, stream) => {
+      const client = entry.client;
+      if (!client) {
+        reject(new Error(`SSH transport for "${entry.info.id}" is not open`));
+        return;
+      }
+      client.exec(command, (err, stream) => {
         if (err) {
           reject(err);
           return;
@@ -295,7 +472,7 @@ export class SSHConnectionManager {
     duration_ms: number;
     timed_out: boolean;
   }> {
-    const entry = this.requireActive(userId, connectionId);
+    const entry = await this.ensureConnected(userId, connectionId);
     const trimmed = String(command ?? "").trim();
     if (!trimmed) throw new Error("command is required");
 
@@ -347,7 +524,12 @@ export class SSHConnectionManager {
     if (entry.sftp) return entry.sftp;
     if (!entry.sftpPromise) {
       entry.sftpPromise = new Promise<SFTPWrapper>((resolve, reject) => {
-        entry.client.sftp((err, sftp) => {
+        const client = entry.client;
+      if (!client) {
+        reject(new Error(`SSH transport for "${entry.info.id}" is not open`));
+        return;
+      }
+      client.sftp((err, sftp) => {
           if (err) {
             entry.sftpPromise = undefined;
             reject(err);
@@ -390,7 +572,7 @@ export class SSHConnectionManager {
     remotePath: string,
     options?: { start_line?: number; end_line?: number },
   ): Promise<{ path: string; content: string; total_lines: number }> {
-    const entry = this.requireActive(userId, connectionId);
+    const entry = await this.ensureConnected(userId, connectionId);
     const sftp = await this.getSftp(entry);
     const resolved = resolveRemotePath(remotePath, entry.info.cwd);
 
@@ -423,7 +605,7 @@ export class SSHConnectionManager {
     remotePath: string,
     content: string,
   ): Promise<{ path: string; bytes: number }> {
-    const entry = this.requireActive(userId, connectionId);
+    const entry = await this.ensureConnected(userId, connectionId);
     const sftp = await this.getSftp(entry);
     const resolved = resolveRemotePath(remotePath, entry.info.cwd);
     const data = Buffer.from(content, "utf8");
@@ -450,7 +632,7 @@ export class SSHConnectionManager {
     replaceAll = false,
   ): Promise<{ path: string; replacements: number }> {
     if (!oldText) throw new Error("old_text is required");
-    const entry = this.requireActive(userId, connectionId);
+    const entry = await this.ensureConnected(userId, connectionId);
     const sftp = await this.getSftp(entry);
     const resolved = resolveRemotePath(remotePath, entry.info.cwd);
 
@@ -489,7 +671,7 @@ export class SSHConnectionManager {
     connectionId: string,
     remotePath = "",
   ): Promise<{ path: string; entries: Array<{ name: string; path: string; type: "directory" | "file" | "symlink"; size: number; modified_at: string }> }> {
-    const entry = this.requireActive(userId, connectionId);
+    const entry = await this.ensureConnected(userId, connectionId);
     const sftp = await this.getSftp(entry);
     const resolved = resolveRemotePath(remotePath, entry.info.cwd);
     const raw = await new Promise<Array<{ filename: string; longname: string; attrs: { size: number; mtime: number; isDirectory(): boolean; isSymbolicLink(): boolean } }>>((resolve, reject) => {
@@ -522,21 +704,61 @@ export class SSHConnectionManager {
     return { path: resolved, entries };
   }
 
+  async openShell(
+    userId: number,
+    connectionId: string,
+    options?: { cols?: number; rows?: number; cwd?: string },
+  ): Promise<ClientChannel> {
+    const entry = await this.ensureConnected(userId, connectionId);
+    const client = entry.client;
+    if (!client) throw new Error(`SSH transport for "${entry.info.id}" is not open`);
+    const cols = Math.max(20, Math.min(500, Number(options?.cols) || 120));
+    const rows = Math.max(5, Math.min(200, Number(options?.rows) || 30));
+    const channel = await new Promise<ClientChannel>((resolve, reject) => {
+      client.shell({ term: "xterm-256color", cols, rows }, (err, stream) => {
+        if (err) reject(err);
+        else resolve(stream);
+      });
+    });
+    const cwd = String(options?.cwd ?? "").trim();
+    if (cwd) {
+      channel.write(`cd ${shellQuote(cwd)}\n`);
+    }
+    return channel;
+  }
+
+  async openExecStream(
+    userId: number,
+    connectionId: string,
+    command: string,
+  ): Promise<ClientChannel> {
+    const entry = await this.ensureConnected(userId, connectionId);
+    const client = entry.client;
+    if (!client) throw new Error(`SSH transport for "${entry.info.id}" is not open`);
+    return new Promise<ClientChannel>((resolve, reject) => {
+      client.exec(command, (err, stream) => {
+        if (err) reject(err);
+        else resolve(stream);
+      });
+    });
+  }
+
   disconnect(userId: number, connectionId: string): boolean {
     const entry = this.connections.get(connectionId);
     if (!entry || entry.info.user_id !== userId) return false;
-    entry.info.status = "disconnected";
     try { entry.sftp?.end(); } catch { /* ignore */ }
-    try { entry.client.end(); } catch { /* ignore */ }
+    this.closeTransport(entry);
     this.connections.delete(connectionId);
+    if (this.store) {
+      void this.store.remove(connectionId).catch(() => undefined);
+    }
     return true;
   }
 
   disposeAll(): void {
     for (const entry of this.connections.values()) {
-      entry.info.status = "disconnected";
       try { entry.sftp?.end(); } catch { /* ignore */ }
-      try { entry.client.end(); } catch { /* ignore */ }
+      this.closeTransport(entry);
     }
     this.connections.clear();
   }

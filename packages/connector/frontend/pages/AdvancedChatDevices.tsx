@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { KeyRound, Laptop, Plus, RefreshCcw, Save, Server, Settings, Square, Terminal, Trash2, XCircle } from "lucide-react"
+import { KeyRound, Laptop, PlugZap, Plus, RefreshCcw, Save, Server, Settings, Square, Terminal, Trash2, XCircle } from "lucide-react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { api } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
@@ -165,6 +165,7 @@ export default function AdvancedChatDevices() {
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false)
   const [selectedAddTypeID, setSelectedAddTypeID] = useState("")
   const [deletingDeviceID, setDeletingDeviceID] = useState("")
+  const [testingDeviceID, setTestingDeviceID] = useState("")
   const [editingDeviceID, setEditingDeviceID] = useState("")
   const [editingDeviceName, setEditingDeviceName] = useState("")
 
@@ -241,6 +242,25 @@ export default function AdvancedChatDevices() {
       closeDeviceEditor()
     } catch (err) {
       error(apiErrorMessage(err, copy.saveFailed))
+    }
+  }
+
+  const testSSHDevice = async (device: ConnectorDevice) => {
+    const connID = device.desktop_instance_id?.trim()
+    if (!connID) return
+    setTestingDeviceID(device.id)
+    try {
+      const res = await api.post(`/user/ssh/connections/${encodeURIComponent(connID)}/test`)
+      const data = res.data as { ok?: boolean; latency_ms?: number; error?: string }
+      if (data?.ok) {
+        success(language === "zh" ? `连接成功 (${data.latency_ms ?? 0} ms)` : `Connected (${data.latency_ms ?? 0} ms)`)
+      } else {
+        error(data?.error || (language === "zh" ? "连接失败" : "Connection failed"))
+      }
+    } catch (err) {
+      error(apiErrorMessage(err, language === "zh" ? "测试连接失败" : "Connection test failed"))
+    } finally {
+      setTestingDeviceID("")
     }
   }
 
@@ -371,6 +391,20 @@ export default function AdvancedChatDevices() {
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2 lg:justify-end" onClick={(event) => event.stopPropagation()}>
+                      {device.kind === "ssh" && device.desktop_instance_id && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1.5"
+                          onClick={() => testSSHDevice(device)}
+                          disabled={testingDeviceID === device.id || deletingDeviceID === device.id}
+                        >
+                          <PlugZap size={14} />
+                          {testingDeviceID === device.id
+                            ? (language === "zh" ? "测试中..." : "Testing...")
+                            : (language === "zh" ? "测试连接" : "Test")}
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="icon"
@@ -441,10 +475,11 @@ export default function AdvancedChatDevices() {
   )
 }
 
-export function AdvancedChatDeviceDetail() {
+export function AdvancedChatDeviceDetail({ tabPath }: { tabPath?: string } = {}) {
   const { id = "" } = useParams()
   const [searchParams] = useSearchParams()
-  const deviceID = (id || searchParams.get("id") || "").trim()
+  const tabQueryID = tabPath ? new URLSearchParams(tabPath.split("?")[1] || "").get("id") || "" : ""
+  const deviceID = (tabQueryID || id || searchParams.get("id") || "").trim()
   const { language } = useI18n()
   const copy = language === "zh" ? zhCopy : language === "ja" ? jaCopy : enCopy
   const queryClient = useQueryClient()
@@ -561,8 +596,7 @@ export function AdvancedChatDeviceDetail() {
   const recentTasks = tasks.filter((task) => !isActiveConnectorTask(task.status))
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
+    <div className="mx-auto w-full max-w-6xl space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h1 className="truncate text-3xl font-bold">{device?.name || copy.deviceDetail}</h1>
@@ -695,7 +729,6 @@ export function AdvancedChatDeviceDetail() {
           )}
         </CardContent>
       </Card>
-      </div>
     </div>
   )
 }
