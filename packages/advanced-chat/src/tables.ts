@@ -261,45 +261,4 @@ export async function ensureTables(db: Database): Promise<void> {
       created_at: "timestamp",
     },
   );
-  await db.extend(
-    "advanced_chat_connector_devices",
-    {
-      id: { type: "string", nullable: false },
-      user_id: { type: "integer", nullable: false },
-      token_hash: { type: "string", nullable: false },
-      name: { type: "string", nullable: false },
-      remark: { type: "string", initial: "" },
-      hostname: "string",
-      os: "string",
-      arch: "string",
-      version: "string",
-      kind: { type: "string", initial: "cli" },
-      desktop_instance_id: { type: "string", initial: "" },
-      mode: { type: "string", initial: "platform" },
-      status: { type: "string", initial: "offline" },
-      last_seen_at: "timestamp",
-      created_at: "timestamp",
-      updated_at: "timestamp",
-    },
-    { unique: [["token_hash"]] },
-  );
-  await db.extend(
-    "advanced_chat_connector_tasks",
-    {
-      id: { type: "string", nullable: false },
-      user_id: { type: "integer", nullable: false },
-      device_id: { type: "string", nullable: false },
-      run_id: "string",
-      action: { type: "string", nullable: false },
-      workspace_path: { type: "string", initial: "" },
-      payload: { type: "string", initial: "{}" },
-      status: { type: "string", nullable: false },
-      result: { type: "string", initial: "" },
-      error_message: { type: "string", initial: "" },
-      started_at: "timestamp",
-      finished_at: "timestamp",
-      created_at: "timestamp",
-      updated_at: "timestamp",
-    },
-  );
 }

@@ -1,15 +1,28 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { KeyRound, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useState } from "react"
-import { api } from "@/lib/api"
-import { useI18n } from "@/lib/i18n"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { useConfirmDialog } from "@/components/ui/confirm-dialog"
-import { useToast } from "@/components/ui/toast"
+import {
+  api,
+  useI18n,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  useConfirmDialog,
+  useToast,
+} from "@velocelab/dashboard/frontend"
 
 type CredentialType = "environment" | "http_header"
 
