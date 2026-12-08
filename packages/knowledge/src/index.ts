@@ -4,8 +4,21 @@ import "@velocelab/dashboard";
 import "@velocelab/file";
 import "@velocelab/advanced-chat";
 import { upstreamURL } from "@velocelab/advanced-chat";
+import type {
+  AdvancedChatKnowledgeBase,
+  AdvancedChatKnowledgeChunk,
+  AdvancedChatKnowledgeDocument,
+} from "@velocelab/advanced-chat";
 import "@velocelab/database-core";
 import { ensureTables } from "./tables.js";
+
+declare module "@yumerijs/types" {
+  interface Tables {
+    advanced_chat_knowledge_bases: AdvancedChatKnowledgeBase;
+    advanced_chat_knowledge_documents: AdvancedChatKnowledgeDocument;
+    advanced_chat_knowledge_chunks: AdvancedChatKnowledgeChunk;
+  }
+}
 
 const communityKnowledgeAPIBaseURL = "https://veloce-community.flweb.cn/api/v1";
 const maxCommunityKnowledgeImport = 32 << 20;

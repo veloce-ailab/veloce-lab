@@ -1,9 +1,8 @@
 import { Context, Schema, Session } from "yumeri";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import "@velocelab/dashboard";
 import "@velocelab/advanced-chat";
 import "@velocelab/database-core";
-import "@velocelab/advanced-chat";
 
 export const depend = ["database", "dashboard", "advanced-chat"];
 export const provide = ["channel"];
@@ -121,10 +120,47 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
   } } });
   const db = ctx.component.database;
   await db.extend("message_channel_integrations", {
-    id: { type: "integer", autoIncrement: true }, user_id: { type: "integer", nullable: false }, name: { type: "string", nullable: false }, provider: { type: "string", nullable: false }, bot_token: { type: "text", nullable: false }, webhook_secret: { type: "string", nullable: false }, enabled: { type: "boolean", initial: true }, default_model: "string", created_at: "timestamp", updated_at: "timestamp",
+    id: { type: "integer", autoIncrement: true },
+    user_id: { type: "integer", nullable: false },
+    name: { type: "string", nullable: false },
+    provider: { type: "string", nullable: false },
+    bot_token: { type: "text", nullable: false },
+    webhook_secret: { type: "string", nullable: false },
+    enabled: { type: "boolean", initial: true },
+    default_model: "string",
+    default_device_id: "string",
+    default_workspace_path: "string",
+    default_workspace_unrestricted: { type: "boolean", initial: false },
+    default_connector_auto_approve: { type: "boolean", initial: false },
+    default_connector_command_prefixes: "text",
+    default_agent_key: "string",
+    default_agent_group_id: "string",
+    default_skill_ids: "text",
+    default_context_message_count: { type: "integer", initial: 12 },
+    reply_mode: "string",
+    trigger_mode: "string",
+    system_prompt: "text",
+    group_configs: "text",
+    advanced_options: "text",
+    last_event_at: "timestamp",
+    created_at: "timestamp",
+    updated_at: "timestamp",
   }, { unique: [["user_id", "name"], "webhook_secret"] });
   await db.extend("message_channel_messages", {
-    id: { type: "integer", autoIncrement: true }, integration_id: { type: "integer", nullable: false }, user_id: { type: "integer", nullable: false }, provider: { type: "string", nullable: false }, content: { type: "text", nullable: false }, payload: { type: "text", nullable: false }, created_at: "timestamp",
+    id: { type: "integer", autoIncrement: true },
+    integration_id: { type: "integer", nullable: false },
+    user_id: { type: "integer", nullable: false },
+    provider: { type: "string", nullable: false },
+    external_chat_id: "string",
+    external_user_id: "string",
+    external_user_name: "string",
+    external_message_id: "string",
+    direction: "string",
+    status: "string",
+    content: { type: "text", nullable: false },
+    payload: { type: "text", nullable: false },
+    error: "text",
+    created_at: "timestamp",
   });
   ctx.i18n({ channel: { settings: { zh: "消息通道", en: "Message channels", ja: "メッセージチャンネル" } } });
   ctx.component.dashboard.addEntry({
@@ -142,6 +178,29 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
 
   const currentUser = (session: Session) =>
     session.properties.user as { id?: number; is_admin?: boolean } | undefined;
+  const requireUser = (session: Session): { id: number; is_admin?: boolean } | null => {
+    const user = currentUser(session);
+    if (user?.id === undefined) {
+      session.status = 401;
+      session.respond({ error: "Unauthorized" }, "json");
+      return null;
+    }
+    return { id: user.id, is_admin: user.is_admin };
+  };
+  const serializeIntegration = (row: ChannelIntegration) => {
+    const { bot_token: _token, ...rest } = row;
+    return {
+      ...rest,
+      webhook_path: `/api/message-channels/${encodeURIComponent(row.provider)}/${row.id}/webhook?secret=${encodeURIComponent(row.webhook_secret)}`,
+    };
+  };
+  const secretsMatch = (provided: string, expected: string) => {
+    if (!provided || !expected) return false;
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  const maxWebhookBytes = Math.max(1024, Number(pluginConfig.webhookPayloadMaxBytes) || 1_048_576);
   const body = async (session: Session) =>
     (await session.parseRequestBody()) as Record<string, unknown>;
 
@@ -155,22 +214,19 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
     .route("/api/user/message-channels")
     .methods("GET")
     .action(async (session) => {
-      const user = currentUser(session);
-      if (user?.id === undefined) return;
+      const user = requireUser(session);
+      if (!user) return;
       const rows = await db.select("message_channel_integrations", {
         user_id: user.id,
       });
-      session.respond(
-        rows.map(({ bot_token: _token, ...row }) => row),
-        "json",
-      );
+      session.respond(rows.map(serializeIntegration), "json");
     });
   ctx
     .route("/api/user/message-channels")
     .methods("POST")
     .action(async (session) => {
-      const user = currentUser(session);
-      if (user?.id === undefined) return;
+      const user = requireUser(session);
+      if (!user) return;
       const input = await body(session);
       const provider = (input.provider ? String(input.provider) : "")
         .trim()
@@ -209,16 +265,15 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
         created_at: now,
         updated_at: now,
       });
-      const { bot_token: _token, ...response } = row;
       session.status = 201;
-      session.respond(response, "json");
+      session.respond(serializeIntegration(row), "json");
     });
   ctx
     .route("/api/user/message-channels/:id")
     .methods("PUT")
     .action(async (session, _params, id) => {
-      const user = currentUser(session);
-      if (user?.id === undefined) return;
+      const user = requireUser(session);
+      if (!user) return;
       const existing = await db.selectOne("message_channel_integrations", {
         id: Number(id),
         user_id: user.id,
@@ -259,9 +314,12 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
         id: Number(id),
         user_id: user.id,
       });
-      if (!row) return;
-      const { bot_token: _token, ...response } = row;
-      session.respond(response, "json");
+      if (!row) {
+        session.status = 404;
+        session.respond({ error: "Message channel not found" }, "json");
+        return;
+      }
+      session.respond(serializeIntegration(row), "json");
     });
   for (const [method, enabled] of [
     ["enable", true],
@@ -271,8 +329,8 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
       .route(`/api/user/message-channels/:id/${method}`)
       .methods("POST")
       .action(async (session, _params, id) => {
-        const user = currentUser(session);
-        if (user?.id === undefined) return;
+        const user = requireUser(session);
+        if (!user) return;
         await db.update(
           "message_channel_integrations",
           { id: Number(id), user_id: user.id },
@@ -285,8 +343,8 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
     .route("/api/user/message-channels/:id")
     .methods("DELETE")
     .action(async (session, _params, id) => {
-      const user = currentUser(session);
-      if (user?.id === undefined) return;
+      const user = requireUser(session);
+      if (!user) return;
       await db.remove("message_channel_messages", {
         integration_id: Number(id),
         user_id: user.id,
@@ -302,8 +360,8 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
     .route("/api/user/message-channels/:id/messages")
     .methods("GET")
     .action(async (session, params, id) => {
-      const user = currentUser(session);
-      if (user?.id === undefined) return;
+      const user = requireUser(session);
+      if (!user) return;
       const limit = Math.min(
         200,
         Math.max(1, Number(params.get("limit") ?? 50) || 50),
@@ -317,7 +375,14 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
   ctx
     .route("/api/message-channels/:provider/:id/webhook")
     .methods("POST")
-    .action(async (session, _params, provider, id) => {
+    .action(async (session, params, provider, id) => {
+      const headers = (session.client.req?.headers ?? {}) as Record<string, string | string[] | undefined>;
+      const contentLength = Number(headers["content-length"] ?? 0);
+      if (Number.isFinite(contentLength) && contentLength > maxWebhookBytes) {
+        session.status = 413;
+        session.respond({ error: "Payload too large" }, "json");
+        return;
+      }
       const integration = await db.selectOne("message_channel_integrations", {
         id: Number(id),
         provider,
@@ -327,7 +392,25 @@ export async function apply(ctx: Context, pluginConfig: ChannelConfig) {
         session.respond({ error: "Message channel not found" }, "json");
         return;
       }
+      const authHeader = String(headers["authorization"] ?? "").trim();
+      const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+      const providedSecret =
+        String(headers["x-webhook-secret"] ?? "").trim() ||
+        String(headers["x-telegram-bot-api-secret-token"] ?? "").trim() ||
+        bearer ||
+        String(params.get("secret") ?? "").trim();
+      if (!secretsMatch(providedSecret, String(integration.webhook_secret ?? ""))) {
+        session.status = 401;
+        session.respond({ error: "Invalid webhook secret" }, "json");
+        return;
+      }
       const payload = await body(session);
+      const serializedPayload = JSON.stringify(payload ?? {});
+      if (Buffer.byteLength(serializedPayload, "utf8") > maxWebhookBytes) {
+        session.status = 413;
+        session.respond({ error: "Payload too large" }, "json");
+        return;
+      }
       const item = summary(provider, payload);
       await db.create("message_channel_messages", {
         integration_id: Number(id),

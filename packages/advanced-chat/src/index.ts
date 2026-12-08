@@ -23,7 +23,7 @@ import {
   type ConversationOperation,
   type ConversationToolCall,
 } from "./conversation-records.js";
-import { attachImageFiles, fileResponse, registerChatFileRoutes, storeChatFile } from "./files.js";
+import { attachImageFiles, fileResponse, isTextFile, maxFileBytes, storeChatFile } from "./files.js";
 import { fetchCompletionWithRetry } from "./completion-runtime.js";
 import type { ChatStreamEvent } from "./stream.js";
 import { registerSessionTaskTools } from "./session-tasks.js";
@@ -54,6 +54,7 @@ import type {
 } from "@velocelab/agent-runtime";
 
 export * from "./types.js";
+export { fileResponse, isTextFile, maxFileBytes, storeChatFile };
 
 export const depend = ["agent-runtime", "database", "dashboard", "file", "adapters", "message"];
 export const provide = ["advanced-chat"];
@@ -70,27 +71,10 @@ declare module "@yumerijs/types" {
     advanced_chat_messages: ModelTypes.HarnessMessage;
     advanced_chat_runs: ModelTypes.HarnessRun;
     advanced_chat_user_settings: ModelTypes.HarnessUserSettings;
-    advanced_chat_mcp_servers: ModelTypes.HarnessMCPServer;
     advanced_chat_files: ModelTypes.AdvancedChatFile;
-    advanced_chat_knowledge_bases: ModelTypes.AdvancedChatKnowledgeBase;
-    advanced_chat_memory_documents: ModelTypes.AdvancedChatMemoryDocument;
-    advanced_chat_knowledge_documents: ModelTypes.AdvancedChatKnowledgeDocument;
-    advanced_chat_connector_credentials: ModelTypes.AdvancedChatConnectorCredential;
-    advanced_chat_connector_credential_bindings: ModelTypes.AdvancedChatConnectorCredentialBinding;
-    advanced_chat_skill_packages: ModelTypes.AdvancedChatSkillPackage;
-    advanced_chat_packaged_skills: ModelTypes.AdvancedChatPackagedSkill;
-    advanced_chat_skill_package_files: ModelTypes.AdvancedChatSkillPackageFile;
-    advanced_chat_knowledge_chunks: ModelTypes.AdvancedChatKnowledgeChunk;
     advanced_chat_run_events: ModelTypes.AdvancedChatRunEvent;
-    advanced_chat_chat_groups: ModelTypes.AdvancedChatChatGroup;
-    advanced_chat_chat_group_members: ModelTypes.AdvancedChatChatGroupMember;
-    advanced_chat_chat_group_messages: ModelTypes.AdvancedChatChatGroupMessage;
-    advanced_chat_private_conversations: ModelTypes.AdvancedChatPrivateConversation;
-    advanced_chat_private_messages: ModelTypes.AdvancedChatPrivateMessage;
     advanced_chat_scheduled_tasks: ModelTypes.AdvancedChatScheduledTask;
-    advanced_chat_deliveries: ModelTypes.AdvancedChatDelivery;
     advanced_chat_workspaces: ModelTypes.AdvancedChatWorkspace;
-    advanced_chat_workspace_files: ModelTypes.AdvancedChatWorkspaceFile;
     advanced_chat_session_tasks: ModelTypes.AdvancedChatSessionTask;
     advanced_chat_session_folders: ModelTypes.AdvancedChatSessionFolder;
   }
@@ -639,7 +623,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
         seq: 999999, event: "cancelled", payload: "{}", created_at: timestamp,
       });
     }
-    const connector = ctx.getComponent("connector") as {
+    const connector = (ctx as any).getComponent?.("connector") as {
       cancelRunTasks(userId: number, runId: string): Promise<void>;
     } | undefined;
     await connector?.cancelRunTasks(run.user_id, run.id);
@@ -678,11 +662,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
     try { payload = typeof task.payload === "string" ? JSON.parse(task.payload) : (task.payload || {}) as Record<string, unknown>; } catch { /* keep empty */ }
     await liveToolUpdates.get(task.run_id)?.(task, payload, task.status === "rejected" ? "error" : "running");
   });
-  registerChatFileRoutes(
-    ctx,
-    db,
-    ctx.component.file as import("@velocelab/file").FileService,
-  );
+  // Chat file HTTP routes live in `@velocelab/chat-files`.
   const adapters = ctx.component.adapters as
     import("@velocelab/adapters").AdapterRegistry | undefined;
   registerStudioTools(db, (tool) => {
@@ -2745,14 +2725,15 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
           return cancelledResult();
         }
         const finishedAt = new Date().toISOString();
+        const runStatus = finishReason === "error" ? "failed" : "completed";
         const completed = await db.update(
           "advanced_chat_runs",
           { id: runId, user_id: userId, status: "running" },
           {
             tool_calls: toolCallDetails.length,
             current_round: round,
-            status: "completed",
-            status_message: "",
+            status: runStatus,
+            status_message: runStatus === "failed" ? "Upstream completion failed" : "",
             assistant_message_id: assistantMessageId,
             tool_call_details: JSON.stringify(toolCallDetails),
             first_token_ms: firstTokenMS,

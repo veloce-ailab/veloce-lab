@@ -77,6 +77,10 @@
       "module": "@velocelab/chat-files",
       "config": {}
     },
+    "@velocelab/chat-groups": {
+      "module": "@velocelab/chat-groups",
+      "config": {}
+    },
     "@velocelab/chat-timeline": {
       "module": "@velocelab/chat-timeline",
       "config": {}

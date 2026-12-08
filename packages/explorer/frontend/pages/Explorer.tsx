@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import Editor, { loader } from "@monaco-editor/react"
 import * as monaco from "monaco-editor"
 import {
@@ -131,9 +131,11 @@ function ExplorerView({
   const [openPath, setOpenPath] = useState<string | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [clipboard, setClipboard] = useState<{ entry: Entry; mode: "copy" | "cut" } | null>(null)
+  const workspaceVersionRef = useRef(0)
 
   const loadDirectory = async (dirPath: string) => {
     if (!deviceID || !dirPath) return
+    const version = workspaceVersionRef.current
     setLoadingPaths((prev) => ({ ...prev, [dirPath]: true }))
     try {
       const result = (
@@ -141,18 +143,24 @@ function ExplorerView({
           params: { device_id: deviceID, workspace_path: root, path: dirPath },
         })
       ).data
+      if (workspaceVersionRef.current !== version) return
       const sorted = ((result.entries ?? []) as Entry[]).sort(
         (a, b) => Number(b.type === "directory") - Number(a.type === "directory") || a.name.localeCompare(b.name),
       )
       setChildrenByPath((prev) => ({ ...prev, [dirPath]: sorted }))
     } catch (cause) {
-      error(apiError(cause, zh ? "无法读取目录" : "Could not read directory"))
+      if (workspaceVersionRef.current === version) {
+        error(apiError(cause, zh ? "无法读取目录" : "Could not read directory"))
+      }
     } finally {
-      setLoadingPaths((prev) => ({ ...prev, [dirPath]: false }))
+      if (workspaceVersionRef.current === version) {
+        setLoadingPaths((prev) => ({ ...prev, [dirPath]: false }))
+      }
     }
   }
 
   useEffect(() => {
+    workspaceVersionRef.current += 1
     if (!root || !deviceID) return
     setExpandedDirs({})
     setChildrenByPath({})

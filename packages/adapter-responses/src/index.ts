@@ -1,16 +1,15 @@
 import { Context } from "yumeri";
-import { AdapterInput, AdapterRegistry } from "@velocelab/adapters";
+import { AdapterInput, AdapterRegistry, streamSSELines } from "@velocelab/adapters";
 export const depend = ["adapters"];
 export const provide: string[] = [];
 async function stream(response: Response, onDelta: (delta: string) => void) {
-  const text = await response.text();
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith("data:")) continue;
+  await streamSSELines(response, (line) => {
+    if (!line.startsWith("data:")) return;
     try {
       const value = JSON.parse(line.slice(5));
       if (value.type === "response.output_text.delta" && typeof value.delta === "string") onDelta(value.delta);
     } catch {}
-  }
+  });
 }
 export function apply(ctx: Context) {
   (ctx.component.adapters as AdapterRegistry).register({
@@ -19,12 +18,23 @@ export function apply(ctx: Context) {
       urlPath: "/v1/responses",
       headers: {
         "Content-Type": "application/json",
-        Accept: "application/json",
+        Accept: input.stream ? "text/event-stream" : "application/json",
         ...(input.apiKey ? { Authorization: `Bearer ${input.apiKey}` } : {}),
       },
       body: {
         model: input.model,
         input: input.messages,
+        ...(input.system ? { instructions: input.system } : {}),
+        ...(input.tools?.length
+          ? {
+              tools: input.tools.map((tool) => ({
+                type: "function",
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+              })),
+            }
+          : {}),
         ...(input.maxTokens ? { max_output_tokens: input.maxTokens } : {}),
         ...(input.temperature === undefined
           ? {}

@@ -84,7 +84,7 @@ export async function apply(ctx: Context, cfg: BillingConfig) {
     id: { type: "integer", autoIncrement: true }, referrer_id: { type: "integer", nullable: false }, referred_user_id: { type: "integer", nullable: false }, token_log_id: { type: "integer", nullable: false }, base_cost: { type: "decimal", nullable: false }, rate: { type: "decimal", nullable: false }, amount: { type: "decimal", nullable: false }, created_at: "timestamp",
   }, { unique: ["token_log_id"] });
   await db.extend("token_logs", {
-    id: { type: "integer", autoIncrement: true }, user_id: "integer", api_key_id: "integer", user_channel_id: "integer", channel_id: "integer", model_config_id: "integer", model_name: "string", input_tokens: "integer", output_tokens: "integer", cached_input_tokens: { type: "integer", initial: 0 }, cache_write_input_tokens: { type: "integer", initial: 0 }, cache_write_1h_input_tokens: { type: "integer", initial: 0 }, session_id: "string", run_id: "string", image_input_tokens: { type: "integer", initial: 0 }, image_output_tokens: { type: "integer", initial: 0 }, audio_input_tokens: { type: "integer", initial: 0 }, audio_output_tokens: { type: "integer", initial: 0 }, response_time_ms: { type: "bigint", initial: 0 }, first_response_time_ms: { type: "bigint", initial: 0 }, base_cost: { type: "decimal", initial: 0 }, group_multiplier: { type: "decimal", initial: 1 }, user_channel_multiplier: { type: "decimal", initial: 1 }, input_price: { type: "decimal", initial: 0 }, output_price: { type: "decimal", initial: 0 }, cached_input_price: { type: "decimal", initial: 0 }, output_price_tiers: "text", pricing_formula: "text", cost: "decimal", status: { type: "integer", initial: 0 }, error_message: "string", ip: "string", user_agent: "text", created_at: "timestamp",
+    id: { type: "integer", autoIncrement: true }, user_id: "integer", api_key_id: "integer", user_channel_id: "integer", channel_id: "integer", model_config_id: "integer", model_name: "string", input_tokens: "integer", output_tokens: "integer", cached_input_tokens: { type: "integer", initial: 0 }, cache_write_input_tokens: { type: "integer", initial: 0 }, cache_write_1h_input_tokens: { type: "integer", initial: 0 }, session_id: "string", run_id: "string", image_input_tokens: { type: "integer", initial: 0 }, image_output_tokens: { type: "integer", initial: 0 }, audio_input_tokens: { type: "integer", initial: 0 }, audio_output_tokens: { type: "integer", initial: 0 }, response_time_ms: { type: "bigint", initial: 0 }, first_response_time_ms: { type: "bigint", initial: 0 }, base_cost: { type: "decimal", initial: 0 }, group_multiplier: { type: "decimal", initial: 1 }, user_channel_multiplier: { type: "decimal", initial: 1 }, input_price: { type: "decimal", initial: 0 }, output_price: { type: "decimal", initial: 0 }, cached_input_price: { type: "decimal", initial: 0 }, cache_write_input_price: { type: "decimal", initial: 0 }, cache_write_1h_input_price: { type: "decimal", initial: 0 }, output_price_tiers: "text", pricing_formula: "text", cost: "decimal", status: { type: "integer", initial: 0 }, error_message: "string", ip: "string", user_agent: "text", created_at: "timestamp",
   });
   await db.extend("video_tasks", {
     id: { type: "integer", autoIncrement: true },
@@ -115,7 +115,7 @@ export async function apply(ctx: Context, cfg: BillingConfig) {
     updated_at: "timestamp",
   }, { unique: ["user_id"] });
   await db.extend("model_prices", {
-    id: { type: "integer", autoIncrement: true }, channel_id: { type: "integer", nullable: false }, model_config_id: { type: "integer", nullable: false }, model_name: { type: "string", nullable: false },
+    id: { type: "integer", autoIncrement: true }, channel_id: { type: "integer", nullable: false }, model_config_id: { type: "integer", nullable: false }, model_name: { type: "string", nullable: false }, quota_type: { type: "integer", initial: 0 },
     input_price: { type: "decimal", initial: 0 }, output_price: { type: "decimal", initial: 0 }, cached_input_price: { type: "decimal", initial: 0 }, cache_write_input_price: { type: "decimal", initial: 0 }, cache_write_1h_input_price: { type: "decimal", initial: 0 }, image_input_price: { type: "decimal", initial: 0 }, image_output_price: { type: "decimal", initial: 0 }, audio_input_price: { type: "decimal", initial: 0 }, audio_output_price: { type: "decimal", initial: 0 },
     input_price_tiers: "text", output_price_tiers: "text", cached_input_price_tiers: "text", cache_write_input_price_tiers: "text", cache_write_1h_input_price_tiers: "text", image_input_price_tiers: "text", image_output_price_tiers: "text", audio_input_price_tiers: "text", audio_output_price_tiers: "text", time_pricing: "text", video_billing_config: "text", created_at: "timestamp", updated_at: "timestamp",
   }, { unique: [["channel_id", "model_config_id"]] });
@@ -173,7 +173,7 @@ export async function apply(ctx: Context, cfg: BillingConfig) {
   };
   const monthStart = () => {
     const today = new Date();
-    return new Date(today.getFullYear(), today.getMonth(), 1).toISOString();
+    return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)).toISOString();
   };
   /**
    * Sums the recorded cost of a user's usage.
@@ -245,10 +245,11 @@ export async function apply(ctx: Context, cfg: BillingConfig) {
     ]);
     const byUser = new Map(rows.map((row) => [Number(row.user_id), row]));
     const totals = new Map<number, { spent: number; request_count: number; input_tokens: number; output_tokens: number }>();
+    const currentMonthStart = monthStart();
     for (const log of logs) {
       const userId = Number(log.user_id);
       const period = normalizePeriod(byUser.get(userId)?.period);
-      if (period === "monthly" && String(log.created_at) < monthStart()) continue;
+      if (period === "monthly" && String(log.created_at) < currentMonthStart) continue;
       const totals_ = totals.get(userId) ?? { spent: 0, request_count: 0, input_tokens: 0, output_tokens: 0 };
       totals.set(userId, {
         spent: totals_.spent + (Number(log.cost) || 0),
@@ -338,7 +339,11 @@ export async function apply(ctx: Context, cfg: BillingConfig) {
     },
   };
   ctx.on("advanced-chat.usage", async (usage: TokenUsageRecord) => {
-    await recordUsage(usage).catch(() => undefined);
+    try {
+      await recordUsage(usage);
+    } catch (error) {
+      console.warn("[billing] failed to record usage:", error);
+    }
   });
   ctx.i18n("billing.config.currency", { zh: "计费货币", en: "Billing currency", ja: "請求通貨" });
   ctx.i18n("billing.modelPrices", { zh: "模型价格", en: "Model prices", ja: "モデル価格" });

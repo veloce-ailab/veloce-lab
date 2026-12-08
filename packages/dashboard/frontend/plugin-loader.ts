@@ -32,18 +32,30 @@ function installRequireShim() {
 }
 
 export class DashboardPluginLoader {
-  private readonly contexts = new Map<string, DashboardContext>()
+  private readonly contexts = new Map<string, DashboardContext[]>()
   private readonly styles = new Map<string, HTMLLinkElement[]>()
   private readonly signatures = new Map<string, string>()
-  async sync(input: DashboardManifest | DashboardPluginAsset[]) {
+  private syncQueue: Promise<void> = Promise.resolve()
+  sync(input: DashboardManifest | DashboardPluginAsset[]): Promise<void> {
+    const next = this.syncQueue.then(() => this.runSync(input))
+    this.syncQueue = next.catch(() => undefined)
+    return next
+  }
+  private async disposeEntry(id: string) {
+    const existing = this.contexts.get(id) ?? []
+    this.contexts.delete(id)
+    for (const context of existing) {
+      await context.dispose()
+    }
+    this.removeStyles(id)
+  }
+  private async runSync(input: DashboardManifest | DashboardPluginAsset[]) {
     const entries = Array.isArray(input) ? this.legacyEntries(input) : (input.entries?.length ? input.entries : this.legacyEntries(input.assets ?? []))
     if (entries.length > 0) await installRequireShim()
     const next = new Set(entries.map((entry) => entry.id))
-    for (const [id, context] of [...this.contexts]) {
+    for (const id of [...this.contexts.keys()]) {
       if (next.has(id)) continue
-      await context.dispose()
-      this.contexts.delete(id)
-      this.removeStyles(id)
+      await this.disposeEntry(id)
     }
     for (const id of [...this.styles.keys()]) if (!next.has(id)) this.removeStyles(id)
     for (const id of [...this.signatures.keys()]) if (!next.has(id)) this.signatures.delete(id)
@@ -51,9 +63,7 @@ export class DashboardPluginLoader {
       const signature = JSON.stringify({ files: entry.files.map(({ id, url, mime }) => ({ id, url, mime })), data: entry.data })
       if (this.signatures.get(entry.id) === signature) continue
       if (this.contexts.has(entry.id)) {
-        await this.contexts.get(entry.id)!.dispose()
-        this.contexts.delete(entry.id)
-        this.removeStyles(entry.id)
+        await this.disposeEntry(entry.id)
       }
       try {
         for (const asset of entry.files.filter((file) => file.mime?.includes("css"))) this.loadStyle(entry.id, asset)
@@ -61,7 +71,7 @@ export class DashboardPluginLoader {
         for (const asset of scripts) await this.loadScript(entry.id, asset)
         this.signatures.set(entry.id, signature)
       } catch (error) {
-        this.removeStyles(entry.id)
+        await this.disposeEntry(entry.id)
         console.error(`Failed to load dashboard plugin ${entry.plugin ?? entry.id}`, error)
       }
     }
@@ -79,7 +89,7 @@ export class DashboardPluginLoader {
         await context.dispose()
         throw error
       }
-      this.contexts.set(key, context)
+      this.contexts.set(key, [...(this.contexts.get(key) ?? []), context])
   }
   private loadStyle(key: string, asset: DashboardPluginAsset) {
     const link = document.createElement("link")

@@ -98,6 +98,7 @@ export class LocalTerminalManager {
       const cols = dimension(input.cols, 120, 500);
       const rows = dimension(input.rows, 30, 200);
       const { spawn } = await loadNodePty();
+      if (this.disposed) throw Error("Terminal manager is closed");
       const pty = spawn(shell.file, shell.args, { name: "xterm-256color", cols, rows, cwd, env: { ...process.env, TERM: "xterm-256color" } });
       const id = randomUUID();
       const session: TerminalSession = { owner, pty, buffer: Buffer.alloc(0), offset: 0, alive: true, touched: Date.now(), wake: new Set() };

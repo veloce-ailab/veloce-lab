@@ -87,7 +87,27 @@ export async function fetchCompletionWithRetry(
     const backoff = Math.min(options.retryMaxDelayMs, options.retryDelayMs * 2 ** attempt);
     const delay = Math.min(options.retryMaxDelayMs, Math.max(backoff, retryAfter ?? 0));
     retryAfter = undefined;
-    await new Promise((resolve) => ctx.setTimeout(resolve, delay));
+    await new Promise<void>((resolve, reject) => {
+      if (options.signal?.aborted) {
+        reject(options.signal.reason ?? Error("Request aborted"));
+        return;
+      }
+      let settled = false;
+      let cancel: unknown;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        if (typeof cancel === "function") (cancel as () => void)();
+        reject(options.signal?.reason ?? Error("Request aborted"));
+      };
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      cancel = ctx.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, delay);
+    });
   }
   throw lastError instanceof Error
     ? lastError

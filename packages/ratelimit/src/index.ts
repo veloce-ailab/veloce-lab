@@ -68,8 +68,6 @@ interface Entry {
 }
 
 const minute = 60_000;
-/** A bucket nobody has touched for this long is dead weight. */
-let idleWindow = minute * 5;
 /** Sign-in is the one endpoint worth a budget of its own. */
 const credentialPaths = new Set([
   "/auth/password/login",
@@ -103,9 +101,10 @@ function consume(
   limit: number,
   windowMs: number,
   now: number,
+  idleWindowMs: number,
 ): RateLimitDecision {
   for (const [entryKey, entry] of entries) {
-    if (now - entry.lastSeen > idleWindow) entries.delete(entryKey);
+    if (now - entry.lastSeen > idleWindowMs) entries.delete(entryKey);
   }
 
   let entry = entries.get(key);
@@ -142,7 +141,7 @@ export function apply(ctx: Context, pluginConfig: RateLimitConfig) {
   const userChannelEntries = new Map<string, Entry>();
 
   const configuredWindowMs = Math.max(1000, integer(pluginConfig.windowMs, minute));
-  idleWindow = Math.max(configuredWindowMs, integer(pluginConfig.idleBucketMinutes, 5) * minute);
+  const idleWindowMs = Math.max(configuredWindowMs, integer(pluginConfig.idleBucketMinutes, 5) * minute);
   const configuredCredentialLimit = Math.max(1, integer(pluginConfig.credentialRequestsPerMinute, credentialsPerMinute));
   const configuredLimit = () =>
     integer(pluginConfig.requestsPerMinute, 0) +
@@ -171,7 +170,7 @@ export function apply(ctx: Context, pluginConfig: RateLimitConfig) {
           retryAfter: 0,
           resetAt: 0,
         };
-      return consume(entries, key, effective, windowMs ?? configuredWindowMs, Date.now());
+      return consume(entries, key, effective, windowMs ?? configuredWindowMs, Date.now(), idleWindowMs);
     },
     allowUserChannel(userId, channel) {
       if (
@@ -206,6 +205,7 @@ export function apply(ctx: Context, pluginConfig: RateLimitConfig) {
         limit,
         minute,
         Date.now(),
+        idleWindowMs,
       );
     },
     enforce(session, key, options) {
@@ -217,6 +217,7 @@ export function apply(ctx: Context, pluginConfig: RateLimitConfig) {
         limit,
         options?.windowMs ?? configuredWindowMs,
         Date.now(),
+        idleWindowMs,
       );
       if (decision.allowed) {
         session.head["X-RateLimit-Limit"] = String(decision.limit);
@@ -252,7 +253,7 @@ export function apply(ctx: Context, pluginConfig: RateLimitConfig) {
     const address = String(session.ip ?? "").trim() || "unknown";
     const identity = userId ? `user:${userId}` : `ip:${address}`;
 
-    const decision = consume(entries, `all:${identity}`, limit, configuredWindowMs, now);
+    const decision = consume(entries, `all:${identity}`, limit, configuredWindowMs, now, idleWindowMs);
     if (!decision.allowed) {
       refuse(session, decision);
       return;
@@ -267,8 +268,9 @@ export function apply(ctx: Context, pluginConfig: RateLimitConfig) {
         entries,
         `credentials:${address}`,
         configuredCredentialLimit + Math.max(0, integer(pluginConfig.burst, 0)),
-         configuredWindowMs,
+        configuredWindowMs,
         now,
+        idleWindowMs,
       );
       if (!attempt.allowed) {
         refuse(session, attempt);

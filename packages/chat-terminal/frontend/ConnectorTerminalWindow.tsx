@@ -12,9 +12,9 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  api,
+  cn,
 } from "@velocelab/dashboard/frontend"
-import { api } from "@/lib/api"
-import { cn } from "@/lib/utils"
 
 export interface ConnectorTerminalCopy {
   title: string

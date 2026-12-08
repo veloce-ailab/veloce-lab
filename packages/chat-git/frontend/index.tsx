@@ -55,6 +55,7 @@ interface GitDiffEntry {
   diff?: string
 }
 
+const MAX_GIT_DIFF_ENTRIES = 50
 const gitDiffStore = new Map<string, GitDiffEntry>()
 
 function toHexColor(raw: string, fallback: string): string {
@@ -97,7 +98,13 @@ function applyGlobalMonacoTheme(isDark: boolean): string {
 
 function openDiffInEditorTab(entry: GitDiffEntry) {
   const key = `${entry.label}::${entry.file.path}`
+  gitDiffStore.delete(key)
   gitDiffStore.set(key, entry)
+  while (gitDiffStore.size > MAX_GIT_DIFF_ENTRIES) {
+    const oldest = gitDiffStore.keys().next().value
+    if (oldest === undefined) break
+    gitDiffStore.delete(oldest)
+  }
   const { name } = splitFilePath(entry.file.path)
   const params = new URLSearchParams({ key })
   window.dispatchEvent(

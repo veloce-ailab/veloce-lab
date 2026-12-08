@@ -37,11 +37,11 @@ test("runs sequential tool calls and feeds their results into the next model req
     },
   });
 
-  assert.deepEqual(result.toolCallDetails.map(call => call.status), ["ok", "ok"]);
+  assert.deepEqual(result.toolCallDetails.map(call => call.status), ["ok", "error"]);
   assert.deepEqual(JSON.parse(result.toolCallDetails[0].result), { value: 1 });
-  assert.deepEqual(JSON.parse(result.toolCallDetails[1].result), {});
+  assert.match(result.toolCallDetails[1].error ?? "", /invalid tool arguments JSON/i);
   assert.deepEqual(seen[0].slice(-2).map(message => message.role), ["tool", "tool"]);
-  assert.deepEqual(events, [["a", "running"], ["a", "settled"], ["b", "running"], ["b", "settled"]]);
+  assert.deepEqual(events, [["a", "running"], ["a", "settled"], ["b", "settled"]]);
   assert.equal(result.content, "done");
   assert.equal(result.inputTokens, 4);
   assert.equal(result.rounds, 2);

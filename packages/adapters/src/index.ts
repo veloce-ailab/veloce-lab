@@ -628,3 +628,32 @@ export function apply(ctx: Context) {
     normalizeType,
   });
 }
+
+/** Incrementally reads an SSE response body line-by-line, flushing any trailing bytes on EOF. */
+export async function streamSSELines(
+  response: Response,
+  onLine: (line: string) => void,
+): Promise<void> {
+  if (!response.body) return;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) onLine(line);
+    }
+    buffer += decoder.decode();
+    if (buffer) {
+      for (const line of buffer.split(/\r?\n/)) {
+        if (line) onLine(line);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

@@ -58,6 +58,9 @@ const CAPABILITIES = [
 function resolveScopedRemotePath(requested: string, workspacePath: string): string {
   const root = workspacePath.trim();
   const req = requested.trim();
+  if (root.includes("\0") || req.includes("\0")) {
+    throw Error("Invalid path containing null byte");
+  }
   if (!root) return req || "/";
   const normRoot = path.posix.normalize(root);
   if (!req) return normRoot;
@@ -492,6 +495,42 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
     }
   };
 
+  const resolveVerifiedRemotePath = async (
+    userId: number,
+    connId: string,
+    requested: string,
+    workspacePath: string,
+  ): Promise<string> => {
+    const target = resolveScopedRemotePath(requested, workspacePath);
+    const root = workspacePath.trim();
+    if (!root) return target;
+    const normRoot = path.posix.normalize(root);
+    const script = [
+      "resolve_p() {",
+      '  p="$1"',
+      '  if command -v realpath >/dev/null 2>&1; then realpath -m -- "$p" 2>/dev/null && return; fi',
+      '  if command -v readlink >/dev/null 2>&1; then readlink -f -- "$p" 2>/dev/null && return; fi',
+      '  printf "%s\\n" "$p"',
+      "}",
+      `resolve_p ${shellQuote(normRoot)}`,
+      `resolve_p ${shellQuote(target)}`,
+    ].join("\n");
+    const res = await ssh.manager.exec(userId, connId, script, { timeout_ms: 5_000 });
+    const lines = String(res.stdout ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length >= 2) {
+      const realRoot = path.posix.normalize(lines[0]);
+      const realTarget = path.posix.normalize(lines[1]);
+      const rel = path.posix.relative(realRoot, realTarget);
+      if (rel !== "" && (rel.startsWith("..") || path.posix.isAbsolute(rel))) {
+        throw Error(`Path "${requested}" resolves outside the workspace "${workspacePath}"`);
+      }
+    }
+    return target;
+  };
+
   const type: ConnectorType = {
     id: SSH_TYPE,
     label: { zh: "SSH 远程主机", en: "SSH Remote Host", ja: "SSH リモートホスト" },
@@ -560,33 +599,33 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
       list_directory: async (userId, input, device) => {
         const connId = connectionIdFor(device);
         const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
-        const target = resolveScopedRemotePath(String(input.path ?? ""), root);
+        const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         return ssh.manager.listDirectory(userId, connId, target);
       },
       list_files: async (userId, input, device) => {
         const connId = connectionIdFor(device);
         const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
-        const target = resolveScopedRemotePath(String(input.path ?? ""), root);
+        const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         return ssh.manager.listDirectory(userId, connId, target);
       },
       read_file: async (userId, input, device) => {
         const connId = connectionIdFor(device);
         const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
-        const target = resolveScopedRemotePath(String(input.path ?? ""), root);
+        const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         return ssh.manager.readFile(userId, connId, target);
       },
       write_file: async (userId, input, device) => {
         if (!cfg.allowFileWrite) throw Error("Remote SSH file writes are disabled");
         const connId = connectionIdFor(device);
         const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
-        const target = resolveScopedRemotePath(String(input.path ?? ""), root);
+        const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         return ssh.manager.writeFile(userId, connId, target, String(input.content ?? ""));
       },
       replace_text: async (userId, input, device) => {
         if (!cfg.allowFileWrite) throw Error("Remote SSH file writes are disabled");
         const connId = connectionIdFor(device);
         const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
-        const target = resolveScopedRemotePath(String(input.path ?? ""), root);
+        const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         return ssh.manager.replaceText(
           userId,
           connId,
@@ -599,7 +638,7 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
       file_sha256: async (userId, input, device) => {
         const connId = connectionIdFor(device);
         const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
-        const target = resolveScopedRemotePath(String(input.path ?? ""), root);
+        const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         const file = await ssh.manager.readFile(userId, connId, target);
         return {
           path: file.path,
@@ -641,20 +680,27 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
   ctx.affect(connector.registerType(type));
   ctx.registerComponent("device-ssh", { type: () => type, syncUserDevices });
 
-  // Periodically sweep queued SSH device tasks
+  // Periodically sweep queued SSH device tasks (guarded against overlapping ticks)
+  let sweeping = false;
   const sweep = async () => {
-    const devices = (await db.select("advanced_chat_connector_devices", { kind: SSH_TYPE })) as any[];
-    for (const device of devices) {
-      if (String(device.status ?? "") !== "online") continue;
-      for (const status of ["queued", "approved"]) {
-        const tasks = (await db.select("advanced_chat_connector_tasks", {
-          device_id: device.id,
-          status,
-        })) as any[];
-        for (const task of tasks) {
-          await connector.executeTask(Number(device.user_id), String(task.id));
+    if (sweeping) return;
+    sweeping = true;
+    try {
+      const devices = (await db.select("advanced_chat_connector_devices", { kind: SSH_TYPE })) as any[];
+      for (const device of devices) {
+        if (String(device.status ?? "") !== "online") continue;
+        for (const status of ["queued", "approved"]) {
+          const tasks = (await db.select("advanced_chat_connector_tasks", {
+            device_id: device.id,
+            status,
+          })) as any[];
+          for (const task of tasks) {
+            await connector.executeTask(Number(device.user_id), String(task.id));
+          }
         }
       }
+    } finally {
+      sweeping = false;
     }
   };
   ctx.setInterval(() => {

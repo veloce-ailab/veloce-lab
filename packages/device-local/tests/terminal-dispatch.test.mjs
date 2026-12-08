@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../dist/index.js";
-import { registerAdvancedChatRoutes } from "../../advanced-chat/dist/routes.js";
+import { registerTerminalRoutes } from "../../chat-terminal/dist/index.js";
 
 async function localConnector(allowCommandExecution = true) {
   const cleanup = [];
@@ -52,7 +52,7 @@ test("terminal HTTP routes reach the built-in PTY without creating polling tasks
     },
     route(url) { return { methods() { return this; }, action(fn) { routes.set(url, fn); return this; } }; },
   };
-  registerAdvancedChatRoutes(ctx, { createConnectorTask() { throw Error("Local PTY must not use the task queue"); } });
+  registerTerminalRoutes(ctx);
   const call = async (action, payload) => {
     let result;
     const input = { connector_device_id: device.id, ...payload };
@@ -88,10 +88,10 @@ test("terminal HTTP routes reach the built-in PTY without creating polling tasks
 
 test("terminal output rejects missing or invalid query parameters with one response", async () => {
   const routes = new Map();
-  registerAdvancedChatRoutes({
+  registerTerminalRoutes({
     component: { database: { async selectOne() { return { id: "local", user_id: 1 }; } } },
     route(url) { return { methods() { return this; }, action(fn) { routes.set(url, fn); return this; } }; },
-  }, {});
+  });
   for (const query of ["", "connector_device_id=local", "connector_device_id=local&terminal_id=t&offset=-1", "connector_device_id=local&terminal_id=t&offset=NaN"]) {
     let responses = 0;
     const session = {

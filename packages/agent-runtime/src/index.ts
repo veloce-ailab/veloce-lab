@@ -324,8 +324,12 @@ export function apply(ctx: Context) {
         const round = index + 1;
         const hasToolCalls = step.toolCalls.length > 0;
         if (!hasToolCalls) {
+          const priorLen = conversation.length;
           const hadExternalFeedback = await runExternalOperations(round);
           if (!hadExternalFeedback) break;
+          if (step.content) {
+            conversation.splice(priorLen, 0, { role: "assistant", content: step.content });
+          }
           input.signal?.throwIfAborted();
           rounds = round + 1;
           await input.onNextModelRequest?.(rounds);
@@ -354,11 +358,43 @@ export function apply(ctx: Context) {
           const name = String(call.function?.name ?? call.name ?? "");
           const id = String(call.id || `call-${round}-${calls.length + 1}`);
           let args: unknown = {};
+          let parseError: string | undefined;
           try {
             const rawArguments = call.function?.arguments ?? call.arguments ?? call.input ?? "{}";
-            args = typeof rawArguments === "string" ? JSON.parse(rawArguments) : rawArguments;
-          } catch {
-            args = {};
+            args = typeof rawArguments === "string"
+              ? (rawArguments.trim() ? JSON.parse(rawArguments) : {})
+              : rawArguments;
+          } catch (error) {
+            parseError = `invalid tool arguments JSON: ${error instanceof Error ? error.message : String(error)}`;
+          }
+
+          if (parseError) {
+            const result: AgentToolCallResult = {
+              id,
+              round,
+              name,
+              status: "error",
+              arguments: {},
+              error: parseError,
+            };
+            calls.push(result);
+            await input.onToolCall?.(result, "settled", round);
+            await emitOperation(
+              {
+                id,
+                type: "tool_call",
+                source: "model",
+                round,
+                status: "failed",
+                input: { name, arguments: {} },
+                error: result.error,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+              "settled",
+              round,
+            );
+            continue;
           }
 
           const tool = input.tools.find((item) => item.name === name);

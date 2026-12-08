@@ -10,5 +10,10 @@
   },
   "peerDependencies": {
     "yumeri": "^3.0.0"
+  },
+  "dependencies": {
+    "@velocelab/advanced-chat": "^0.1.6",
+    "@velocelab/dashboard": "^0.1.8",
+    "@velocelab/database-core": "^0.1.1"
   }
 }
