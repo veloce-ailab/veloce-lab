@@ -23,7 +23,7 @@ import {
   type ConversationOperation,
   type ConversationToolCall,
 } from "./conversation-records.js";
-import { attachImageFiles, fileResponse, registerChatFileRoutes, storeChatFile } from "./files.js";
+import { attachImageFiles, fileResponse, isTextFile, maxFileBytes, storeChatFile } from "./files.js";
 import { fetchCompletionWithRetry } from "./completion-runtime.js";
 import type { ChatStreamEvent } from "./stream.js";
 import { registerSessionTaskTools } from "./session-tasks.js";
@@ -54,6 +54,7 @@ import type {
 } from "@velocelab/agent-runtime";
 
 export * from "./types.js";
+export { fileResponse, isTextFile, maxFileBytes, storeChatFile };
 
 export const depend = ["agent-runtime", "database", "dashboard", "file", "adapters", "message"];
 export const provide = ["advanced-chat"];
@@ -678,11 +679,7 @@ export async function apply(ctx: Context, pluginConfig: AdvancedChatConfig) {
     try { payload = typeof task.payload === "string" ? JSON.parse(task.payload) : (task.payload || {}) as Record<string, unknown>; } catch { /* keep empty */ }
     await liveToolUpdates.get(task.run_id)?.(task, payload, task.status === "rejected" ? "error" : "running");
   });
-  registerChatFileRoutes(
-    ctx,
-    db,
-    ctx.component.file as import("@velocelab/file").FileService,
-  );
+  // Chat file HTTP routes live in `@velocelab/chat-files`.
   const adapters = ctx.component.adapters as
     import("@velocelab/adapters").AdapterRegistry | undefined;
   registerStudioTools(db, (tool) => {

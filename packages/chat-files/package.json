@@ -11,6 +11,8 @@
   "dependencies": {
     "@velocelab/advanced-chat": "^0.1.3",
     "@velocelab/dashboard": "^0.1.6",
+    "@velocelab/database-core": "^0.1.2",
+    "@velocelab/file": "^0.1.2",
     "@velocelab/sidebar": "^0.1.3"
   },
   "peerDependencies": {
