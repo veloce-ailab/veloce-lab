@@ -114,19 +114,28 @@ export async function apply(ctx: Context) {
     (s.properties.user as any)?.id as number | undefined;
   const asError = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
+  const requireUser = (s: Session): number | null => {
+    const id = user(s);
+    if (id === undefined) {
+      s.status = 401;
+      s.respond({ error: "Unauthorized" }, "json");
+      return null;
+    }
+    return id;
+  };
   ctx
     .route("/api/user/advanced-chat/workspaces")
     .methods("GET")
     .action(async (s) => {
-      const id = user(s);
-      if (id !== undefined) s.respond(await service.list(id), "json");
+      const id = requireUser(s);
+      if (id !== null) s.respond(await service.list(id), "json");
     });
   ctx
     .route("/api/user/advanced-chat/workspaces")
     .methods("POST")
     .action(async (s) => {
-      const id = user(s);
-      if (id === undefined) return;
+      const id = requireUser(s);
+      if (id === null) return;
       s.status = 201;
       s.respond(
         await service.create(id, (await s.parseRequestBody()) as any),
@@ -137,8 +146,8 @@ export async function apply(ctx: Context) {
     .route("/api/user/advanced-chat/workspaces/:id")
     .methods("PUT")
     .action(async (s, _p, workspaceId) => {
-      const id = user(s);
-      if (id === undefined) return;
+      const id = requireUser(s);
+      if (id === null) return;
       const input = (await s.parseRequestBody()) as any;
       const existing = await db.selectOne("advanced_chat_workspaces", {
         id: workspaceId,
@@ -174,51 +183,59 @@ export async function apply(ctx: Context) {
     .route("/api/user/advanced-chat/workspaces/:id")
     .methods("DELETE")
     .action(async (s, _p, workspaceId) => {
-      const id = user(s);
-      if (id !== undefined) {
-        // Sessions that live in this workspace go with it. Leaving them behind would
-        // strand them under a workspace id that no longer resolves to anything, so
-        // they would neither show in a group nor be deletable through one.
-        const scoped = db as any;
-        const sessions = await scoped.select("advanced_chat_sessions", {
-          workspace_id: workspaceId,
+      const id = requireUser(s);
+      if (id === null) return;
+      // Sessions that live in this workspace go with it. Leaving them behind would
+      // strand them under a workspace id that no longer resolves to anything, so
+      // they would neither show in a group nor be deletable through one.
+      const scoped = db as any;
+      const sessions = await scoped.select("advanced_chat_sessions", {
+        workspace_id: workspaceId,
+        user_id: id,
+      }) as Array<{ id: string }>;
+      for (const session of sessions) {
+        const runs = await scoped.select("advanced_chat_runs", {
+          session_id: session.id,
           user_id: id,
         }) as Array<{ id: string }>;
-        for (const session of sessions) {
-          const runs = await scoped.select("advanced_chat_runs", {
-            session_id: session.id,
-            user_id: id,
-          }) as Array<{ id: string }>;
-          for (const run of runs)
-            await scoped.remove("advanced_chat_run_events", { run_id: run.id, user_id: id });
-          await scoped.remove("advanced_chat_runs", { session_id: session.id, user_id: id });
-          await scoped.remove("advanced_chat_messages", { session_id: session.id, user_id: id });
-          await scoped.remove("advanced_chat_sessions", { id: session.id, user_id: id });
-        }
-        await db.remove("advanced_chat_workspace_files", {
-          workspace_id: workspaceId,
-          user_id: id,
-        });
-        await db.remove("advanced_chat_workspaces", {
-          id: workspaceId,
-          user_id: id,
-        });
-        s.respond({ success: true, deleted_sessions: sessions.length }, "json");
+        for (const run of runs)
+          await scoped.remove("advanced_chat_run_events", { run_id: run.id, user_id: id });
+        await scoped.remove("advanced_chat_runs", { session_id: session.id, user_id: id });
+        await scoped.remove("advanced_chat_messages", { session_id: session.id, user_id: id });
+        await scoped.remove("advanced_chat_sessions", { id: session.id, user_id: id });
       }
+      const wsFiles = await db.select("advanced_chat_workspace_files", {
+        workspace_id: workspaceId,
+        user_id: id,
+      }) as Array<{ storage_path?: string }>;
+      for (const file of wsFiles) {
+        if (file.storage_path) {
+          await files.remove(String(file.storage_path)).catch(() => undefined);
+        }
+      }
+      await db.remove("advanced_chat_workspace_files", {
+        workspace_id: workspaceId,
+        user_id: id,
+      });
+      await db.remove("advanced_chat_workspaces", {
+        id: workspaceId,
+        user_id: id,
+      });
+      s.respond({ success: true, deleted_sessions: sessions.length }, "json");
     });
   ctx
     .route("/api/user/advanced-chat/workspaces/:id/files")
     .methods("GET")
     .action(async (s, _p, workspaceId) => {
-      const id = user(s);
-      if (id !== undefined) s.respond(await service.files(id, workspaceId), "json");
+      const id = requireUser(s);
+      if (id !== null) s.respond(await service.files(id, workspaceId), "json");
     });
   ctx
     .route("/api/user/advanced-chat/workspaces/:id/files")
     .methods("POST")
     .action(async (s, _p, workspaceId) => {
-      const id = user(s);
-      if (id === undefined) return;
+      const id = requireUser(s);
+      if (id === null) return;
       const workspace: any = await db.selectOne("advanced_chat_workspaces", {
         id: workspaceId,
         user_id: id,
@@ -271,8 +288,8 @@ export async function apply(ctx: Context) {
     .route("/api/user/advanced-chat/workspaces/:id/files/:file_id")
     .methods("PUT")
     .action(async (s, _p, workspaceId, fileId) => {
-      const id = user(s);
-      if (id === undefined) return;
+      const id = requireUser(s);
+      if (id === null) return;
       const row: any = await db.selectOne("advanced_chat_workspace_files", {
         id: fileId,
         workspace_id: workspaceId,
@@ -291,7 +308,7 @@ export async function apply(ctx: Context) {
         return;
       }
       const name = String(input.name ?? row.name).trim();
-      if (!name || /[\\/\0]/.test(name)) {
+      if (!name || /[\\/\0]/.test(name) || name === "." || name === "..") {
         s.status = 400;
         s.respond({ error: "Invalid file name" }, "json");
         return;
@@ -316,8 +333,8 @@ export async function apply(ctx: Context) {
     .route("/api/user/advanced-chat/workspaces/:id/files/:file_id")
     .methods("DELETE")
     .action(async (s, _p, workspaceId, fileId) => {
-      const id = user(s);
-      if (id === undefined) return;
+      const id = requireUser(s);
+      if (id === null) return;
       const row: any = await db.selectOne("advanced_chat_workspace_files", {
         id: fileId,
         workspace_id: workspaceId,
