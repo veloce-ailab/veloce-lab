@@ -575,7 +575,7 @@ function DockPanelEditorPage({ tabPath }: { tabPath?: string } = {}) {
   }
 
   return (
-    <div className={`flex h-full min-h-0 w-full flex-1 flex-col bg-background ${current.type === "terminal" ? "overflow-hidden p-0" : "overflow-y-auto p-3"}`}>
+    <div className={`flex h-full min-h-0 w-full flex-1 flex-col bg-background ${tab.type === "terminal" ? "overflow-hidden p-0" : "overflow-y-auto p-3"}`}>
       <DashboardSlot
         name="chat.sidebar.tab-content"
         scope="/chat"
