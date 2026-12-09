@@ -451,7 +451,7 @@ export const EditorGroupView = memo(function EditorGroupView({
       >
         <div
           className={cn(
-            "flex h-full min-w-0 flex-1 items-center overflow-x-auto",
+            "flex h-full min-w-0 flex-1 items-center overflow-x-auto overflow-y-hidden",
             isDetachedWindow && isDesktop && "[-webkit-app-region:no-drag]",
           )}
         >
@@ -495,7 +495,7 @@ export const EditorGroupView = memo(function EditorGroupView({
                   }
                 }}
                 className={cn(
-                  "group relative flex h-9 shrink-0 cursor-grab items-center gap-1.5 border-r border-border/60 text-xs transition-colors active:cursor-grabbing",
+                  "group relative flex h-full shrink-0 cursor-grab items-center gap-1.5 border-r border-border/60 text-xs transition-colors active:cursor-grabbing",
                   tab.pinned ? "px-2.5" : "pl-3 pr-2",
                   isActive
                     ? isActiveGroup

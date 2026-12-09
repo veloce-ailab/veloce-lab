@@ -127,6 +127,7 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
   const iconUrl = safeLink(item.icon);
   const published = displayDate(item.publishedAt ?? (indexItem?.version === item.version ? indexItem.publishedAt : undefined), language);
   const downloads = item.downloadsMonthly ?? indexItem?.downloadsMonthly;
+  const tags = [...new Set([...(item.tags ?? indexItem?.tags ?? []), ...item.keywords])];
   const links = ([
     ["homepage", item.homepage], ["repository", item.repository], ["npm", item.npmUrl],
   ] as const).map(([label, value]) => ({ label, href: safeLink(value) })).filter(link => link.href);
@@ -144,7 +145,7 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
   const otherDependents = item.requiredBy?.filter(name => !mainInstance?.requiredBy.includes(name)) ?? [];
   const showInstances = instances.length > 0 && !mainInstance;
   const showDependencies = peers.length > 0 || services.length > 0 || dependencies.length > 0;
-  const showDetails = facts.length > 0 || links.length > 0 || item.keywords.length > 0;
+  const showDetails = facts.length > 0 || links.length > 0 || tags.length > 0;
   const canDelete = canConfigure && !!mainInstance;
   const canUninstall = canManage && item.canUninstall;
   const toggle = (instance: (typeof instances)[number], primary = false) => (
@@ -266,8 +267,8 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
                 <a key={label} href={href} target="_blank" rel="noopener noreferrer">{t(`market.${label}`)}<ExternalLink size={13} /></a>
               ))}</div>
             </section>}
-            {item.keywords.length > 0 && <section><h2>{t("market.keywords")}</h2>
-              <div className="market-tags">{item.keywords.map((keyword, index) => <Badge key={index} variant="secondary">{keyword}</Badge>)}</div>
+            {tags.length > 0 && <section><h2>{t("market.tags")}</h2>
+              <div className="market-tags">{tags.map(tag => <Badge key={tag} variant="secondary">{tag}</Badge>)}</div>
             </section>}
           </aside>
         )}
@@ -276,11 +277,16 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
   );
 }
 
-export default function Market() {
+type MarketProps = { tabPath?: string; tabId?: string; onOpenTab?: (path: string, title: string) => void };
+export default function Market({ tabPath, tabId, onOpenTab }: MarketProps = {}) {
   const { t, language } = useI18n();
   const client = useQueryClient();
   const { confirm, confirmDialog } = useConfirmDialog();
-  const [params, setParams] = useSearchParams();
+  const [routeParams, setParams] = useSearchParams();
+  const tabUrl = tabId && tabPath ? new URL(tabPath, "http://localhost") : undefined;
+  const [sidebarParams, setSidebarParams] = useState(() => new URLSearchParams());
+  const params = onOpenTab ? sidebarParams : tabUrl?.searchParams ?? routeParams;
+  const detailOnly = !onOpenTab && params.get("view") === "detail" && params.has("package");
   const query = params.get("q") ?? "";
   const category = categories.includes(params.get("category") as typeof categories[number])
     ? params.get("category")!
@@ -294,7 +300,15 @@ export default function Market() {
     const next = new URLSearchParams(params);
     if (value) next.set(name, value);
     else next.delete(name);
-    setParams(next, { replace });
+    if (onOpenTab) setSidebarParams(next);
+    else if (tabUrl) {
+      tabUrl.search = next.toString();
+      window.dispatchEvent(new CustomEvent("veloce:framework-update-tab-path", {
+        detail: { tabId, path: `${tabUrl.pathname}${tabUrl.search}${tabUrl.hash}` },
+      }));
+    } else {
+      setParams(next, { replace });
+    }
   };
   const list = useQuery<RegistryIndex>({
     queryKey: ["market", "packages"],
@@ -303,11 +317,11 @@ export default function Market() {
     retry: 1,
   });
   const visible = filterPackages(list.data?.packages ?? [], query, category, source, status);
-  const name = selected || visible[0]?.name || "";
+  const name = selected || (!onOpenTab && visible[0]?.name) || "";
   const detail = useQuery<RegistryPackage, RequestError>({
     queryKey: ["market", "package", name],
     queryFn: async ({ signal }) => (await api.get("/market/package", { params: { name }, signal })).data,
-    enabled: Boolean(name),
+    enabled: !onOpenTab && Boolean(name),
     staleTime: 60_000,
     retry: (count, error) => ![400, 404].includes(error.response?.status ?? 0) && count < 1,
   });
@@ -329,11 +343,16 @@ export default function Market() {
   const listBody = (
     <aside className="flex h-full min-h-0 w-full flex-col border-r bg-card">
       <div className="market-filter-container shrink-0 space-y-2 border-b px-3 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-sm font-medium">
+        {!onOpenTab && <h2 className="flex items-center gap-2 text-sm font-medium">
             <Puzzle size={16} />
             {t("market.title")}
-          </h2>
+        </h2>}
+        <div className="flex items-center gap-1">
+          <div className="relative min-w-0 flex-1">
+            <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input className="pl-8" aria-label={t("market.search")} placeholder={t("market.search")}
+              value={query} onChange={(event) => updateParam("q", event.target.value, true)} />
+          </div>
           <Button
             variant="ghost"
             size="icon"
@@ -342,25 +361,17 @@ export default function Market() {
             disabled={list.isFetching}
             onClick={() => {
               void list.refetch();
-              if (name) void detail.refetch();
+              if (name && !onOpenTab) void detail.refetch();
             }}
           >
             <RefreshCw size={16} className={cn(list.isFetching && "animate-spin")} />
           </Button>
         </div>
-        <div className="relative">
-          <Search
-            size={15}
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            className="pl-8"
-            aria-label={t("market.search")}
-            placeholder={t("market.search")}
-            value={query}
-            onChange={(event) => updateParam("q", event.target.value, true)}
-          />
-        </div>
+        <details className="market-search-help">
+          <summary>{t("market.searchHelp")}</summary>
+          <p>{t("market.searchHint")}</p>
+          <p>{t("market.searchNumbers")}</p>
+        </details>
         <div className="market-filters grid min-w-0 gap-2">
           <Select
             value={category || "all"}
@@ -449,7 +460,10 @@ export default function Market() {
               key={item.name}
               type="button"
               aria-current={name === item.name ? "true" : undefined}
-              onClick={() => updateParam("package", item.name)}
+              onClick={() => {
+                updateParam("package", item.name);
+                onOpenTab?.(`/chat/market?${new URLSearchParams({ view: "detail", package: item.name })}`, title || item.name);
+              }}
               className={cn(
                 "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors",
                 name === item.name ? "bg-primary text-primary-foreground" : "hover:bg-muted",
@@ -493,22 +507,25 @@ export default function Market() {
     </aside>
   );
 
+  if (onOpenTab) return listBody;
   return (
     <div className="flex h-full min-h-0">
       {confirmDialog}
-      <ResizableSidebar
-        storageKey="market-list"
-        side="left"
-        defaultWidth={300}
-        minWidth={220}
-        maxWidth={440}
-        className="hidden lg:block lg:h-full"
-      >
-        {listBody}
-      </ResizableSidebar>
-      <div className={cn("min-h-0 w-full lg:hidden", selected ? "hidden" : "block")}>
-        {listBody}
-      </div>
+      {!detailOnly && <>
+        <ResizableSidebar
+          storageKey="market-list"
+          side="left"
+          defaultWidth={300}
+          minWidth={220}
+          maxWidth={440}
+          className="hidden lg:block lg:h-full"
+        >
+          {listBody}
+        </ResizableSidebar>
+        <div className={cn("min-h-0 w-full lg:hidden", selected ? "hidden" : "block")}>
+          {listBody}
+        </div>
+      </>}
       <section
         aria-label={t("market.details")}
         className={cn("min-w-0 flex-1 overflow-y-auto", selected ? "block" : "hidden lg:block")}
@@ -527,12 +544,12 @@ export default function Market() {
             <ErrorState title={t("market.operationFailed")} detail={`${operation.variables.name}: ${operation.error.response?.data?.error || t("market.operationUnknown")}`} />
           )}
           {operation.isSuccess && operation.data.restartRequired && <RestartNotice />}
-          <div className="lg:hidden">
+          {!detailOnly && <div className="lg:hidden">
             <Button variant="outline" className="gap-2" onClick={() => updateParam("package", "")}>
               <ArrowLeft size={16} />
               {t("market.back")}
             </Button>
-          </div>
+          </div>}
           {!name ? (
             <p className="text-sm text-muted-foreground">{t("market.select")}</p>
           ) : detail.isLoading ? (

@@ -50,18 +50,34 @@ test("backend declares real components, guards reads and admin mutations, and at
   assert.equal(session.status, 503);
 });
 
-test("frontend registers a regular settings page available to permission level 10", async () => {
-  const pages = [];
+test("frontend registers the shared sidebar market and a full legacy page without a settings entry", async () => {
+  const pages = [], slots = [];
   const module = await loadModule("frontend/index.tsx", { stubs: {
-    "@velocelab/dashboard/frontend": { Store() {} }, "./page": { default() {} }, "./market.css": {},
+    "@velocelab/dashboard/frontend": { Store() {} },
+    "react/jsx-runtime": { jsx: (type, props) => ({ type, props }) },
+    "./page": { default() {} }, "./market.css": {},
   } });
-  module.default({ page(page) { pages.push(page); } });
-  assert.equal(pages.length, 1);
-  assert.equal(pages[0].frame, "settings");
-  assert.equal(pages[0].path, "/settings/market");
+  module.default({ page(page) { pages.push(page); }, slot(...args) { slots.push(args); } });
+  assert.equal(pages.length, 2);
+  assert.equal(pages[0].frame, "chat");
+  assert.equal(pages[0].path, "/chat/market");
   assert.equal(pages[0].layout, "full");
   assert.equal(pages[0].minimumPermissionLevel, 10);
+  assert.equal(pages[0].nav.scope, "chat");
+  assert.equal(pages[0].nav.group, "direct");
+  assert.equal(slots[0][0], "framework.sidebar.view");
+  const opened = [];
+  const slotProps = { activeView: "chat-market", onOpenTab: (...args) => opened.push(args) };
+  assert.equal(slots[0][1]({ ...slotProps, activeView: "other" }), null);
+  const view = slots[0][1](slotProps);
+  assert.equal(view.type, pages[0].component);
+  assert.equal(opened.length, 0);
   assert.equal(pages[0].nav.minimumPermissionLevel, 10);
+  assert.equal(pages[1].path, "/settings/market");
+  assert.equal(pages[1].nav, undefined);
+  assert.equal(pages[1].minimumPermissionLevel, 10);
+  assert.equal(pages[1].component, pages[0].component);
+  assert.equal(pages[1].layout, "full");
 });
 
 test("frontend uses the shared dashboard runtime rather than bundling another React", async () => {
@@ -72,6 +88,54 @@ test("frontend uses the shared dashboard runtime rather than bundling another Re
     assert.equal(config.resolve.alias.find((alias) => alias.find === name)?.replacement, "/dashboard-client.js");
   }
   assert.deepEqual([...config.build.rollupOptions.external], ["/dashboard-client.js"]);
+});
+
+test("market search reads and updates its own workbench tab without changing the router", async () => {
+  const source = await readFile(new URL("../frontend/page.tsx", import.meta.url), "utf8");
+  const runtime = Object.fromEntries(source.match(/^import\s*\{([\s\S]+?)\}\s*from "@velocelab\/dashboard\/frontend";/)[1]
+    .split(",").map(name => name.trim()).filter(Boolean).map(name => [name, () => null]));
+  const events = [], routerUpdates = [];
+  Object.assign(runtime, {
+    useI18n: () => ({ t: key => key, language: "en" }),
+    useQuery: () => ({ isLoading: true }),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
+    useConfirmDialog: () => ({}),
+    useSearchParams: () => [new URLSearchParams("q=unrelated"), (...args) => routerUpdates.push(args)],
+    useState: initial => [initial, () => {}],
+  });
+  const jsx = (type, props) => ({ type, props });
+  const { default: Market } = await loadModule("frontend/page.tsx", { stubs: {
+    "@velocelab/dashboard/frontend": runtime,
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+    "../src/types": await loadModule("src/types.ts"),
+    "./model": await loadModule("frontend/model.ts"),
+  }, globals: {
+    window: { dispatchEvent: event => events.push(event) },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
+  } });
+  const findInput = value => {
+    if (!value || typeof value !== "object") return;
+    if (value.type === runtime.Input) return value;
+    for (const child of Object.values(value)) {
+      const found = findInput(child);
+      if (found) return found;
+    }
+  };
+  for (const pathname of ["/chat/market", "/settings/market"]) {
+    const input = findInput(Market({ tabId: "market-tab", tabPath: `${pathname}?q=tags%3Aai&category=tool#details` }));
+    assert.equal(input.props.value, "tags:ai");
+    input.props.onChange({ target: { value: "tags:terminal" } });
+    assert.equal(events.at(-1).type, "veloce:framework-update-tab-path");
+    assert.equal(events.at(-1).detail.tabId, "market-tab");
+    assert.equal(events.at(-1).detail.path, `${pathname}?q=tags%3Aterminal&category=tool#details`);
+  }
+  assert.equal(findInput(Market({ tabId: "empty-tab", tabPath: "/chat/market" })).props.value, "");
+  assert.equal(routerUpdates.length, 0);
+  const routerInput = findInput(Market());
+  assert.equal(routerInput.props.value, "unrelated");
+  routerInput.props.onChange({ target: { value: "tags:ai" } });
+  assert.equal(routerUpdates[0][0].get("q"), "tags:ai");
 });
 
 test("search covers all localized text and keywords while filters combine", async () => {

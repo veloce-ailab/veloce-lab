@@ -23,12 +23,14 @@ The installed Lab extension contract is defined in
 declares the actual `dashboard` and `user` services as required dependencies.
 The settings frame is a frontend host, not a backend service dependency.
 
-The frontend registers `/settings/market` in the existing settings frame and
+The marketplace activity shows search, filters, and results in the shared sidebar on web and desktop. Selecting a result opens its details in the editor. The full-page route `/chat/market`
 reuses the dashboard's React runtime, UI components, and theme. Both the page
 and its navigation entry require permission level 10. The backend applies the
 same check through `user.require(session, 10)`. Package mutations require level
 100. The list reports `canManage` for package changes and `canConfigure` for
 instance changes, taking host capabilities and locks into account.
+Old `/settings/market` links still open the same market with their query parameters.
+Search and selection are saved independently in each workspace tab.
 
 The endpoints are:
 
@@ -40,7 +42,18 @@ The endpoints are:
 
 Registry responses are normalized `RegistryIndex` / `RegistryPackage` objects,
 not full npm manifests or READMEs. Missing descriptions and optional metadata
-remain empty. Searches cover names, all supplied translations, and keywords.
+remain empty. Searches cover names, authors, all supplied translations, keywords,
+and optional registry tags. Space-separated terms combine with AND; quote phrases
+or field values containing spaces. Supported field searches include:
+
+- `tag:ai` / `tags:ai` (exact, case-insensitive tags or keywords)
+- `name:chat`, `author:"Example Team"`
+- `category:tool`, `source:official` / `source:community`
+- `downloads:>=100` or `downloads:100..500` (monthly downloads; also supports
+  `=`, `>`, `<`, and `<=`; packages with missing counts do not match)
+
+For example, `chat tags:ai downloads:>=100` combines text, tag, and download
+conditions with the existing category/source/download-state dropdown filters.
 Filters use index metadata; a detail response may have richer category and
 dependency information. There are no per-package requests while browsing the
 list, except for the selected detail. The list combines registry entries with
@@ -174,7 +187,7 @@ ships only its dedicated layout rules in `dist/frontend/market.css`, which
 `dashboard.addEntry` automatically discovers beside `market.js`; it does not ship
 another theme or preflight. New utility classes not present in the published
 dashboard stylesheet must be replaced with a market-scoped rule before release. Open
-`/settings/market`. The compact list/detail layout follows the host theme;
+`/chat/market`. The compact list/detail layout follows the host theme;
 on narrow screens, select a package and use Back to return to the same filters.
 
 The test sources cover input boundaries, status/JSON errors, streaming limits, timeout

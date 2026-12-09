@@ -25,6 +25,13 @@ test("scoped detail names are encoded and package URLs/traversal are rejected wi
   assert.equal(calls.length, 1);
 });
 
+test("registry preserves explicit tags while accepting indexes that only provide keywords", async () => {
+  const { parsePackage } = await loadModule("src/registry.ts");
+  const parsed = parsePackage({ ...packageData, tags: ["AI", 12, "chat"] });
+  assert.deepEqual(Array.from(parsed.tags), ["AI", "chat"]);
+  assert.equal(parsePackage(packageData).tags, undefined);
+});
+
 test("upstream 404 remains distinct from server failure, and failures are not cached", async () => {
   const responses = [json({}, { status: 404 }), json({}, { status: 500 }), json(packageData)];
   const { createRegistryClient } = await loadModule("src/registry.ts", { fetch: async () => responses.shift() });

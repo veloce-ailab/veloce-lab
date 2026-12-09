@@ -53,6 +53,8 @@ export interface DashboardNavGroup {
 export interface DashboardNavItem {
   id: string
   path: string
+  /** Preferred activity panel width in CSS pixels, excluding the icon bar. */
+  sidebarWidth?: number
   /** Literal label. Use `labelKey` when the label must follow the active language. */
   label?: string
   /** Translation key resolved through the dashboard i18n dictionary. */

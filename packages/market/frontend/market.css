@@ -7,6 +7,10 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+.market-search-help { font-size: .75rem; line-height: 1.5; color: var(--muted-foreground); }
+.market-search-help summary { cursor: pointer; }
+.market-search-help p { margin-top: .4rem; overflow-wrap: anywhere; }
+
 @container market-filters (min-width: 14rem) {
   .market-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));

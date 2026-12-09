@@ -99,22 +99,22 @@ function readLayoutPrefs(): WorkbenchLayoutPrefs {
   }
 }
 
-function readStoredLeftWidth(): number {
-  if (typeof window === "undefined") return DEFAULT_LEFT_WIDTH
+function readStoredLeftWidth(key: string, fallback: number): number {
+  if (typeof window === "undefined") return fallback
   try {
-    const raw = Number(window.localStorage.getItem(LEFT_SIDEBAR_WIDTH_KEY))
+    const raw = Number(window.localStorage.getItem(key))
     if (Number.isFinite(raw) && raw >= MIN_LEFT_WIDTH && raw <= MAX_LEFT_WIDTH) return raw
   } catch {
     // ignore
   }
-  return DEFAULT_LEFT_WIDTH
+  return fallback
 }
 
 /**
  * Renders whatever plugins registered under the "settings" frame without
  * knowing about any specific settings plugin.
  */
-const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
+const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath, tabId }: { initialPath?: string; tabId?: string }) {
   const { t, language } = useI18n()
   const zh = language === "zh"
   const { data: user } = useQuery<{ is_admin?: boolean; permission_level?: number }>({
@@ -146,10 +146,10 @@ const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }:
   }, [initialPath, fallbackPath])
 
   const currentPage = useMemo(
-    () => (activePath ? pageForPath("settings", activePath) : undefined),
+    () => (activePath ? pageForPath("settings", activePath.split(/[?#]/)[0]) : undefined),
     [activePath],
   )
-  const PageComponent = currentPage?.component
+  const PageComponent = currentPage?.component as React.ComponentType<{ tabPath?: string; tabId?: string }> | undefined
   const isFullLayout = currentPage?.layout === "full"
 
   return (
@@ -197,13 +197,13 @@ const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }:
         {isFullLayout ? (
           PageComponent ? (
             <div className="h-full min-h-0 w-full min-w-0 overflow-hidden">
-              <PageComponent />
+              <PageComponent tabPath={activePath} tabId={tabId} />
             </div>
           ) : null
         ) : (
           <div className="mx-auto w-full max-w-4xl">
             {PageComponent ? (
-              <PageComponent />
+              <PageComponent tabPath={activePath} tabId={tabId} />
             ) : (
               <div className="py-12 text-center text-sm text-muted-foreground">
                 {zh ? "暂无可用设置项" : "No settings available"}
@@ -261,7 +261,7 @@ const MemoTabPortal = memo(function MemoTabPortal({
     if (!hasSettings) return null
     return createPortal(
       <div className="h-full min-h-0 w-full flex-1 overflow-hidden">
-        <EmbeddedSettingsView initialPath={tabPath} />
+        <EmbeddedSettingsView initialPath={tabPath} tabId={tabId} />
       </div>,
       tabContainer,
       tabId,
@@ -349,30 +349,30 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
       window.removeEventListener("veloce:framework-select-activity-view", onSelectActivityView)
     }
   }, [setOpen])
-  const [width, setWidth] = useState<number>(readStoredLeftWidth)
+  const activeFlatItem = flatItems.find((item) => item.id === activeView)
+  const panelWidth = activeFlatItem?.sidebarWidth
+  const widthKey = panelWidth ? `${LEFT_SIDEBAR_WIDTH_KEY}:${activeView}` : LEFT_SIDEBAR_WIDTH_KEY
+  const fallbackWidth = panelWidth ? panelWidth + (showActivityBar ? 48 : 0) : DEFAULT_LEFT_WIDTH
+  const savedWidth = useMemo(() => readStoredLeftWidth(widthKey, fallbackWidth), [widthKey, fallbackWidth])
+  const [widths, setWidths] = useState<Record<string, number>>({})
+  const width = widths[widthKey] ?? savedWidth
   const [resizing, setResizing] = useState(false)
   const activeSection = submenus.find((s) => s.id === activeView)
   const compact = !open
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LEFT_SIDEBAR_WIDTH_KEY, String(width))
-    } catch {
-      // ignore
-    }
-  }, [width])
 
   const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
     if (!open) return
     event.preventDefault()
     const startX = event.clientX
     const startW = width
+    let next = startW
     setResizing(true)
     const onMove = (moveEvent: MouseEvent) => {
-      const next = Math.min(MAX_LEFT_WIDTH, Math.max(MIN_LEFT_WIDTH, startW + (moveEvent.clientX - startX)))
-      setWidth(next)
+      next = Math.min(MAX_LEFT_WIDTH, Math.max(MIN_LEFT_WIDTH, startW + (moveEvent.clientX - startX)))
+      setWidths(current => ({ ...current, [widthKey]: next }))
     }
     const onUp = () => {
+      try { window.localStorage.setItem(widthKey, String(next)) } catch { /* Storage can be unavailable. */ }
       setResizing(false)
       window.removeEventListener("mousemove", onMove)
       window.removeEventListener("mouseup", onUp)
@@ -399,7 +399,6 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
     return section.id
   }
 
-  const activeFlatItem = flatItems.find((item) => item.id === activeView)
   const headerTitle = activeFlatItem
     ? navItemLabel(activeFlatItem, t)
     : activeSection
@@ -682,24 +681,20 @@ function WorkbenchFramework() {
     (): WorkbenchEditorLayout => {
       if (detachedInitialTab) return createInitialLayoutForSingleTab(detachedInitialTab)
       const stored = readStoredEditorLayout()
-      if (stored) return stored
       const initialPath = location.pathname === "/" ? homePath : `${location.pathname}${location.search || ""}`
-      if (initialPath.startsWith("/settings") && hasSettings) {
-        return createInitialLayoutForSingleTab({
-          id: "settings",
-          resourceKey: "settings",
-          kind: "settings",
-          path: initialPath,
-          title: language === "zh" ? "设置" : "Settings",
-        })
-      }
+      if (stored && (location.pathname === "/" || location.pathname === homePath) && !location.search) return stored
       if (initialPath) {
-        return createInitialLayoutForSingleTab({
-          id: "home",
-          resourceKey: "home",
-          kind: "home",
-          path: initialPath,
-          title: language === "zh" ? "新建" : "New",
+        const item = navItemForPath("chat", location.pathname)
+        return editorLayoutReducer(stored ?? createEmptyLayout(), {
+          type: "OPEN_TAB",
+          options: {
+            path: initialPath,
+            homePath,
+            hasSettings,
+            defaultTitle: item ? navItemLabel(item, t) : initialPath.startsWith("/settings")
+              ? language === "zh" ? "设置" : "Settings"
+              : language === "zh" ? "新建" : "New",
+          },
         })
       }
       return createEmptyLayout()
