@@ -127,6 +127,7 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
   const iconUrl = safeLink(item.icon);
   const published = displayDate(item.publishedAt ?? (indexItem?.version === item.version ? indexItem.publishedAt : undefined), language);
   const downloads = item.downloadsMonthly ?? indexItem?.downloadsMonthly;
+  const tags = [...new Set([...(item.tags ?? indexItem?.tags ?? []), ...item.keywords])];
   const links = ([
     ["homepage", item.homepage], ["repository", item.repository], ["npm", item.npmUrl],
   ] as const).map(([label, value]) => ({ label, href: safeLink(value) })).filter(link => link.href);
@@ -144,7 +145,7 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
   const otherDependents = item.requiredBy?.filter(name => !mainInstance?.requiredBy.includes(name)) ?? [];
   const showInstances = instances.length > 0 && !mainInstance;
   const showDependencies = peers.length > 0 || services.length > 0 || dependencies.length > 0;
-  const showDetails = facts.length > 0 || links.length > 0 || item.keywords.length > 0;
+  const showDetails = facts.length > 0 || links.length > 0 || tags.length > 0;
   const canDelete = canConfigure && !!mainInstance;
   const canUninstall = canManage && item.canUninstall;
   const toggle = (instance: (typeof instances)[number], primary = false) => (
@@ -266,8 +267,8 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
                 <a key={label} href={href} target="_blank" rel="noopener noreferrer">{t(`market.${label}`)}<ExternalLink size={13} /></a>
               ))}</div>
             </section>}
-            {item.keywords.length > 0 && <section><h2>{t("market.keywords")}</h2>
-              <div className="market-tags">{item.keywords.map((keyword, index) => <Badge key={index} variant="secondary">{keyword}</Badge>)}</div>
+            {tags.length > 0 && <section><h2>{t("market.tags")}</h2>
+              <div className="market-tags">{tags.map(tag => <Badge key={tag} variant="secondary">{tag}</Badge>)}</div>
             </section>}
           </aside>
         )}
@@ -361,6 +362,11 @@ export default function Market() {
             onChange={(event) => updateParam("q", event.target.value, true)}
           />
         </div>
+        <details className="market-search-help">
+          <summary>{t("market.searchHelp")}</summary>
+          <p>{t("market.searchHint")}</p>
+          <p>{t("market.searchNumbers")}</p>
+        </details>
         <div className="market-filters grid min-w-0 gap-2">
           <Select
             value={category || "all"}

@@ -40,7 +40,18 @@ The endpoints are:
 
 Registry responses are normalized `RegistryIndex` / `RegistryPackage` objects,
 not full npm manifests or READMEs. Missing descriptions and optional metadata
-remain empty. Searches cover names, all supplied translations, and keywords.
+remain empty. Searches cover names, authors, all supplied translations, keywords,
+and optional registry tags. Space-separated terms combine with AND; quote phrases
+or field values containing spaces. Supported field searches include:
+
+- `tag:ai` / `tags:ai` (exact, case-insensitive tags or keywords)
+- `name:chat`, `author:"Example Team"`
+- `category:tool`, `source:official` / `source:community`
+- `downloads:>=100` or `downloads:100..500` (monthly downloads; also supports
+  `=`, `>`, `<`, and `<=`; packages with missing counts do not match)
+
+For example, `chat tags:ai downloads:>=100` combines text, tag, and download
+conditions with the existing category/source/download-state dropdown filters.
 Filters use index metadata; a detail response may have richer category and
 dependency information. There are no per-package requests while browsing the
 list, except for the selected detail. The list combines registry entries with

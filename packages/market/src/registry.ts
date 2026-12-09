@@ -39,6 +39,7 @@ export function parsePackage(value: unknown): RegistryPackage {
     verified: value.verified === true,
     keywords: strings(value.keywords),
   };
+  if (Array.isArray(value.tags)) result.tags = strings(value.tags);
   for (const key of ["icon", "author", "license", "homepage", "repository", "npmUrl", "publishedAt"] as const) {
     if (typeof value[key] === "string") result[key] = value[key];
   }

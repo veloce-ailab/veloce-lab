@@ -30,6 +30,7 @@ export interface RegistryPackage extends Partial<PackageState> {
   official: boolean;
   verified: boolean;
   keywords: string[];
+  tags?: string[];
   author?: string;
   license?: string;
   homepage?: string;

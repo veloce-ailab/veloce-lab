@@ -2,6 +2,9 @@ export const translations = {
   market: {
     title: { zh: "插件市场", en: "Plugin Market", ja: "プラグインマーケット" },
     search: { zh: "搜索插件", en: "Search plugins", ja: "プラグインを検索" },
+    searchHelp: { zh: "搜索语法：标签、作者等", en: "Search syntax: tags, authors and more", ja: "検索構文：タグ、作者など" },
+    searchHint: { zh: '可组合关键词与条件，例如：chat tags:ai downloads:>=100。标签精确匹配 tags 或 keywords；也支持 name:、author:、category:tool、source:official 或 source:community。含空格的值用双引号包裹。', en: 'Combine text and filters, e.g. chat tags:ai downloads:>=100. Tags match tags or keywords exactly. Also supported: name:, author:, category:tool, source:official or source:community. Quote values containing spaces.', ja: '例：chat tags:ai downloads:>=100。語句と条件を組み合わせられます。タグは tags または keywords と完全一致します。name:、author:、category:tool、source:official、source:community にも対応。空白を含む値は二重引用符で囲んでください。' },
+    searchNumbers: { zh: "downloads（月下载量）支持 =、>、>=、<、<= 及区间，如 downloads:100..500。未提供数据的插件不匹配数值条件。", en: "downloads (monthly downloads) supports =, >, >=, <, <= and ranges such as downloads:100..500. Packages without these counts do not match numeric filters.", ja: "downloads（月間ダウンロード数）は =、>、>=、<、<= と範囲（例：downloads:100..500）に対応します。数値が未提供のプラグインは数値条件に一致しません。" },
     category: { zh: "分类", en: "Category", ja: "カテゴリー" },
     allCategories: { zh: "全部分类", en: "All categories", ja: "すべてのカテゴリー" },
     source: { zh: "来源", en: "Source", ja: "提供元" },
@@ -71,6 +74,7 @@ export const translations = {
     published: { zh: "发布时间", en: "Published", ja: "公開日" },
     downloads: { zh: "月下载量", en: "Monthly downloads", ja: "月間ダウンロード数" },
     keywords: { zh: "关键词", en: "Keywords", ja: "キーワード" },
+    tags: { zh: "标签与关键词", en: "Tags and keywords", ja: "タグとキーワード" },
     dependencies: { zh: "兼容依赖", en: "Peer dependencies", ja: "ピア依存関係" },
     services: { zh: "依赖组件", en: "Required components", ja: "必要なコンポーネント" },
     links: { zh: "相关链接", en: "Links", ja: "リンク" },
