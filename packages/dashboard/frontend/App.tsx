@@ -16,7 +16,14 @@ import { DashboardPluginLoader, type DashboardManifest } from "./plugin-loader";
 import { Layout } from "./components/layout/Layout";
 import { DesktopShell } from "./desktop/AppDesktop";
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
 
 function App() {
   const [, refreshExtensions] = useState(0);

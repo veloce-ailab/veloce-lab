@@ -437,6 +437,10 @@ function BottomBar(data: Record<string, unknown>) {
                 onDragStart={(e) => {
                   e.dataTransfer.setData(DOCK_MIME, JSON.stringify({ id: tab.id, source: "bottom", tab }))
                   e.dataTransfer.effectAllowed = "move"
+                  window.dispatchEvent(new CustomEvent("veloce:tab-drag-active", { detail: { active: true } }))
+                }}
+                onDragEnd={() => {
+                  window.dispatchEvent(new CustomEvent("veloce:tab-drag-active", { detail: { active: false } }))
                 }}
                 onDragOver={handleDragOver}
                 onDrop={(e) => {

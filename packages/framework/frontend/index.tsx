@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useLocation } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
@@ -216,61 +216,61 @@ const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }:
   )
 })
 
+/**
+ * Portals each tab into its own permanent DOM container (`tabContainer`) whose
+ * reference NEVER changes for the lifetime of the tab. Moving a tab between
+ * groups or splitting/collapsing branches reparents `tabContainer` via native
+ * DOM `appendChild` in `useLayoutEffect` — zero React unmount/remount!
+ */
 const MemoTabPortal = memo(function MemoTabPortal({
-  tab,
-  groupId,
-  host,
-  isTabActiveInGroup,
-  isFocusedActive,
+  tabId,
+  tabKind,
+  tabPath,
+  tabContainer,
   isPrimaryHome,
   hasSettings,
   HomePageComponent,
 }: {
-  tab: EditorTab
-  groupId: string
-  host: HTMLDivElement
-  isTabActiveInGroup: boolean
-  isFocusedActive: boolean
+  tabId: string
+  tabKind: EditorTab["kind"]
+  tabPath: string
+  tabContainer: HTMLDivElement
   isPrimaryHome: boolean
   hasSettings: boolean
   HomePageComponent?: React.ComponentType<{
     tabPath?: string
     tabId?: string
     isPrimaryPane?: boolean
-    isActive?: boolean
-    visible?: boolean
   }>
 }) {
-  if (tab.kind === "home") {
+  if (tabKind === "home") {
     if (!HomePageComponent) return null
     return createPortal(
-      <div className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", !isTabActiveInGroup && "hidden")}>
+      <div className="h-full min-h-0 w-full flex-1 overflow-hidden">
         <HomePageComponent
-          tabPath={tab.path}
-          tabId={tab.id}
+          tabPath={tabPath}
+          tabId={tabId}
           isPrimaryPane={isPrimaryHome}
-          isActive={isFocusedActive}
-          visible={isTabActiveInGroup}
         />
       </div>,
-      host,
-      tab.id,
+      tabContainer,
+      tabId,
     )
   }
-  if (tab.kind === "settings") {
+  if (tabKind === "settings") {
     if (!hasSettings) return null
     return createPortal(
-      <div className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", !isTabActiveInGroup && "hidden")}>
-        <EmbeddedSettingsView initialPath={tab.path} />
+      <div className="h-full min-h-0 w-full flex-1 overflow-hidden">
+        <EmbeddedSettingsView initialPath={tabPath} />
       </div>,
-      host,
-      tab.id,
+      tabContainer,
+      tabId,
     )
   }
-  const cleanPath = tab.path.split("?")[0]
+  const cleanPath = tabPath.split("?")[0]
   const page = pageForPath("chat", cleanPath)
   const Comp = page?.component as
-    | React.ComponentType<{ tabPath?: string; tabId?: string; groupId?: string; isActive?: boolean }>
+    | React.ComponentType<{ tabPath?: string; tabId?: string }>
     | undefined
   if (!Comp) return null
   const isTabFull = page?.layout === "full"
@@ -279,22 +279,16 @@ const MemoTabPortal = memo(function MemoTabPortal({
       className={cn(
         "h-full min-h-0 w-full flex-1",
         isTabFull ? "overflow-hidden" : "overflow-y-auto p-4 sm:p-6 lg:p-8",
-        !isTabActiveInGroup && "hidden",
       )}
     >
-      <Comp
-        tabPath={tab.path}
-        tabId={tab.id}
-        groupId={groupId}
-        isActive={isFocusedActive}
-      />
+      <Comp tabPath={tabPath} tabId={tabId} />
     </div>,
-    host,
-    tab.id,
+    tabContainer,
+    tabId,
   )
 })
 
-function WorkbenchSidebar({
+const WorkbenchSidebar = memo(function WorkbenchSidebar({
   open,
   setOpen,
   showActivityBar,
@@ -599,7 +593,7 @@ function WorkbenchSidebar({
       )}
     </aside>
   )
-}
+})
 
 function WorkbenchFramework() {
   const location = useLocation()
@@ -720,20 +714,25 @@ function WorkbenchFramework() {
     }
   }, [isDetachedWindow, allTabEntries.length])
 
-  // Designate exactly one mounted Chat pane as primary owner of global workbench chrome
-  // (left sessions sidebar, topbar actions, bottom panel, right sidebar).
+  // Designate exactly one mounted Chat pane as sticky primary owner of global workbench chrome
+  // so clicking between split Chat panes never unmounts/remounts Sidebar, BottomBar, or Terminal.
   const homeTabEntries = useMemo(
     () => allTabEntries.filter((entry) => entry.tab.kind === "home"),
     [allTabEntries],
   )
+  const stickyPrimaryHomeRef = useRef("")
   const primaryHomeTabId = useMemo(() => {
-    if (activeTab?.kind === "home") return activeTab.id
-    for (const grp of groups) {
-      const t = grp.tabs.find((tab) => tab.id === grp.activeTabId)
-      if (t?.kind === "home") return t.id
+    const currentSticky = stickyPrimaryHomeRef.current
+    if (currentSticky && homeTabEntries.some((entry) => entry.tab.id === currentSticky)) {
+      return currentSticky
     }
-    return homeTabEntries[0]?.tab.id ?? ""
-  }, [activeTab, groups, homeTabEntries])
+    const nextPrimary =
+      (activeTab?.kind === "home" ? activeTab.id : "") ||
+      homeTabEntries[0]?.tab.id ||
+      ""
+    stickyPrimaryHomeRef.current = nextPrimary
+    return nextPrimary
+  }, [activeTab?.id, activeTab?.kind, homeTabEntries])
 
   const openEditorTab = useCallback(
     (path: string, title?: string, extra?: Partial<OpenTabOptions>) => {
@@ -871,7 +870,20 @@ function WorkbenchFramework() {
   const windowIdRef = useRef(`win_${Math.random().toString(36).slice(2)}_${Date.now()}`)
   const activeDragRef = useRef<DraggedTabPayload | null>(null)
   const groupHostsRef = useRef(new Map<string, HTMLDivElement>())
-  const [, setHostVersion] = useState(0)
+  const tabContainersRef = useRef(new Map<string, HTMLDivElement>())
+  const [hostVersion, setHostVersion] = useState(0)
+
+  const getTabContainer = useCallback((tabId: string): HTMLDivElement | null => {
+    if (typeof document === "undefined") return null
+    let el = tabContainersRef.current.get(tabId)
+    if (!el) {
+      el = document.createElement("div")
+      el.className = "h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
+      el.style.display = "none"
+      tabContainersRef.current.set(tabId, el)
+    }
+    return el
+  }, [])
 
   const registerGroupHost = useCallback((groupId: string, element: HTMLDivElement | null) => {
     const current = groupHostsRef.current.get(groupId) ?? null
@@ -1070,6 +1082,12 @@ function WorkbenchFramework() {
     }
   }, [layoutPrefs])
 
+  const activeTabPathRef = useRef(activeTabPath)
+  activeTabPathRef.current = activeTabPath
+  if (typeof window !== "undefined") {
+    ;(window as unknown as { __veloceActiveTabId?: string }).__veloceActiveTabId = activeTab?.id || ""
+  }
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
@@ -1083,7 +1101,7 @@ function WorkbenchFramework() {
       } else if (mod && event.altKey && key === "b") {
         event.preventDefault()
         const cmd = paletteCommands().find((c) => c.id === "sidebar.toggle")
-        void cmd?.run?.({ language, pathname: activeTabPath, navigate: openEditorTab, close: () => undefined })
+        void cmd?.run?.({ language, pathname: activeTabPathRef.current, navigate: openEditorTab, close: () => undefined })
       } else if (mod && !event.altKey && !event.shiftKey && key === "j") {
         event.preventDefault()
         window.dispatchEvent(new CustomEvent("veloce:bottombar-toggle"))
@@ -1134,9 +1152,10 @@ function WorkbenchFramework() {
       window.removeEventListener("veloce:framework-open-search", onOpenSearch)
       window.removeEventListener("veloce:framework-open-settings", onOpenSettingsEvent)
     }
-  }, [language, activeTabPath, homePath, openEditorTab, openSettingsTab])
+  }, [language, homePath, openEditorTab, openSettingsTab])
 
   const filteredCommands = useMemo(() => {
+    if (!searchOpen) return []
     const resolve = (v: string | ((lang: string) => string) | undefined) =>
       typeof v === "function" ? v(language) : v || ""
     const registered = paletteCommands().map((cmd) => ({
@@ -1147,7 +1166,7 @@ function WorkbenchFramework() {
         if (cmd.run) {
           void cmd.run({
             language,
-            pathname: activeTabPath,
+            pathname: activeTabPathRef.current,
             navigate: (p) => openEditorTab(p),
             close: () => setSearchOpen(false),
           })
@@ -1164,11 +1183,11 @@ function WorkbenchFramework() {
     const all = [...registered, ...navCmds]
     if (!commandTerm) return all
     return all.filter((c) => `${c.category} ${c.title}`.toLowerCase().includes(commandTerm))
-  }, [commandTerm, language, activeTabPath, t])
+  }, [searchOpen, commandTerm, language, t, openEditorTab])
 
   const homePage = useMemo(() => (homePath ? pageForPath("chat", homePath) : undefined), [homePath])
   const HomePageComponent = homePage?.component as
-    | React.ComponentType<{ tabPath?: string; tabId?: string; isPrimaryPane?: boolean; isActive?: boolean; visible?: boolean }>
+    | React.ComponentType<{ tabPath?: string; tabId?: string; isPrimaryPane?: boolean }>
     | undefined
 
   // Track which tab IDs have ever been visible so restored background tabs stay lazy until clicked
@@ -1177,6 +1196,31 @@ function WorkbenchFramework() {
     if (grp.activeTabId) mountedTabIdsRef.current.add(grp.activeTabId)
   }
   if (primaryHomeTabId) mountedTabIdsRef.current.add(primaryHomeTabId)
+
+  // Reparent permanent tab DOM containers into their group's live host div via native appendChild.
+  // Because each tab's createPortal target never changes, React NEVER unmounts/remounts tabs on move or split!
+  useLayoutEffect(() => {
+    const liveIds = new Set(allTabEntries.map((entry) => entry.tab.id))
+    for (const [tabId, el] of tabContainersRef.current.entries()) {
+      if (!liveIds.has(tabId)) {
+        el.remove()
+        tabContainersRef.current.delete(tabId)
+        mountedTabIdsRef.current.delete(tabId)
+      }
+    }
+    for (const { groupId, tab } of allTabEntries) {
+      if (!mountedTabIdsRef.current.has(tab.id)) continue
+      const host = groupHostsRef.current.get(groupId)
+      const container = tabContainersRef.current.get(tab.id)
+      if (!host || !container) continue
+      const group = findGroup(layout.root, groupId)
+      const isVisible = group?.activeTabId === tab.id
+      if (container.parentElement !== host) {
+        host.appendChild(container)
+      }
+      container.style.display = isVisible ? "flex" : "none"
+    }
+  }, [allTabEntries, layout.root, hostVersion])
 
   // Stable callbacks so React.memo(EditorGroupView) skips unchanged groups on render
   const handleResizeBranch = useCallback(
@@ -1238,6 +1282,67 @@ function WorkbenchFramework() {
     [],
   )
 
+  const topbarData = useMemo(
+    () => ({
+      frame: "framework",
+      leading: (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 md:hidden"
+          onClick={() => setSidebarOpen((v) => !v)}
+          aria-label={language === "zh" ? "打开菜单" : "Open menu"}
+        >
+          {sidebarOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
+        </Button>
+      ),
+      center: (
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          aria-label={language === "zh" ? "命令面板与搜索" : "Command palette & search"}
+          title={language === "zh" ? "命令面板与搜索 (Ctrl+K)" : "Command palette & search (Ctrl+K)"}
+          className="hidden h-7 w-72 items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground sm:flex md:w-96"
+        >
+          <Search size={13} className="shrink-0 opacity-75" />
+          <span className="flex-1 truncate text-left">
+            {language === "zh" ? "搜索页面与命令..." : "Search pages & commands..."}
+          </span>
+          <kbd className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">
+            Ctrl+K
+          </kbd>
+        </button>
+      ),
+      actions: (
+        <>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 sm:hidden"
+            onClick={() => setSearchOpen(true)}
+            aria-label={language === "zh" ? "搜索" : "Search"}
+            title={language === "zh" ? "搜索" : "Search"}
+          >
+            <Search size={17} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            onClick={() => setLayoutDialogOpen(true)}
+            aria-label={language === "zh" ? "自定义布局" : "Customize Layout"}
+            title={language === "zh" ? "自定义布局" : "Customize Layout"}
+          >
+            <LayoutTemplate size={15} />
+          </Button>
+          <DashboardSlot name="topbar.actions" className="flex items-center gap-3" />
+          <div id="chat-header-actions-slot" className="flex items-center gap-1" />
+        </>
+      ),
+    }),
+    [language, sidebarOpen],
+  )
+
   return (
     <div className={cn("flex flex-col overflow-hidden", isDesktop ? "desktop-acrylic-window" : "bg-background", viewportHeightClass)}>
       {/* Persistent full-width Top Bar (hidden in detached windows) */}
@@ -1246,63 +1351,7 @@ function WorkbenchFramework() {
       <DashboardSlot
         name="frame.topbar"
         className="w-full"
-        data={{
-          frame: "framework",
-          leading: (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 md:hidden"
-              onClick={() => setSidebarOpen((v) => !v)}
-              aria-label={language === "zh" ? "打开菜单" : "Open menu"}
-            >
-              {sidebarOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
-            </Button>
-          ),
-          center: (
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              aria-label={language === "zh" ? "命令面板与搜索" : "Command palette & search"}
-              title={language === "zh" ? "命令面板与搜索 (Ctrl+K)" : "Command palette & search (Ctrl+K)"}
-              className="hidden h-7 w-72 items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground sm:flex md:w-96"
-            >
-              <Search size={13} className="shrink-0 opacity-75" />
-              <span className="flex-1 truncate text-left">
-                {language === "zh" ? "搜索页面与命令..." : "Search pages & commands..."}
-              </span>
-              <kbd className="rounded border border-border/70 bg-background/70 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">
-                Ctrl+K
-              </kbd>
-            </button>
-          ),
-          actions: (
-            <>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 sm:hidden"
-                onClick={() => setSearchOpen(true)}
-                aria-label={language === "zh" ? "搜索" : "Search"}
-                title={language === "zh" ? "搜索" : "Search"}
-              >
-                <Search size={17} />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7"
-                onClick={() => setLayoutDialogOpen(true)}
-                aria-label={language === "zh" ? "自定义布局" : "Customize Layout"}
-                title={language === "zh" ? "自定义布局" : "Customize Layout"}
-              >
-                <LayoutTemplate size={15} />
-              </Button>
-              <DashboardSlot name="topbar.actions" className="flex items-center gap-3" />
-              <div id="chat-header-actions-slot" className="flex items-center gap-1" />
-            </>
-          ),
-        }}
+        data={topbarData}
       />
       </div>
       )}
@@ -1520,27 +1569,23 @@ function WorkbenchFramework() {
             </div>
           )}
 
-          {/* Stable Lazy Portal Host: mounts visible/visited tabs without remounting across moves & splits */}
+          {/* Permanent DOM Container Portal Host: zero unmount/remount across group moves & splits */}
           {HomePageComponent && homeTabEntries.length === 0 && (
             <div className="hidden">
-              <HomePageComponent key="__sidebar_chat_controller__" isPrimaryPane isActive={false} visible={false} />
+              <HomePageComponent key="__sidebar_chat_controller__" isPrimaryPane />
             </div>
           )}
-          {allTabEntries.map(({ groupId, tab }) => {
+          {allTabEntries.map(({ tab }) => {
             if (!mountedTabIdsRef.current.has(tab.id)) return null
-            const host = groupHostsRef.current.get(groupId)
-            if (!host) return null
-            const group = findGroup(layout.root, groupId)
-            const isTabActiveInGroup = group?.activeTabId === tab.id
-            const isFocusedActive = isTabActiveInGroup && groupId === activeGroup?.id
+            const tabContainer = getTabContainer(tab.id)
+            if (!tabContainer) return null
             return (
               <MemoTabPortal
                 key={tab.id}
-                tab={tab}
-                groupId={groupId}
-                host={host}
-                isTabActiveInGroup={isTabActiveInGroup}
-                isFocusedActive={isFocusedActive}
+                tabId={tab.id}
+                tabKind={tab.kind}
+                tabPath={tab.path}
+                tabContainer={tabContainer}
                 isPrimaryHome={tab.id === primaryHomeTabId}
                 hasSettings={hasSettings}
                 HomePageComponent={HomePageComponent}

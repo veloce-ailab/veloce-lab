@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
+import { Fragment, memo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
 import { cn } from "@velocelab/dashboard/frontend"
 import { findGroup, normalizeSizes } from "./tree.ts"
 import type { EditorGroupNode, SplitBranchNode, SplitNode } from "./types.ts"
@@ -13,7 +13,7 @@ interface SplitContainerProps {
   renderGroup: (group: EditorGroupNode) => ReactNode
 }
 
-export function SplitContainer({
+export const SplitContainer = memo(function SplitContainer({
   root,
   maximizedGroupId,
   onResizeBranch,
@@ -34,7 +34,7 @@ export function SplitContainer({
       renderGroup={renderGroup}
     />
   )
-}
+})
 
 function SplitNodeView({
   node,
@@ -72,14 +72,11 @@ function SplitBranchView({
   renderGroup: (group: EditorGroupNode) => ReactNode
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const ghostRef = useRef<HTMLDivElement | null>(null)
   const isHorizontal = branch.direction === "horizontal"
-  const committedSizes = normalizeSizes(branch.sizes, branch.children.length)
-  const [draftSizes, setDraftSizes] = useState<number[] | null>(null)
-  const sizes = draftSizes && draftSizes.length === branch.children.length ? draftSizes : committedSizes
-
-  useEffect(() => {
-    setDraftSizes(null)
-  }, [branch.children.length])
+  const sizes = normalizeSizes(branch.sizes, branch.children.length)
+  const [resizing, setResizing] = useState(false)
+  const initialGhostOffsetRef = useRef(0)
 
   const handleSashPointerDown = (index: number, event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -90,11 +87,21 @@ function SplitBranchView({
     if (totalPx <= 0) return
 
     const startCoord = isHorizontal ? event.clientX : event.clientY
-    const startSizes = [...committedSizes]
+    const startSizes = [...sizes]
     let latestSizes = startSizes
     const pairTotal = startSizes[index] + startSizes[index + 1]
     const minPct = Math.min(pairTotal / 2, (MIN_PANE_PX / totalPx) * 100)
+    const offsetBeforePct = startSizes.slice(0, index).reduce((sum, n) => sum + n, 0)
+    initialGhostOffsetRef.current = ((offsetBeforePct + startSizes[index]) / 100) * totalPx
 
+    const positionGhost = (splitBoundaryPct: number) => {
+      const ghost = ghostRef.current
+      if (!ghost) return
+      const px = (splitBoundaryPct / 100) * totalPx
+      ghost.style.transform = isHorizontal ? `translate3d(${px}px, 0, 0)` : `translate3d(0, ${px}px, 0)`
+    }
+
+    setResizing(true)
     document.body.style.userSelect = "none"
     document.body.style.cursor = isHorizontal ? "col-resize" : "row-resize"
 
@@ -107,7 +114,7 @@ function SplitBranchView({
       nextSizes[index] = nextA
       nextSizes[index + 1] = nextB
       latestSizes = nextSizes
-      setDraftSizes(nextSizes)
+      positionGhost(offsetBeforePct + nextA)
     }
 
     const onUp = () => {
@@ -116,7 +123,7 @@ function SplitBranchView({
       window.removeEventListener("pointercancel", onUp)
       document.body.style.userSelect = ""
       document.body.style.cursor = ""
-      setDraftSizes(null)
+      setResizing(false)
       onResizeBranch(branch.id, latestSizes)
     }
 
@@ -129,15 +136,15 @@ function SplitBranchView({
     <div
       ref={containerRef}
       className={cn(
-        "flex h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden",
+        "relative flex h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden",
         isHorizontal ? "flex-row" : "flex-col",
       )}
     >
       {branch.children.map((child, index) => (
         <Fragment key={child.id}>
           <div
-            style={{ flexBasis: `${sizes[index]}%` }}
-            className="flex min-h-0 min-w-0 shrink-0 grow-0 overflow-hidden"
+            style={{ flexGrow: sizes[index], flexShrink: 1, flexBasis: 0 }}
+            className="flex min-h-0 min-w-0 overflow-hidden"
           >
             <SplitNodeView
               node={child}
@@ -154,13 +161,13 @@ function SplitBranchView({
               onDoubleClick={() => onEqualizeBranch(branch.id)}
               title="Drag to resize · Double-click to reset"
               className={cn(
-                "group relative z-20 shrink-0 bg-border/80 transition-colors hover:bg-primary/60",
+                "group relative z-20 shrink-0 bg-border/80 hover:bg-primary/60",
                 isHorizontal ? "w-px cursor-col-resize" : "h-px cursor-row-resize",
               )}
             >
               <div
                 className={cn(
-                  "absolute transition-colors group-hover:bg-primary/25",
+                  "absolute group-hover:bg-primary/25",
                   isHorizontal ? "-inset-x-[3px] inset-y-0" : "-inset-y-[3px] inset-x-0",
                 )}
               />
@@ -168,6 +175,23 @@ function SplitBranchView({
           )}
         </Fragment>
       ))}
+      {resizing && (
+        <>
+          <div className="fixed inset-0 z-40" />
+          <div
+            ref={ghostRef}
+            style={{
+              transform: isHorizontal
+                ? `translate3d(${initialGhostOffsetRef.current}px, 0, 0)`
+                : `translate3d(0, ${initialGhostOffsetRef.current}px, 0)`,
+            }}
+            className={cn(
+              "pointer-events-none absolute left-0 top-0 z-50 bg-primary will-change-transform",
+              isHorizontal ? "h-full w-[2px]" : "h-[2px] w-full",
+            )}
+          />
+        </>
+      )}
     </div>
   )
 }

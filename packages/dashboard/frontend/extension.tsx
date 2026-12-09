@@ -32,7 +32,26 @@ const store = globalObject.__VELOCE_DASHBOARD_EXTENSION_STORE__ ??= {
 store.frames ??= []
 store.pages ??= []
 store.revision ??= 0
-const notifyExtensions = () => { store.revision += 1; store.listeners.forEach((listener) => listener()) }
+let extensionBatchDepth = 0
+let extensionBatchDirty = false
+const notifyExtensions = () => {
+  store.revision += 1
+  if (extensionBatchDepth > 0) {
+    extensionBatchDirty = true
+    return
+  }
+  store.listeners.forEach((listener) => listener())
+}
+export function beginExtensionBatch() {
+  extensionBatchDepth += 1
+}
+export function endExtensionBatch() {
+  extensionBatchDepth = Math.max(0, extensionBatchDepth - 1)
+  if (extensionBatchDepth === 0 && extensionBatchDirty) {
+    extensionBatchDirty = false
+    store.listeners.forEach((listener) => listener())
+  }
+}
 export const dashboardExtension: DashboardExtensionApi = {
   route(route) { store.routes.push(route); notifyExtensions(); return () => { const i = store.routes.indexOf(route); if (i >= 0) store.routes.splice(i, 1); notifyExtensions() } },
   frame(frame) { store.frames.push(frame); notifyExtensions(); return () => { const i = store.frames.indexOf(frame); if (i >= 0) store.frames.splice(i, 1); notifyExtensions() } },

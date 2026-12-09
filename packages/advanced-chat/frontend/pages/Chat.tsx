@@ -877,7 +877,7 @@ const Chat = memo(function Chat({
       const sid = sessionIDFromAdvancedChatPath(clean)
       // When an empty "New" tab creates its first session (or replaces its own path),
       // bind the session to this exact tab in-place instead of hijacking another split pane.
-      if (tabId && sid && (options?.replace || !virtualSessionID || virtualSessionID === sid)) {
+      if (tabId && (options?.replace || (sid && (!virtualSessionID || virtualSessionID === sid)))) {
         setVirtualSessionID(sid)
         window.dispatchEvent(
           new CustomEvent("veloce:framework-update-tab-path", {
@@ -903,12 +903,13 @@ const Chat = memo(function Chat({
     const onSelectSession = (event: Event) => {
       const detail = (event as CustomEvent<{ sessionId?: string; tabId?: string }>).detail
       if (detail?.tabId && tabId && detail.tabId !== tabId) return
-      if (!detail?.tabId && tabId && !isActive) return
+      const activeId = (window as unknown as { __veloceActiveTabId?: string }).__veloceActiveTabId
+      if (!detail?.tabId && tabId && activeId && activeId !== tabId) return
       setVirtualSessionID(String(detail?.sessionId ?? ""))
     }
     window.addEventListener("veloce:framework-select-session", onSelectSession)
     return () => window.removeEventListener("veloce:framework-select-session", onSelectSession)
-  }, [isAdvanced, tabId, isActive])
+  }, [isAdvanced, tabId])
   const routeSessionID = isAdvanced ? virtualSessionID : ""
   const effectiveSearch = tabPath && tabPath.includes("?") ? `?${tabPath.split("?")[1]}` : location.search
   const requestedAgentID = isAdvanced ? new URLSearchParams(effectiveSearch).get("agent_id") || "" : ""
@@ -1396,16 +1397,20 @@ const Chat = memo(function Chat({
     window.parent?.postMessage({ type: "veloce-desktop-tab-title", title }, "*")
   }, [copy.untitledSession, currentSession?.title])
 
-  const latestMessageSignal = useMemo(
-    () => [
+  const latestMessageSignal = useMemo(() => {
+    const calls = latestMessage?.tool_calls
+    const lastCall = calls?.length ? calls[calls.length - 1] : undefined
+    return [
       currentSession?.id || "",
-      currentSession?.messages.length || 0,
+      currentMessages.length,
       latestMessage?.id || "",
-      latestMessage?.content || "",
-      JSON.stringify(latestMessage?.tool_calls || []),
-    ].join("|"),
-    [currentSession?.id, currentMessages.length, latestMessage?.id, latestMessage?.content, latestMessage?.tool_calls]
-  )
+      latestMessage?.content?.length || 0,
+      calls?.length || 0,
+      lastCall?.id || "",
+      lastCall?.status || "",
+      lastCall?.result?.length || 0,
+    ].join("|")
+  }, [currentSession?.id, currentMessages.length, latestMessage?.id, latestMessage?.content?.length, latestMessage?.tool_calls])
   const currentAdvancedSettings = useMemo<AdvancedChatSettings>(
     () => ({ ...defaultAdvancedChatSettings, ...(advancedSettings ?? {}) }),
     [advancedSettings]
@@ -1500,8 +1505,9 @@ const Chat = memo(function Chat({
     [activeRun?.tool_call_details, taskChangeMessage?.tool_calls]
   )
   useEffect(() => {
-    if (!isActive) return
     const openLocalFile = (event: Event) => {
+      const activeId = (window as unknown as { __veloceActiveTabId?: string }).__veloceActiveTabId
+      if (tabId && activeId && activeId !== tabId) return
       const path = (event as CustomEvent<string>).detail
       const root = currentSession?.connector_workspace_path || ""
       const deviceID = currentSession?.connector_device_id || ""
@@ -2224,7 +2230,7 @@ const Chat = memo(function Chat({
     handledNewSessionRequestRef.current = newSessionRequest
     void createNewSession()
     navigate("/chat", { replace: true })
-  }, [navigate, newSessionRequest])
+  }, [newSessionRequest])
 
   const startBrowserPageConversation = (title: string, url: string) => {
     const pageURL = url.trim()
@@ -5282,7 +5288,7 @@ const Chat = memo(function Chat({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {isAdvanced && (
+      {isAdvanced && isAgentWorkOpen && (
         <AgentWorkDialog
           open={isAgentWorkOpen}
           onOpenChange={setIsAgentWorkOpen}
@@ -5295,7 +5301,7 @@ const Chat = memo(function Chat({
           onDecideConnectorTask={decideConnectorApproval}
         />
       )}
-      {isAdvanced && (
+      {isAdvanced && isConfigOpen && (
         <Dialog open={isConfigOpen} onOpenChange={(open) => { if (!savingConnectorShell) setIsConfigOpen(open) }}>
           <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
             <DialogHeader>
@@ -6018,6 +6024,7 @@ const AssistantMessageSequence = memo(function AssistantMessageSequence({
   workedDurationMs?: number
 }) {
   const [workExpanded, setWorkExpanded] = useState(false)
+  const [hasExpandedWork, setHasExpandedWork] = useState(false)
   const parts = messageContentParts(message, activeRun, copy)
   const callIsRunning = Boolean(activeRun && activeRun.assistant_message_id === message.id && isRunActive(activeRun))
   const records = message.records?.length ? message.records : conversationRecords(parts, message.tool_calls || [])
@@ -6103,26 +6110,31 @@ const AssistantMessageSequence = memo(function AssistantMessageSequence({
         <div className="space-y-2">
           <button
             type="button"
-            onClick={() => setWorkExpanded((open) => !open)}
+            onClick={() => {
+              setHasExpandedWork(true)
+              setWorkExpanded((open) => !open)
+            }}
             className="inline-flex items-center gap-1 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
             aria-expanded={workExpanded}
           >
             <span>{formatWorkedLabel(workedDurationMs)}</span>
             <ChevronRight size={14} className={cn("transition-transform duration-150", workExpanded && "rotate-90")} />
           </button>
-          <div
-            className={cn(
-              "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
-              workExpanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
-            )}
-            aria-hidden={!workExpanded}
-          >
-            <div className="overflow-hidden">
-              <div className="space-y-1.5 border-l-2 border-border/60 pl-3 pt-1">
-                {collapsedBlocks.map(renderBlock)}
+          {hasExpandedWork && (
+            <div
+              className={cn(
+                "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+                workExpanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+              )}
+              aria-hidden={!workExpanded}
+            >
+              <div className="overflow-hidden">
+                <div className="space-y-1.5 border-l-2 border-border/60 pl-3 pt-1">
+                  {collapsedBlocks.map(renderBlock)}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
       {visibleBlocks.map(renderBlock)}
@@ -8932,13 +8944,48 @@ function upsertSession(current: ChatSession[], next: ChatSession) {
   return updated
 }
 
+function sessionShallowEqual(a: ChatSession, b: ChatSession): boolean {
+  if (a === b) return true
+  if (
+    a.id !== b.id ||
+    a.title !== b.title ||
+    a.updated_at !== b.updated_at ||
+    a.messages.length !== b.messages.length ||
+    a.latest_run?.id !== b.latest_run?.id ||
+    a.latest_run?.status !== b.latest_run?.status ||
+    a.latest_run?.updated_at !== b.latest_run?.updated_at ||
+    a.archived !== b.archived ||
+    a.workspace_id !== b.workspace_id ||
+    a.model_name !== b.model_name
+  ) {
+    return false
+  }
+  const lastA = a.messages[a.messages.length - 1]
+  const lastB = b.messages[b.messages.length - 1]
+  if (lastA?.id !== lastB?.id || lastA?.content !== lastB?.content || (lastA?.tool_calls?.length || 0) !== (lastB?.tool_calls?.length || 0)) {
+    return false
+  }
+  return true
+}
+
 function mergeServerSessions(current: ChatSession[], serverSessions: ChatSession[], activeSessionID = "") {
-  const safeServerSessions = serverSessions.map(normalizeRuntimeSession)
+  const currentByID = new Map(current.map((s) => [s.id, s]))
+  const safeServerSessions = serverSessions.map((incoming) => {
+    const existing = currentByID.get(incoming.id)
+    if (existing && sessionShallowEqual(existing, incoming)) {
+      return existing
+    }
+    return normalizeRuntimeSession(incoming)
+  })
   const serverIDs = new Set(safeServerSessions.map((session) => session.id))
-  const localDrafts = current.map(normalizeRuntimeSession).filter((session) =>
+  const localDrafts = current.filter((session) =>
     !serverIDs.has(session.id) && (session.messages.length === 0 || session.id === activeSessionID || isRunActive(session.latest_run))
   )
-  return [...localDrafts, ...safeServerSessions]
+  const merged = [...localDrafts, ...safeServerSessions]
+  if (merged.length === current.length && merged.every((item, idx) => item === current[idx])) {
+    return current
+  }
+  return merged
 }
 
 function sessionIDFromAdvancedChatPath(pathname: string) {

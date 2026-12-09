@@ -172,6 +172,7 @@ export const EditorGroupView = memo(function EditorGroupView({
 }: EditorGroupViewProps) {
   const zh = language === "zh"
   const contentAreaRef = useRef<HTMLDivElement | null>(null)
+  const contentRectRef = useRef<DOMRect | null>(null)
   const hostRefCallback = useCallback(
     (el: HTMLDivElement | null) => {
       registerHost(group.id, el)
@@ -198,35 +199,42 @@ export const EditorGroupView = memo(function EditorGroupView({
     setDropZone(next)
   }
 
-  // Track any active tab/dock drag globally so we can mount a top-level drop catcher
-  // above Portal-hosted content (Chat, Monaco, iframes) that would otherwise bypass React synthetic bubbling.
+  // Coordinate drop-catcher visibility via explicit broadcast + bubble-phase dragend/drop cleanup
+  // (never capture-phase drop, which would wipe refs before React onDrop runs).
   useEffect(() => {
-    const onGlobalDragStart = (event: DragEvent) => {
+    const onTabDragActive = (event: Event) => {
+      const active = Boolean((event as CustomEvent<{ active?: boolean }>).detail?.active)
+      setIsAnyTabDragging(active)
+      if (!active) {
+        contentRectRef.current = null
+        updateTabInsertIndex(null)
+        updateDropZone(null)
+      }
+    }
+    const onExternalDragEnter = (event: DragEvent) => {
+      if (activeDragRef.current) return
       const types = Array.from(event.dataTransfer?.types || [])
-      if (activeDragRef.current || types.includes(TAB_DND_MIME) || types.includes(DOCK_DND_MIME)) {
+      if (types.includes(TAB_DND_MIME) || types.includes(DOCK_DND_MIME)) {
         setIsAnyTabDragging(true)
       }
     }
-    const onGlobalDragEnter = (event: DragEvent) => {
-      const types = Array.from(event.dataTransfer?.types || [])
-      if (activeDragRef.current || types.includes(TAB_DND_MIME) || types.includes(DOCK_DND_MIME)) {
-        setIsAnyTabDragging(true)
-      }
-    }
-    const onGlobalDragEnd = () => {
+    const onBubbleDragEnd = () => {
+      activeDragRef.current = null
+      contentRectRef.current = null
       setIsAnyTabDragging(false)
+      setDraggingTabId(null)
       updateTabInsertIndex(null)
       updateDropZone(null)
     }
-    window.addEventListener("dragstart", onGlobalDragStart, true)
-    window.addEventListener("dragenter", onGlobalDragEnter, true)
-    window.addEventListener("dragend", onGlobalDragEnd, true)
-    window.addEventListener("drop", onGlobalDragEnd, true)
+    window.addEventListener("veloce:tab-drag-active", onTabDragActive)
+    window.addEventListener("dragenter", onExternalDragEnter)
+    window.addEventListener("dragend", onBubbleDragEnd)
+    window.addEventListener("drop", onBubbleDragEnd)
     return () => {
-      window.removeEventListener("dragstart", onGlobalDragStart, true)
-      window.removeEventListener("dragenter", onGlobalDragEnter, true)
-      window.removeEventListener("dragend", onGlobalDragEnd, true)
-      window.removeEventListener("drop", onGlobalDragEnd, true)
+      window.removeEventListener("veloce:tab-drag-active", onTabDragActive)
+      window.removeEventListener("dragenter", onExternalDragEnter)
+      window.removeEventListener("dragend", onBubbleDragEnd)
+      window.removeEventListener("drop", onBubbleDragEnd)
     }
   }, [activeDragRef])
 
@@ -254,7 +262,7 @@ export const EditorGroupView = memo(function EditorGroupView({
     }
     activeDragRef.current = payload
     setDraggingTabId(tab.id)
-    setIsAnyTabDragging(true)
+    window.dispatchEvent(new CustomEvent("veloce:tab-drag-active", { detail: { active: true } }))
     try {
       event.dataTransfer.setData(TAB_DND_MIME, JSON.stringify(payload))
       event.dataTransfer.setData("text/plain", tab.title)
@@ -280,6 +288,8 @@ export const EditorGroupView = memo(function EditorGroupView({
     updateTabInsertIndex(null)
     updateDropZone(null)
     activeDragRef.current = null
+    contentRectRef.current = null
+    window.dispatchEvent(new CustomEvent("veloce:tab-drag-active", { detail: { active: false } }))
     if (wasInternalDrop) return
 
     const outsideViewport =
@@ -316,8 +326,11 @@ export const EditorGroupView = memo(function EditorGroupView({
     const payload = parseDragPayload(event, activeDragRef)
     const dockPayload = payload ? null : parseDockPayload(event)
     const targetIdx = tabInsertIndexRef.current ?? group.tabs.length
+    activeDragRef.current = null
+    contentRectRef.current = null
     updateTabInsertIndex(null)
     updateDropZone(null)
+    window.dispatchEvent(new CustomEvent("veloce:tab-drag-active", { detail: { active: false } }))
     if (!payload && !dockPayload) return
     event.preventDefault()
     event.stopPropagation()
@@ -341,22 +354,32 @@ export const EditorGroupView = memo(function EditorGroupView({
     }
   }
 
+  const handleContentDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!hasVeloceTabMime(event, activeDragRef)) return
+    event.preventDefault()
+    contentRectRef.current = contentAreaRef.current?.getBoundingClientRect() ?? null
+  }
+
   const handleContentDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
     if (!hasVeloceTabMime(event, activeDragRef)) return
     event.preventDefault()
     event.dataTransfer.dropEffect = "move"
-    const rect = contentAreaRef.current?.getBoundingClientRect()
+    const rect = contentRectRef.current ?? contentAreaRef.current?.getBoundingClientRect() ?? null
     if (!rect) return
+    contentRectRef.current = rect
     updateDropZone(computeDropZone(rect, event.clientX, event.clientY))
   }
 
   const handleContentDrop = (event: ReactDragEvent<HTMLDivElement>) => {
     const payload = parseDragPayload(event, activeDragRef)
     const dockPayload = payload ? null : parseDockPayload(event)
-    const rect = contentAreaRef.current?.getBoundingClientRect()
+    const rect = contentRectRef.current ?? contentAreaRef.current?.getBoundingClientRect() ?? null
     const resolvedZone = dropZoneRef.current ?? (rect ? computeDropZone(rect, event.clientX, event.clientY) : "center")
+    activeDragRef.current = null
+    contentRectRef.current = null
     updateDropZone(null)
     updateTabInsertIndex(null)
+    window.dispatchEvent(new CustomEvent("veloce:tab-drag-active", { detail: { active: false } }))
     if (!payload && !dockPayload) return
     event.preventDefault()
     event.stopPropagation()
@@ -428,7 +451,12 @@ export const EditorGroupView = memo(function EditorGroupView({
                 role="tab"
                 aria-selected={isActive}
                 draggable
-                onClick={() => onSelectTab(group.id, tab.id)}
+                onPointerDown={(e) => {
+                  if (e.button === 0) {
+                    e.stopPropagation()
+                    onSelectTab(group.id, tab.id)
+                  }
+                }}
                 onDragStart={(e) => handleTabDragStart(e, tab)}
                 onDragOver={(e) => handleTabItemDragOver(e, index)}
                 onDragEnd={(e) => handleTabDragEnd(e, tab)}
@@ -620,15 +648,19 @@ export const EditorGroupView = memo(function EditorGroupView({
         />
         {isAnyTabDragging && (
           <div
+            onDragEnter={handleContentDragEnter}
             onDragOver={handleContentDragOver}
-            onDragLeave={() => updateDropZone(null)}
+            onDragLeave={() => {
+              contentRectRef.current = null
+              updateDropZone(null)
+            }}
             onDrop={handleContentDrop}
             className="absolute inset-0 z-40"
           >
             {dropZone && (
               <div
                 className={cn(
-                  "pointer-events-none absolute flex items-center justify-center rounded-md border-2 border-primary bg-primary/20 text-xs font-medium text-primary shadow-sm backdrop-blur-[1px] transition-all duration-100",
+                  "pointer-events-none absolute flex items-center justify-center rounded-md border-2 border-primary bg-primary/15 text-xs font-medium text-primary",
                   overlayClass,
                 )}
               >

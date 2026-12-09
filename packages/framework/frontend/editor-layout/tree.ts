@@ -133,10 +133,18 @@ export function normalizeNode(node: SplitNode | null): SplitNode | null {
   if (nextChildren.length === 0) return null
   if (nextChildren.length === 1) return nextChildren[0]
 
+  const finalSizes = normalizeSizes(nextSizes, nextChildren.length)
+  const unchanged =
+    nextChildren.length === node.children.length &&
+    nextChildren.every((child, idx) => child === node.children[idx]) &&
+    finalSizes.length === node.sizes.length &&
+    finalSizes.every((size, idx) => Math.abs(size - node.sizes[idx]) < 1e-6)
+  if (unchanged) return node
+
   return {
     ...node,
     children: nextChildren,
-    sizes: normalizeSizes(nextSizes, nextChildren.length),
+    sizes: finalSizes,
   }
 }
 

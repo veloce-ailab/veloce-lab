@@ -162,6 +162,7 @@ function finalizeLayout(
   nextRoot: WorkbenchEditorLayout["root"],
   preferredActiveGroupId?: string,
   recentlyClosed: ClosedTabRecord[] = state.recentlyClosed,
+  clearMaximized = false,
 ): WorkbenchEditorLayout {
   const normalized = normalizeNode(nextRoot)
   const groups = listGroups(normalized)
@@ -179,7 +180,7 @@ function finalizeLayout(
     (state.activeGroupId && groups.some((g) => g.id === state.activeGroupId) && state.activeGroupId) ||
     groups[0].id
   const maximizedGroupId =
-    state.maximizedGroupId && groups.some((g) => g.id === state.maximizedGroupId) && groups.length > 1
+    !clearMaximized && state.maximizedGroupId && groups.some((g) => g.id === state.maximizedGroupId) && groups.length > 1
       ? state.maximizedGroupId
       : undefined
   return {
@@ -227,7 +228,7 @@ export function editorLayoutReducer(
         const nextRoot = baseGroupId
           ? insertSplitGroup(state.root, baseGroupId, newGroup, splitDirectionToZone(opts.splitDirection))
           : newGroup
-        return finalizeLayout(state, nextRoot, newGroup.id)
+        return finalizeLayout(state, nextRoot, newGroup.id, state.recentlyClosed, true)
       }
 
       // Deduplicate unless forceNew
@@ -464,9 +465,17 @@ export function editorLayoutReducer(
         return finalizeLayout(state, nextRoot, sourceGroupId)
       }
 
-      // Splitting a single-tab group into itself is a no-op
+      // Dragging the sole tab of a 1-tab group onto an edge splits it by cloning into the new split pane
       if (sourceGroupId === targetGroupId && sourceGroup.tabs.length === 1 && dropZone !== "center") {
-        return state
+        const cloned: EditorTab = {
+          ...movingTab,
+          id: createNodeId("tab"),
+          pinned: false,
+          preview: false,
+        }
+        const newGroup = createGroupWithTabs([cloned], cloned.id)
+        const nextRoot = insertSplitGroup(state.root, targetGroupId, newGroup, dropZone)
+        return finalizeLayout(state, nextRoot, newGroup.id, state.recentlyClosed, true)
       }
 
       // Remove from source group
@@ -488,7 +497,7 @@ export function editorLayoutReducer(
       if (dropZone !== "center") {
         const newGroup = createGroupWithTabs([movedTab], movedTab.id)
         nextRoot = insertSplitGroup(nextRoot, targetGroupId, newGroup, dropZone)
-        return finalizeLayout(state, nextRoot, newGroup.id)
+        return finalizeLayout(state, nextRoot, newGroup.id, state.recentlyClosed, true)
       }
 
       nextRoot = mapGroups(nextRoot, (g) =>
@@ -513,7 +522,7 @@ export function editorLayoutReducer(
       if (zone !== "center") {
         const newGroup = createGroupWithTabs([incoming], incoming.id)
         const nextRoot = insertSplitGroup(state.root, targetGroupId, newGroup, zone)
-        return finalizeLayout(state, nextRoot, newGroup.id)
+        return finalizeLayout(state, nextRoot, newGroup.id, state.recentlyClosed, true)
       }
       const nextRoot = mapGroups(state.root, (g) =>
         g.id === targetGroupId ? insertTabIntoGroup(g, incoming, action.targetIndex) : g,
@@ -548,7 +557,7 @@ export function editorLayoutReducer(
       }
       const newGroup = createGroupWithTabs([cloned], cloned.id)
       const nextRoot = insertSplitGroup(state.root, sourceGroup.id, newGroup, zone)
-      return finalizeLayout(state, nextRoot, newGroup.id)
+      return finalizeLayout(state, nextRoot, newGroup.id, state.recentlyClosed, true)
     }
 
     case "TOGGLE_PIN_TAB": {

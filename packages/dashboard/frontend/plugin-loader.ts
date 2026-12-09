@@ -1,4 +1,4 @@
-import { DashboardContext } from "./extension"
+import { beginExtensionBatch, DashboardContext, endExtensionBatch } from "./extension"
 import type { DashboardPlugin } from "./runtime"
 export interface DashboardPluginAsset { id: string; url: string; mime?: string; plugin?: string; data?: Record<string, unknown> }
 export interface DashboardManifestEntry { id: string; plugin?: string; data?: Record<string, unknown>; files: DashboardPluginAsset[] }
@@ -52,32 +52,71 @@ export class DashboardPluginLoader {
   private async runSync(input: DashboardManifest | DashboardPluginAsset[]) {
     const entries = Array.isArray(input) ? this.legacyEntries(input) : (input.entries?.length ? input.entries : this.legacyEntries(input.assets ?? []))
     if (entries.length > 0) await installRequireShim()
-    const next = new Set(entries.map((entry) => entry.id))
-    for (const id of [...this.contexts.keys()]) {
-      if (next.has(id)) continue
-      await this.disposeEntry(id)
-    }
-    for (const id of [...this.styles.keys()]) if (!next.has(id)) this.removeStyles(id)
-    for (const id of [...this.signatures.keys()]) if (!next.has(id)) this.signatures.delete(id)
-    for (const entry of entries) {
-      const signature = JSON.stringify({ files: entry.files.map(({ id, url, mime }) => ({ id, url, mime })), data: entry.data })
-      if (this.signatures.get(entry.id) === signature) continue
-      if (this.contexts.has(entry.id)) {
-        await this.disposeEntry(entry.id)
+    beginExtensionBatch()
+    try {
+      const next = new Set(entries.map((entry) => entry.id))
+      for (const id of [...this.contexts.keys()]) {
+        if (next.has(id)) continue
+        await this.disposeEntry(id)
       }
-      try {
-        for (const asset of entry.files.filter((file) => file.mime?.includes("css"))) this.loadStyle(entry.id, asset)
-        const scripts = entry.files.filter((asset) => asset.mime?.includes("javascript") || !asset.mime)
-        for (const asset of scripts) await this.loadScript(entry.id, asset)
-        this.signatures.set(entry.id, signature)
-      } catch (error) {
-        await this.disposeEntry(entry.id)
-        console.error(`Failed to load dashboard plugin ${entry.plugin ?? entry.id}`, error)
+      for (const id of [...this.styles.keys()]) if (!next.has(id)) this.removeStyles(id)
+      for (const id of [...this.signatures.keys()]) if (!next.has(id)) this.signatures.delete(id)
+
+      const pending: Array<{
+        entry: DashboardManifestEntry
+        signature: string
+        styles: DashboardPluginAsset[]
+        scripts: DashboardPluginAsset[]
+      }> = []
+      for (const entry of entries) {
+        const signature = JSON.stringify({ files: entry.files.map(({ id, url, mime }) => ({ id, url, mime })), data: entry.data })
+        if (this.signatures.get(entry.id) === signature) continue
+        pending.push({
+          entry,
+          signature,
+          styles: entry.files.filter((file) => file.mime?.includes("css")),
+          scripts: entry.files.filter((asset) => asset.mime?.includes("javascript") || !asset.mime),
+        })
       }
+
+      // Parallelize all network module imports first while preserving deterministic apply order
+      const preloaded = await Promise.all(
+        pending.map(async (item) => {
+          const loaded = await Promise.allSettled(
+            item.scripts.map(async (asset) => ({
+              asset,
+              module: (await import(/* @vite-ignore */ asset.url)) as { apply?: DashboardPlugin; default?: DashboardPlugin },
+            })),
+          )
+          return { ...item, loaded }
+        }),
+      )
+
+      for (const item of preloaded) {
+        if (this.contexts.has(item.entry.id)) {
+          await this.disposeEntry(item.entry.id)
+        }
+        try {
+          for (const style of item.styles) this.loadStyle(item.entry.id, style)
+          for (const settled of item.loaded) {
+            if (settled.status === "rejected") throw settled.reason
+            await this.applyLoadedScript(item.entry.id, settled.value.asset, settled.value.module)
+          }
+          this.signatures.set(item.entry.id, item.signature)
+        } catch (error) {
+          await this.disposeEntry(item.entry.id)
+          console.error(`Failed to load dashboard plugin ${item.entry.plugin ?? item.entry.id}`, error)
+        }
+      }
+    } finally {
+      endExtensionBatch()
     }
   }
-  private async loadScript(key: string, asset: DashboardPluginAsset) {
-      const module = await import(/* @vite-ignore */ asset.url) as { apply?: DashboardPlugin; default?: DashboardPlugin }
+  private async applyLoadedScript(
+    key: string,
+    asset: DashboardPluginAsset,
+    module: { apply?: DashboardPlugin; default?: DashboardPlugin },
+  ) {
       // Koishi entries conventionally default-export the install function. Keep
       // the named `apply` form for existing extensions during the migration.
       const plugin = module.default ?? module.apply
@@ -112,7 +151,9 @@ export class DashboardPluginLoader {
     return [...groups].map(([id, files]) => ({ id, plugin: files[0]?.plugin, data: files[0]?.data, files }))
   }
   async dispose() {
-    for (const context of this.contexts.values()) await context.dispose()
+    for (const list of this.contexts.values()) {
+      for (const context of list) await context.dispose()
+    }
     this.contexts.clear()
     for (const links of this.styles.values()) for (const link of links) link.remove()
     this.styles.clear()
