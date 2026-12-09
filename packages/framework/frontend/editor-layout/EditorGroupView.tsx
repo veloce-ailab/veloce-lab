@@ -172,6 +172,22 @@ export const EditorGroupView = memo(function EditorGroupView({
 }: EditorGroupViewProps) {
   const zh = language === "zh"
   const contentAreaRef = useRef<HTMLDivElement | null>(null)
+  const isActiveGroupRef = useRef(isActiveGroup)
+  isActiveGroupRef.current = isActiveGroup
+
+  // Native capture-phase pointerdown so clicking inside portal-hosted tab content
+  // (which doesn't bubble through React's synthetic event tree here) focuses this group.
+  useEffect(() => {
+    const el = contentAreaRef.current
+    if (!el) return
+    const onNativePointerDown = () => {
+      if (!isActiveGroupRef.current) {
+        onFocusGroup(group.id)
+      }
+    }
+    el.addEventListener("pointerdown", onNativePointerDown, true)
+    return () => el.removeEventListener("pointerdown", onNativePointerDown, true)
+  }, [group.id, onFocusGroup])
   const contentRectRef = useRef<DOMRect | null>(null)
   const hostRefCallback = useCallback(
     (el: HTMLDivElement | null) => {

@@ -4541,6 +4541,39 @@ const Chat = memo(function Chat({
     addFileToPrompt: (path) => setPrompt((current) => `${current}${current ? "\n" : ""}[文件: ${path}] `),
     sendMessage: (text: string) => void sendMessageWithContent(text),
   }
+  const chatSlotDataRef = useRef<ChatSlotData>(chatSlotData)
+  chatSlotDataRef.current = chatSlotData
+
+  useEffect(() => {
+    if (!isAdvanced) return
+    const publishIfActive = (activeTabId?: string) => {
+      const currentActive = activeTabId ?? (window as unknown as { __veloceActiveTabId?: string }).__veloceActiveTabId
+      const isThisActive = tabId ? currentActive === tabId : isPrimaryPane
+      if (!isThisActive) return
+      const payload = chatSlotDataRef.current
+      ;(window as unknown as { __veloceActiveWorkspaceContext?: ChatSlotData }).__veloceActiveWorkspaceContext = payload
+      window.dispatchEvent(new CustomEvent("veloce:active-workspace-change", { detail: payload }))
+    }
+    publishIfActive()
+    const onActiveTabChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ tabId?: string }>).detail
+      publishIfActive(detail?.tabId)
+    }
+    window.addEventListener("veloce:active-tab-change", onActiveTabChange)
+    return () => window.removeEventListener("veloce:active-tab-change", onActiveTabChange)
+  }, [
+    isAdvanced,
+    isPrimaryPane,
+    tabId,
+    currentSession?.id,
+    currentSession?.connector_device_id,
+    currentSession?.connector_workspace_path,
+    currentConnectorDevice?.id,
+    currentConnectorDevice?.online,
+    activeRunMode,
+    selectableConnectorDevices.length,
+  ])
+
   const isEmptyAdvancedChat = isAdvanced && (!currentSession || currentSession.messages.length === 0)
   useEffect(() => {
     if (!isAdvanced || !currentSession?.id) return
@@ -4559,7 +4592,6 @@ const Chat = memo(function Chat({
           <VSCodeIcon size={17} />
         </Button>
       )}
-      <DashboardSlot name="chat.toolbar.sidebar" scope="/chat" data={chatSlotData} />
     </div>
   )
   const chatHeaderToolbarPortal = chatHeaderActionsHost ? createPortal(chatHeaderToolbar, chatHeaderActionsHost) : null
@@ -5853,16 +5885,7 @@ const Chat = memo(function Chat({
           </DialogContent>
         </Dialog>
       )}
-      {isPrimaryPane && (
-        <DashboardSlot
-          name="frame.bottom-panel"
-          scope="/chat"
-          data={chatSlotData}
-          className={cn("shrink-0", isAdvanced ? "-mx-4 -mb-3 sm:-mx-6 sm:-mb-4 xl:-mx-8" : "w-full")}
-        />
-      )}
       </div>
-      {isPrimaryPane && <DashboardSlot name="frame.right-sidebar" scope="/chat" data={chatSlotData} className="contents" />}
     </div>
   )
 })

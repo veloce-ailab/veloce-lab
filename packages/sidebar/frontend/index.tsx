@@ -91,10 +91,9 @@ function writeDockPlacement(tabId: string, target: DockLocation) {
   }
 }
 
-function SidebarToggle(props: Record<string, unknown>) {
+function SidebarToggle(_props: Record<string, unknown>) {
   const visible = useOpen()
   const { language } = useI18n()
-  if (!(props as SidebarProps).session?.id) return null
   const label = language === "zh" ? (visible ? "收起右侧栏" : "右侧栏") : (visible ? "Close secondary side bar" : "Secondary side bar")
   return (
     <Button
@@ -113,7 +112,7 @@ function SidebarToggle(props: Record<string, unknown>) {
 }
 
 function Sidebar(data: Record<string, unknown>) {
-  const sessionID = (data as SidebarProps).session?.id || ""
+  const sessionID = "__global__"
   const visible = useOpen()
   const { language } = useI18n()
   const zh = language === "zh"
@@ -164,8 +163,22 @@ function Sidebar(data: Record<string, unknown>) {
     requestedID?: string,
     targetLocation: DockLocation = "right",
   ) => {
-    if (!sessionID) return ""
-    const { data: tab } = await api.post("/sidebar/tabs", { id: requestedID, session_id: sessionID, type, label, state })
+    const ctxData = latestDataRef.current as {
+      device?: { id?: string; name?: string; os?: string }
+      session?: { connector_workspace_path?: string }
+    }
+    const nextState: Record<string, unknown> = {
+      ...(ctxData.device?.id ? { deviceId: ctxData.device.id, deviceName: ctxData.device.name, deviceOS: ctxData.device.os } : {}),
+      ...(ctxData.session?.connector_workspace_path ? { workspacePath: ctxData.session.connector_workspace_path } : {}),
+      ...state,
+    }
+    let tab: Tab
+    try {
+      const { data: created } = await api.post("/sidebar/tabs", { id: requestedID, session_id: sessionID, type, label, state: nextState })
+      tab = created
+    } catch {
+      tab = { id: requestedID || `dock-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, type, label, state: nextState }
+    }
     writeDockPlacement(tab.id, targetLocation)
     setPlacements((prev) => ({ ...prev, [tab.id]: targetLocation }))
     setTabs((current) => [...current, tab])
@@ -296,7 +309,7 @@ function Sidebar(data: Record<string, unknown>) {
     }
   }, [sessionID, tabs, placements, activeTab])
 
-  if (!sessionID || !visible) return null
+  if (!visible) return null
 
   const active = rightTabs.find((tab) => tab.id === activeTab)
   const effectiveActiveTab = active ? activeTab : (activeTab === "new" ? "new" : "home")

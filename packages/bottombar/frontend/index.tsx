@@ -85,12 +85,11 @@ export interface BottomBarPanelItem {
 
 type BottomBarProps = Record<string, unknown> & { session?: { id?: string } }
 
-function BottomBarToggle(props: Record<string, unknown>) {
+function BottomBarToggle(_props: Record<string, unknown>) {
   const visible = useOpen()
   const isDesktopViewport = useIsDesktopViewport()
   const { language } = useI18n()
   if (!isDesktopViewport) return null
-  if (!(props as BottomBarProps).session?.id) return null
   const label =
     language === "zh"
       ? visible
@@ -132,7 +131,7 @@ interface SidebarSyncDetail {
 }
 
 function BottomBar(data: Record<string, unknown>) {
-  const sessionID = (data as BottomBarProps).session?.id || ""
+  const sessionID = "__global__"
   const visible = useOpen()
   const isDesktopViewport = useIsDesktopViewport()
   const { language } = useI18n()
@@ -303,7 +302,7 @@ function BottomBar(data: Record<string, unknown>) {
     }
   }, [height])
 
-  if (!sessionID || !isDesktopViewport) return null
+  if (!isDesktopViewport) return null
 
   const activeDockedTab = bottomTabs.find((tab) => tab.id === activePanel)
   const slotData = {

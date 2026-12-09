@@ -31,11 +31,46 @@ function TerminalTabType(props: Record<string, unknown>) {
 }
 
 function TerminalTabContent(props: Record<string, unknown>) {
-  const tabs = props.tabs as Array<{ id: string; type: string }> | undefined
+  const tabs = props.tabs as Array<{ id: string; type: string; state?: Record<string, unknown> }> | undefined
   const activeID = String(props.activeTab ?? "")
   const data = props as ChatSlotData
-  if (!data.device?.online) return <div className="rounded-md border border-border bg-card p-4 text-sm text-muted-foreground">{(data as any).language === "zh" ? "请先选择一台在线设备。" : "Select an online device first."}</div>
-  return <>{tabs?.filter((tab) => tab.type === "terminal").map((tab) => <div key={tab.id} className={tab.id === activeID ? "flex min-h-0 flex-1 flex-col" : "hidden"}><ConnectorTerminalWindow key={tab.id} inline deviceID={data.device.id} deviceName={data.device.name} deviceOS={data.device.os} workspacePath={data.session?.connector_workspace_path || ""} copy={data.language === "zh" ? zhConnectorTerminalCopy : enConnectorTerminalCopy} onClose={() => data.onCloseTab?.(tab.id)} /></div>)}</>
+  const terminalTabs = tabs?.filter((tab) => tab.type === "terminal") || []
+  if (terminalTabs.length === 0) return null
+  return (
+    <>
+      {terminalTabs.map((tab) => {
+        const deviceID = (typeof tab.state?.deviceId === "string" && tab.state.deviceId) || data.device?.id || ""
+        const deviceName = (typeof tab.state?.deviceName === "string" && tab.state.deviceName) || data.device?.name || ""
+        const deviceOS = (typeof tab.state?.deviceOS === "string" && tab.state.deviceOS) || data.device?.os || ""
+        const workspacePath =
+          (typeof tab.state?.workspacePath === "string" ? tab.state.workspacePath : undefined) ??
+          data.session?.connector_workspace_path ??
+          ""
+        const isVisible = tab.id === activeID
+        if (!deviceID) {
+          return isVisible ? (
+            <div key={tab.id} className="rounded-md border border-border bg-card p-4 text-sm text-muted-foreground">
+              {(data as any).language === "zh" ? "请先选择一台在线设备。" : "Select an online device first."}
+            </div>
+          ) : null
+        }
+        return (
+          <div key={tab.id} className={isVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <ConnectorTerminalWindow
+              key={tab.id}
+              inline
+              deviceID={deviceID}
+              deviceName={deviceName}
+              deviceOS={deviceOS}
+              workspacePath={workspacePath}
+              copy={data.language === "zh" ? zhConnectorTerminalCopy : enConnectorTerminalCopy}
+              onClose={() => data.onCloseTab?.(tab.id)}
+            />
+          </div>
+        )
+      })}
+    </>
+  )
 }
 
 export default function apply(ctx: DashboardContext) {

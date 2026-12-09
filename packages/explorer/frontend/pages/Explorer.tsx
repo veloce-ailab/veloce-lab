@@ -62,9 +62,12 @@ export default function Explorer(props: Record<string, unknown>) {
     tabs?: Tab[]
     activeTabState?: Record<string, unknown>
     onCloseTab?: (id: string) => void
+    standalone?: boolean
   }
-  const active = data.tabs?.find((tab) => tab.id === data.activeTab)
-  if (active?.type !== "explorer") return null
+  if (!data.standalone) {
+    const active = data.tabs?.find((tab) => tab.id === data.activeTab)
+    if (active?.type !== "explorer") return null
+  }
   return <ExplorerView data={data} />
 }
 
@@ -412,11 +415,11 @@ function ExplorerView({
   const rootEntry: Entry = { name: rootName, path: root, type: "directory", size: 0 }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
-      {/* VS Code Explorer Header */}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground">
+      {/* Workspace Path & Actions */}
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-border/70 px-2.5 select-none">
-        <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {zh ? "资源管理器" : "Explorer"}
+        <span className="truncate text-[11px] font-medium text-muted-foreground" title={root}>
+          {rootName}
         </span>
         <div className="flex items-center gap-0.5">
           <Button

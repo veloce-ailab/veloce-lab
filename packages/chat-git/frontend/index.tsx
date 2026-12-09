@@ -511,10 +511,12 @@ function GitPanel(props: Record<string, unknown>) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-foreground">
-      {/* Top VS Code Title Bar */}
-      <div className="flex shrink-0 items-center justify-between border-b border-border/70 px-3 py-2">
-        <span className="text-xs font-semibold tracking-wide">{zh ? "源代码管理" : "SOURCE CONTROL"}</span>
+    <div className="flex h-full min-h-0 flex-col overflow-hidden text-foreground">
+      {/* Workspace Path & Actions */}
+      <div className="flex h-8 shrink-0 items-center justify-between border-b border-border/70 px-2.5">
+        <span className="truncate text-[11px] font-medium text-muted-foreground" title={workspacePath || data.device?.name || ""}>
+          {workspacePath ? workspacePath.replace(/\\/g, "/").split("/").filter(Boolean).pop() || workspacePath : (data.device?.name || "")}
+        </span>
         <div className="flex items-center gap-0.5">
           <Button type="button" variant="ghost" size="icon" className="h-6 w-6" disabled={!canInspectGitWorkspace || gitStatusQuery.isFetching} onClick={() => void gitStatusQuery.refetch()} title={gitCopy.refresh}>
             <RefreshCw size={13} className={gitStatusQuery.isFetching ? "animate-spin" : ""} />
@@ -1258,25 +1260,41 @@ function GitStatusBarItem(props: Record<string, unknown>) {
   )
 }
 
+function GitActivityView(props: Record<string, unknown>) {
+  if (props.activeView !== "workbench-git") return null
+  const data = props as SidebarTabSlotProps
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <GitPanel key={`${data.session?.connector_device_id || data.device?.id}:${data.session?.connector_workspace_path}`} {...data} />
+    </div>
+  )
+}
+
 export default function apply(ctx: DashboardContext) {
+  ctx.page({
+    frame: "chat",
+    path: "/chat/git",
+    component: () => null,
+    nav: { id: "workbench-git", label: "源代码管理", icon: GitBranch, order: 3, scope: "chat", group: "direct" },
+  })
   ctx.page({
     frame: "chat",
     path: "/chat/git/diff",
     component: GitDiffEditorPage,
     layout: "full",
   })
-  ctx.slot("chat.sidebar.tab-types", GitTabType, "chat-git.tab-type", 15, "/chat")
+  ctx.slot("framework.sidebar.view", GitActivityView, "chat-git.activity-view", 6)
   ctx.slot("chat.sidebar.tab-content", GitTabContent, "chat-git.tab-content", 15, "/chat")
   ctx.slot("statusbar.left", GitStatusBarItem, "chat-git.statusbar", 10)
   ctx.paletteCommand({
     id: "chat-git.open",
     category: (lang) => (lang === "zh" ? "源代码管理" : "Source Control"),
-    title: (lang) => (lang === "zh" ? "打开源代码管理标签页" : "Open Source Control tab"),
+    title: (lang) => (lang === "zh" ? "打开源代码管理" : "Open Source Control"),
     keywords: ["git", "source control", "commit", "diff", "源代码管理", "提交", "分支"],
     icon: GitBranch,
-    run: ({ language }) => {
-      window.dispatchEvent(new CustomEvent("veloce:sidebar-open-tab", {
-        detail: { type: "git", label: language === "zh" ? "源代码管理" : "Source Control" },
+    run: () => {
+      window.dispatchEvent(new CustomEvent("veloce:framework-select-activity-view", {
+        detail: { viewId: "workbench-git" },
       }))
     },
     order: 35,

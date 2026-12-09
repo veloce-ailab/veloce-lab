@@ -326,6 +326,29 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
   const submenus = sections.filter((s) => s.id !== "direct" && s.items.length > 0)
 
   const [activeView, setActiveView] = useState<string>("home")
+  const [workspaceCtx, setWorkspaceCtx] = useState<Record<string, unknown>>(
+    () => (typeof window !== "undefined" ? ((window as unknown as { __veloceActiveWorkspaceContext?: Record<string, unknown> }).__veloceActiveWorkspaceContext || {}) : {}),
+  )
+  useEffect(() => {
+    const onWorkspaceChange = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail
+      if (detail && typeof detail === "object") {
+        setWorkspaceCtx(detail)
+      }
+    }
+    const onSelectActivityView = (event: Event) => {
+      const viewId = (event as CustomEvent<{ viewId?: string }>).detail?.viewId
+      if (!viewId) return
+      setActiveView(viewId)
+      setOpen(true)
+    }
+    window.addEventListener("veloce:active-workspace-change", onWorkspaceChange)
+    window.addEventListener("veloce:framework-select-activity-view", onSelectActivityView)
+    return () => {
+      window.removeEventListener("veloce:active-workspace-change", onWorkspaceChange)
+      window.removeEventListener("veloce:framework-select-activity-view", onSelectActivityView)
+    }
+  }, [setOpen])
   const [width, setWidth] = useState<number>(readStoredLeftWidth)
   const [resizing, setResizing] = useState(false)
   const activeSection = submenus.find((s) => s.id === activeView)
@@ -547,7 +570,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <DashboardSlot
               name="framework.sidebar.view"
-              data={{ activeView, item: activeFlatItem, onOpenTab }}
+              data={{ ...workspaceCtx, activeView, item: activeFlatItem, onOpenTab }}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
             />
           </div>
@@ -1089,6 +1112,24 @@ function WorkbenchFramework() {
   }
 
   useEffect(() => {
+    window.dispatchEvent(new CustomEvent("veloce:active-tab-change", { detail: { tabId: activeTab?.id || "" } }))
+  }, [activeTab?.id])
+
+  const [globalWorkspaceCtx, setGlobalWorkspaceCtx] = useState<Record<string, unknown>>(
+    () => (typeof window !== "undefined" ? ((window as unknown as { __veloceActiveWorkspaceContext?: Record<string, unknown> }).__veloceActiveWorkspaceContext || {}) : {}),
+  )
+  useEffect(() => {
+    const onWorkspaceChange = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail
+      if (detail && typeof detail === "object") {
+        setGlobalWorkspaceCtx(detail)
+      }
+    }
+    window.addEventListener("veloce:active-workspace-change", onWorkspaceChange)
+    return () => window.removeEventListener("veloce:active-workspace-change", onWorkspaceChange)
+  }, [])
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
       const key = event.key.toLowerCase()
@@ -1337,10 +1378,11 @@ function WorkbenchFramework() {
           </Button>
           <DashboardSlot name="topbar.actions" className="flex items-center gap-3" />
           <div id="chat-header-actions-slot" className="flex items-center gap-1" />
+          <DashboardSlot name="chat.toolbar.sidebar" scope="/chat" data={globalWorkspaceCtx} className="flex items-center gap-1" />
         </>
       ),
     }),
-    [language, sidebarOpen],
+    [language, sidebarOpen, globalWorkspaceCtx],
   )
 
   return (
@@ -1374,6 +1416,7 @@ function WorkbenchFramework() {
         )}
 
         <div data-slot="sidebar-inset" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {layout.root ? (
             <SplitContainer
               root={layout.root}
@@ -1592,7 +1635,24 @@ function WorkbenchFramework() {
               />
             )
           })}
+          </div>
+          {!isDetachedWindow && (
+            <DashboardSlot
+              name="frame.bottom-panel"
+              scope="/chat"
+              data={globalWorkspaceCtx}
+              className="w-full shrink-0"
+            />
+          )}
         </div>
+        {!isDetachedWindow && (
+          <DashboardSlot
+            name="frame.right-sidebar"
+            scope="/chat"
+            data={globalWorkspaceCtx}
+            className="contents"
+          />
+        )}
       </div>
 
       {/* Persistent full-width Status Bar (hidden in detached windows) */}
