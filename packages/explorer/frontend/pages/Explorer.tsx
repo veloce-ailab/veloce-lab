@@ -219,7 +219,7 @@ function ExplorerView({
     }
   }
 
-  const openFileInEditorTab = (filePath: string, name: string) => {
+  const openFileInEditorTab = (filePath: string, name: string, preview = true) => {
     setSelectedPath(filePath)
     const params = new URLSearchParams({
       device_id: deviceID,
@@ -231,6 +231,7 @@ function ExplorerView({
         detail: {
           path: `/chat/explorer/edit?${params.toString()}`,
           title: name,
+          preview,
         },
       }),
     )

@@ -84,7 +84,15 @@ function draftStorageKey(t: EditorTarget): string {
   return `veloce-editor-draft:${t.deviceId}:${t.workspacePath}:${t.filePath}`
 }
 
-export default function FileEditorPage({ tabPath }: { tabPath?: string } = {}) {
+export default function FileEditorPage({
+  tabPath,
+  tabId,
+  isActive = true,
+}: {
+  tabPath?: string
+  tabId?: string
+  isActive?: boolean
+} = {}) {
   const { language } = useI18n()
   const { resolvedTheme } = useTheme()
   const { success, error } = useToast()
@@ -168,12 +176,22 @@ export default function FileEditorPage({ tabPath }: { tabPath?: string } = {}) {
     if (target) void loadFile(target)
   }, [target?.deviceId, target?.workspacePath, target?.filePath])
 
-  // Wire menubar Edit(E) commands directly into the active Monaco editor instance
+  useEffect(() => {
+    if (!tabId) return
+    window.dispatchEvent(
+      new CustomEvent("veloce:framework-tab-dirty", {
+        detail: { tabId, dirty },
+      }),
+    )
+  }, [tabId, dirty])
+
+  // Wire menubar Edit(E) commands directly into the active/focused Monaco editor instance
   useEffect(() => {
     const onMenubarEdit = (event: Event) => {
       const editor = editorRef.current
       const domNode = editor?.getDomNode()
       if (!editor || !domNode || domNode.offsetParent === null) return
+      if (!isActive && !editor.hasTextFocus()) return
       const cmd = (event as CustomEvent<{ command?: string }>).detail?.command
       if (!cmd) return
       event.preventDefault()
@@ -211,7 +229,7 @@ export default function FileEditorPage({ tabPath }: { tabPath?: string } = {}) {
     }
     window.addEventListener("veloce:menubar-edit", onMenubarEdit)
     return () => window.removeEventListener("veloce:menubar-edit", onMenubarEdit)
-  }, [])
+  }, [isActive])
 
   const save = async () => {
     if (!target || saving) return

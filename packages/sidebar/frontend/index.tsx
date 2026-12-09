@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, X } from "lucide-react"
-import { api, Button, DashboardSlot, ResizableSidebar, useI18n, type DashboardContext } from "@velocelab/dashboard/frontend"
+import { api, Button, DashboardSlot, pageForPath, ResizableSidebar, useI18n, type DashboardContext } from "@velocelab/dashboard/frontend"
 
 let open = false
 const listeners = new Set<() => void>()
@@ -14,11 +14,60 @@ function setOpen(next: boolean) {
 }
 
 const DOCK_MIME = "application/x-veloce-dock-tab"
+const EDITOR_TAB_MIME = "application/x-veloce-tab"
 const DOCK_STORAGE_KEY = "veloce-dock-placements"
 
-type DockLocation = "right" | "bottom"
+type DockLocation = "right" | "bottom" | "editor"
 type Tab = { id: string; type: string; label: string; state?: Record<string, unknown> }
 type SidebarProps = Record<string, unknown> & { session?: { id?: string } }
+
+interface DockBridgeSnapshot {
+  sessionID: string
+  tabs: Tab[]
+  data: Record<string, unknown>
+  ready: boolean
+  selectTab: (id: string) => void
+  createTab: (
+    type: string,
+    label: string,
+    state?: Record<string, unknown>,
+    requestedID?: string,
+    targetLocation?: DockLocation,
+  ) => Promise<string>
+  updateTab: (id: string, state: Record<string, unknown>, label?: string) => Promise<void>
+  closeTab: (id: string) => Promise<void>
+}
+
+let dockBridgeState: DockBridgeSnapshot = {
+  sessionID: "",
+  tabs: [],
+  data: {},
+  ready: false,
+  selectTab: () => undefined,
+  createTab: async () => "",
+  updateTab: async () => undefined,
+  closeTab: async () => undefined,
+}
+const dockBridgeListeners = new Set<() => void>()
+const subscribeDockBridge = (listener: () => void) => {
+  dockBridgeListeners.add(listener)
+  return () => { dockBridgeListeners.delete(listener) }
+}
+const getDockBridgeSnapshot = () => dockBridgeState
+function publishDockBridge(next: DockBridgeSnapshot) {
+  dockBridgeState = next
+  dockBridgeListeners.forEach((listener) => listener())
+}
+function useDockBridge() {
+  return useSyncExternalStore(subscribeDockBridge, getDockBridgeSnapshot, getDockBridgeSnapshot)
+}
+
+function dockIdFromEditorPath(tabPath?: string): string {
+  if (!tabPath) return ""
+  const [clean, query] = tabPath.split("?")
+  if (clean !== "/chat/dock-panel" || !query) return ""
+  return new URLSearchParams(query).get("dock_id") || ""
+}
 
 function readDockPlacements(): Record<string, DockLocation> {
   if (typeof window === "undefined") return {}
@@ -140,10 +189,33 @@ function Sidebar(data: Record<string, unknown>) {
     }
   }
 
-  // Broadcast live tabs and handlers so BottomBar can render docked tabs seamlessly
+  const latestDataRef = useRef(data)
+  latestDataRef.current = data
+  const handlersRef = useRef({ selectTab, createTab, updateTab, closeTab })
+  handlersRef.current = { selectTab, createTab, updateTab, closeTab }
+
+  // Broadcast live tabs and handlers only when structural tab state changes (never on every Chat render)
   useEffect(() => {
+    publishDockBridge({
+      sessionID,
+      tabs,
+      data: latestDataRef.current,
+      ready,
+      selectTab: (id) => handlersRef.current.selectTab(id),
+      createTab: (...args) => handlersRef.current.createTab(...args),
+      updateTab: (...args) => handlersRef.current.updateTab(...args),
+      closeTab: (...args) => handlersRef.current.closeTab(...args),
+    })
     window.dispatchEvent(new CustomEvent("veloce:sidebar-tabs-sync", {
-      detail: { sessionID, tabs, placements, ready, updateTab, closeTab, createTab },
+      detail: {
+        sessionID,
+        tabs,
+        placements,
+        ready,
+        updateTab: (...args: Parameters<typeof updateTab>) => handlersRef.current.updateTab(...args),
+        closeTab: (...args: Parameters<typeof closeTab>) => handlersRef.current.closeTab(...args),
+        createTab: (...args: Parameters<typeof createTab>) => handlersRef.current.createTab(...args),
+      },
     }))
   }, [sessionID, tabs, placements, ready])
 
@@ -173,19 +245,38 @@ function Sidebar(data: Record<string, unknown>) {
         selectTab(remaining[0]?.id || "home")
       }
     }
+    const onCloseDockTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string }>).detail
+      if (!detail?.id) return
+      void closeTab(detail.id)
+    }
     const onOpenTab = (event: Event) => {
       const detail = (event as CustomEvent<{ type?: string; label?: string }>).detail
       if (!detail?.type) return
-      setOpen(true)
-      if (!sessionID) return
+      if (!sessionID) {
+        setOpen(true)
+        return
+      }
       const existing = tabs.find((tab) => tab.type === detail.type)
       if (existing) {
-        if ((placements[existing.id] || "right") === "bottom") {
+        const loc = placements[existing.id] || "right"
+        if (loc === "bottom") {
           window.dispatchEvent(new CustomEvent("veloce:bottombar-open", { detail: { panelId: existing.id } }))
+        } else if (loc === "editor") {
+          window.dispatchEvent(
+            new CustomEvent("veloce:framework-open-tab", {
+              detail: {
+                path: `/chat/dock-panel?dock_id=${encodeURIComponent(existing.id)}&type=${encodeURIComponent(existing.type)}`,
+                title: existing.label,
+              },
+            }),
+          )
         } else {
+          setOpen(true)
           selectTab(existing.id)
         }
       } else {
+        setOpen(true)
         void createTab(detail.type, detail.label || detail.type)
       }
     }
@@ -194,10 +285,12 @@ function Sidebar(data: Record<string, unknown>) {
       setFullscreen((current) => !current)
     }
     window.addEventListener("veloce:dock-move-tab", onMoveTab)
+    window.addEventListener("veloce:dock-close-tab", onCloseDockTab)
     window.addEventListener("veloce:sidebar-open-tab", onOpenTab)
     window.addEventListener("veloce:sidebar-toggle-fullscreen", onToggleFullscreen)
     return () => {
       window.removeEventListener("veloce:dock-move-tab", onMoveTab)
+      window.removeEventListener("veloce:dock-close-tab", onCloseDockTab)
       window.removeEventListener("veloce:sidebar-open-tab", onOpenTab)
       window.removeEventListener("veloce:sidebar-toggle-fullscreen", onToggleFullscreen)
     }
@@ -219,7 +312,8 @@ function Sidebar(data: Record<string, unknown>) {
   }
 
   const handleDragOver = (event: React.DragEvent) => {
-    if (!event.dataTransfer.types.includes(DOCK_MIME)) return
+    const types = event.dataTransfer.types
+    if (!types.includes(DOCK_MIME) && !types.includes(EDITOR_TAB_MIME)) return
     event.preventDefault()
     event.dataTransfer.dropEffect = "move"
     if (!dragOver) setDragOver(true)
@@ -228,16 +322,60 @@ function Sidebar(data: Record<string, unknown>) {
   const handleDrop = (event: React.DragEvent, beforeId?: string) => {
     event.preventDefault()
     setDragOver(false)
-    const raw = event.dataTransfer.getData(DOCK_MIME)
-    if (!raw) return
-    try {
-      const payload = JSON.parse(raw) as { id?: string }
-      if (!payload?.id) return
-      window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", {
-        detail: { id: payload.id, target: "right", beforeId },
-      }))
-    } catch {
-      // ignore invalid payload
+    const rawDock = event.dataTransfer.getData(DOCK_MIME)
+    if (rawDock) {
+      try {
+        const payload = JSON.parse(rawDock) as { id?: string; editorTabId?: string }
+        if (payload?.id) {
+          window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", {
+            detail: { id: payload.id, target: "right", beforeId },
+          }))
+          if (payload.editorTabId) {
+            window.dispatchEvent(new CustomEvent("veloce:framework-close-tab", {
+              detail: { tabId: payload.editorTabId },
+            }))
+          }
+          return
+        }
+      } catch {
+        // ignore invalid dock payload
+      }
+    }
+    const rawEditor = event.dataTransfer.getData(EDITOR_TAB_MIME)
+    if (rawEditor) {
+      try {
+        const payload = JSON.parse(rawEditor) as {
+          tab?: { id?: string; path?: string; kind?: string; title?: string; resourceKey?: string }
+        }
+        const tab = payload?.tab
+        if (!tab?.id || !tab?.path) return
+        const existingDockId = dockIdFromEditorPath(tab.path)
+        if (existingDockId) {
+          window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", {
+            detail: { id: existingDockId, target: "right", beforeId },
+          }))
+          window.dispatchEvent(new CustomEvent("veloce:framework-close-tab", {
+            detail: { tabId: tab.id },
+          }))
+          return
+        }
+        setOpen(true)
+        void createTab(
+          "editor-embed",
+          tab.title || tab.path,
+          { path: tab.path, kind: tab.kind || "page", resourceKey: tab.resourceKey || tab.id },
+          undefined,
+          "right",
+        ).then((createdId) => {
+          if (createdId) {
+            window.dispatchEvent(new CustomEvent("veloce:framework-close-tab", {
+              detail: { tabId: tab.id },
+            }))
+          }
+        })
+      } catch {
+        // ignore invalid editor tab payload
+      }
     }
   }
 
@@ -382,9 +520,79 @@ function Sidebar(data: Record<string, unknown>) {
   )
 }
 
+/** Renders a regular editor/settings page when docked inside Right Sidebar or Bottom Bar. */
+function EmbeddedEditorTabContent(data: Record<string, unknown>) {
+  const tabs = Array.isArray(data.tabs) ? (data.tabs as Tab[]) : []
+  const activeTab = typeof data.activeTab === "string" ? data.activeTab : ""
+  const current = tabs.find((tab) => tab.id === activeTab)
+  if (!current || current.type !== "editor-embed") return null
+  const tabPath = typeof current.state?.path === "string" ? current.state.path : ""
+  const tabKind = typeof current.state?.kind === "string" ? current.state.kind : "page"
+  if (!tabPath) return null
+  const cleanPath = tabPath.split("?")[0]
+  const page =
+    tabKind === "settings"
+      ? pageForPath("settings", cleanPath)
+      : pageForPath("chat", cleanPath)
+  const Comp = page?.component as React.ComponentType<{ tabPath?: string; tabId?: string; isPrimaryPane?: boolean; isActive?: boolean }> | undefined
+  if (!Comp) return null
+  return (
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-auto">
+      <Comp tabPath={tabPath} tabId={`dock:${current.id}`} isPrimaryPane={false} isActive />
+    </div>
+  )
+}
+
+/** Renders a sidebar/bottombar dock panel inside a main Editor Group tab. */
+function DockPanelEditorPage({ tabPath }: { tabPath?: string } = {}) {
+  const { language } = useI18n()
+  const zh = language === "zh"
+  const bridge = useDockBridge()
+  const dockId = dockIdFromEditorPath(tabPath)
+  const tab = bridge.tabs.find((item) => item.id === dockId)
+
+  if (!dockId || !tab) {
+    return (
+      <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
+        {zh ? "该停靠面板当前会话不可用或已关闭" : "This docked panel is unavailable in the current session"}
+      </div>
+    )
+  }
+
+  const panelData = {
+    ...bridge.data,
+    activeTab: tab.id,
+    tabs: [tab],
+    activeTabState: tab.state ?? {},
+    onSelectTab: bridge.selectTab,
+    onCreateTab: bridge.createTab,
+    onUpdateTab: bridge.updateTab,
+    onCloseTab: bridge.closeTab,
+  }
+
+  return (
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-y-auto bg-background p-3">
+      <DashboardSlot
+        name="chat.sidebar.tab-content"
+        scope="/chat"
+        data={panelData}
+        className="flex min-h-0 flex-1 flex-col gap-3"
+      />
+    </div>
+  )
+}
+
 export default function apply(ctx: DashboardContext) {
   ctx.slot("frame.right-sidebar", Sidebar, "sidebar.chat", 0, "/chat")
   ctx.slot("chat.toolbar.sidebar", SidebarToggle, "sidebar.toggle", 0, "/chat")
+  ctx.slot("chat.sidebar.tab-content", EmbeddedEditorTabContent, "sidebar.editor-embed", 5, "/chat")
+  ctx.page({
+    frame: "chat",
+    path: "/chat/dock-panel",
+    component: DockPanelEditorPage,
+    layout: "full",
+    minimumPermissionLevel: 10,
+  })
   ctx.paletteCommand({
     id: "sidebar.toggle",
     category: (lang) => (lang === "zh" ? "右侧栏" : "Sidebar"),

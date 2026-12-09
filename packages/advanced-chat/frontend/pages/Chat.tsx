@@ -830,16 +830,43 @@ function sessionTimestamp(session: ChatSession): number {
   return parsed
 }
 
-export default function Chat() {
+const Chat = memo(function Chat({
+  tabPath,
+  tabId,
+  isPrimaryPane = true,
+  isActive = true,
+  visible = true,
+}: {
+  tabPath?: string
+  tabId?: string
+  isPrimaryPane?: boolean
+  isActive?: boolean
+  visible?: boolean
+} = {}) {
   const isAdvanced = true
   const isDesktop = isDesktopTarget()
   const storeKeys = chatStoreKeys
   const queryClient = useQueryClient()
   const routerNavigate = useNavigate()
   const location = useLocation()
-  const [virtualSessionID, setVirtualSessionID] = useState(() =>
-    isAdvanced ? sessionIDFromAdvancedChatPath(location.pathname) : "",
-  )
+  const initialSessionID = useMemo(() => {
+    if (!isAdvanced) return ""
+    if (tabPath) {
+      return sessionIDFromAdvancedChatPath(tabPath.split("?")[0])
+    }
+    return sessionIDFromAdvancedChatPath(location.pathname)
+  }, [])
+  const [virtualSessionID, setVirtualSessionID] = useState(initialSessionID)
+  useEffect(() => {
+    if (!isAdvanced || !tabPath) return
+    const clean = tabPath.split("?")[0]
+    const sid = sessionIDFromAdvancedChatPath(clean)
+    if (sid) {
+      setVirtualSessionID((cur) => (cur === sid ? cur : sid))
+    } else if (tabPath.includes("new_session=1")) {
+      setVirtualSessionID("")
+    }
+  }, [isAdvanced, tabPath])
   const navigate = (to: string | number, options?: { replace?: boolean }) => {
     if (
       isAdvanced &&
@@ -848,7 +875,20 @@ export default function Chat() {
     ) {
       const clean = to.split("?")[0]
       const sid = sessionIDFromAdvancedChatPath(clean)
-      setVirtualSessionID(sid)
+      // When an empty "New" tab creates its first session (or replaces its own path),
+      // bind the session to this exact tab in-place instead of hijacking another split pane.
+      if (tabId && sid && (options?.replace || !virtualSessionID || virtualSessionID === sid)) {
+        setVirtualSessionID(sid)
+        window.dispatchEvent(
+          new CustomEvent("veloce:framework-update-tab-path", {
+            detail: { tabId, path: to, sessionId: sid },
+          }),
+        )
+        return
+      }
+      if (!tabId) {
+        setVirtualSessionID(sid)
+      }
       window.dispatchEvent(
         new CustomEvent("veloce:framework-open-tab", {
           detail: { path: to, sessionId: sid },
@@ -861,15 +901,18 @@ export default function Chat() {
   useEffect(() => {
     if (!isAdvanced) return
     const onSelectSession = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+      const detail = (event as CustomEvent<{ sessionId?: string; tabId?: string }>).detail
+      if (detail?.tabId && tabId && detail.tabId !== tabId) return
+      if (!detail?.tabId && tabId && !isActive) return
       setVirtualSessionID(String(detail?.sessionId ?? ""))
     }
     window.addEventListener("veloce:framework-select-session", onSelectSession)
     return () => window.removeEventListener("veloce:framework-select-session", onSelectSession)
-  }, [isAdvanced])
+  }, [isAdvanced, tabId, isActive])
   const routeSessionID = isAdvanced ? virtualSessionID : ""
-  const requestedAgentID = isAdvanced ? new URLSearchParams(location.search).get("agent_id") || "" : ""
-  const newSessionRequest = isAdvanced ? new URLSearchParams(location.search).get("new_session") || "" : ""
+  const effectiveSearch = tabPath && tabPath.includes("?") ? `?${tabPath.split("?")[1]}` : location.search
+  const requestedAgentID = isAdvanced ? new URLSearchParams(effectiveSearch).get("agent_id") || "" : ""
+  const newSessionRequest = isAdvanced ? new URLSearchParams(effectiveSearch).get("new_session") || "" : ""
   const { language, t } = useI18n()
   const { data: currentUser } = useQuery<{ username?: string; email?: string }>({
     queryKey: ["me"],
@@ -1022,12 +1065,25 @@ export default function Chat() {
   }
 
   useEffect(() => {
-    const updateHost = () => setDesktopSessionsSidebarHost(document.getElementById("chat-sessions-sidebar-slot"))
-    updateHost()
-    const observer = new MutationObserver(updateHost)
+    if (!isPrimaryPane) {
+      setDesktopSessionsSidebarHost(null)
+      return
+    }
+    const existing = document.getElementById("chat-sessions-sidebar-slot")
+    if (existing) {
+      setDesktopSessionsSidebarHost(existing)
+      return
+    }
+    const observer = new MutationObserver(() => {
+      const found = document.getElementById("chat-sessions-sidebar-slot")
+      if (found) {
+        setDesktopSessionsSidebarHost(found)
+        observer.disconnect()
+      }
+    })
     observer.observe(document.body, { childList: true, subtree: true })
     return () => observer.disconnect()
-  }, [])
+  }, [isPrimaryPane])
   const { data: catalog = EMPTY_CHAT_LIST } = useQuery<UpstreamChannelCatalog[]>({
     queryKey: ["catalog"],
     queryFn: async () => {
@@ -1108,7 +1164,7 @@ export default function Chat() {
   } = useQuery<ChatSession[]>({
     queryKey: advancedSessionsQueryKey,
     enabled: isAdvanced,
-    refetchInterval: 2500,
+    refetchInterval: isPrimaryPane ? 4000 : false,
     queryFn: async () => {
       const res = await api.get("/user/advanced-chat/sessions")
       return Array.isArray(res.data) ? res.data.map(normalizeSession).filter((session): session is ChatSession => Boolean(session)) : []
@@ -1127,7 +1183,7 @@ export default function Chat() {
   const { data: connectorDevices = EMPTY_CHAT_LIST } = useQuery<ConnectorDevice[]>({
     queryKey: connectorDevicesQueryKey,
     enabled: isAdvanced,
-    refetchInterval: 5000,
+    refetchInterval: isPrimaryPane ? 10000 : false,
     queryFn: async () => {
       const res = await api.get("/user/advanced-chat/devices")
       return Array.isArray(res.data) ? res.data.map(normalizeConnectorDevice).filter((device): device is ConnectorDevice => Boolean(device)) : []
@@ -1423,12 +1479,12 @@ export default function Chat() {
   // Ticking a counter re-renders once a second; the elapsed time itself is read
   // from the clock during render so the first frame is already correct.
   useEffect(() => {
-    if (!isProcessingLive) {
+    if (!isProcessingLive || !visible) {
       return
     }
     const timer = window.setInterval(() => setProcessingTick((tick) => tick + 1), 1000)
     return () => window.clearInterval(timer)
-  }, [isProcessingLive])
+  }, [isProcessingLive, visible])
   const liveProcessingUserMessageIndex = isProcessingLive ? lastUserMessageIndex(currentMessages) : -1
   const taskChangeMessage = useMemo(() => {
     if (activeRun?.assistant_message_id) {
@@ -1444,6 +1500,7 @@ export default function Chat() {
     [activeRun?.tool_call_details, taskChangeMessage?.tool_calls]
   )
   useEffect(() => {
+    if (!isActive) return
     const openLocalFile = (event: Event) => {
       const path = (event as CustomEvent<string>).detail
       const root = currentSession?.connector_workspace_path || ""
@@ -1464,7 +1521,7 @@ export default function Chat() {
     }
     window.addEventListener("advanced-chat:open-local-markdown-link", openLocalFile)
     return () => window.removeEventListener("advanced-chat:open-local-markdown-link", openLocalFile)
-  }, [copy.sendFailed, currentSession?.connector_device_id, currentSession?.connector_workspace_path, taskChangeSummary.files])
+  }, [copy.sendFailed, currentSession?.connector_device_id, currentSession?.connector_workspace_path, isActive, taskChangeSummary.files])
   useEffect(() => {
     if (!taskChangeSummary.files.some((file) => file.path === selectedTaskChangePath)) {
       setSelectedTaskChangePath(taskChangeSummary.files[0]?.path || "")
@@ -1486,7 +1543,7 @@ export default function Chat() {
   } = useQuery<ConnectorApprovalTask[]>({
     queryKey: connectorApprovalsQueryKey(activeRunID),
     enabled: isAdvanced && Boolean(activeRunID),
-    refetchInterval: 1000,
+    refetchInterval: isActiveRunRunning ? 1500 : false,
     queryFn: async () => {
       const res = await api.get(`/user/advanced-chat/runs/${encodeURIComponent(activeRunID)}/connector-tasks/pending`)
       return Array.isArray(res.data)
@@ -1645,7 +1702,7 @@ export default function Chat() {
   const { data: agentGroups = EMPTY_CHAT_LIST, isFetching: isFetchingAgentGroups } = useQuery<ChatAgentGroup[]>({
     queryKey: agentGroupsQueryKey,
     enabled: isAdvanced,
-    refetchInterval: 5000,
+    refetchInterval: isPrimaryPane ? 10000 : false,
     queryFn: async () => {
       const res = await api.get("/user/advanced-chat/agent-groups")
       const rawGroups: unknown[] = Array.isArray(res.data?.groups) ? res.data.groups : Array.isArray(res.data) ? res.data : []
@@ -1891,9 +1948,12 @@ export default function Chat() {
   }, [latestMessageSignal, showJumpToLatest, isStreamActive, isActiveRunRunning])
 
   useEffect(() => {
-    if (!isAdvanced) return
+    if (!isAdvanced || !isPrimaryPane) {
+      setChatHeaderActionsHost(null)
+      return
+    }
     setChatHeaderActionsHost(document.getElementById("chat-header-actions-slot"))
-  }, [isAdvanced])
+  }, [isAdvanced, isPrimaryPane])
 
   useEffect(() => {
     const textarea = composerTextareaRef.current
@@ -2191,6 +2251,7 @@ export default function Chat() {
   }
 
   useEffect(() => {
+    if (!isPrimaryPane) return
     const receiveBrowserPage = (event: MessageEvent) => {
       const data = event.data
       if (!data || typeof data !== "object" || data.type !== "veloce-browser-ask-page") {
@@ -2200,7 +2261,7 @@ export default function Chat() {
     }
     window.addEventListener("message", receiveBrowserPage)
     return () => window.removeEventListener("message", receiveBrowserPage)
-  }, [agents, isAdvanced, language, location.pathname, modelName, modelOptions])
+  }, [agents, isAdvanced, isPrimaryPane, language, location.pathname, modelName, modelOptions])
 
   useEffect(() => {
     if (!isAdvanced) { setChatForkEnabled(false); return }
@@ -4481,10 +4542,10 @@ export default function Chat() {
     if (!title) return
     window.dispatchEvent(
       new CustomEvent("veloce:framework-update-tab-title", {
-        detail: { sessionId: currentSession.id, title },
+        detail: { tabId, sessionId: currentSession.id, title },
       }),
     )
-  }, [isAdvanced, currentSession?.id, currentSession?.title])
+  }, [isAdvanced, tabId, currentSession?.id, currentSession?.title])
   const chatHeaderToolbar = (
     <div className="flex items-center gap-1">
       {isAdvanced && canOpenWorkspaceInVSCode && (
@@ -5786,17 +5847,21 @@ export default function Chat() {
           </DialogContent>
         </Dialog>
       )}
-      <DashboardSlot
-        name="frame.bottom-panel"
-        scope="/chat"
-        data={chatSlotData}
-        className={cn("shrink-0", isAdvanced ? "-mx-4 -mb-3 sm:-mx-6 sm:-mb-4 xl:-mx-8" : "w-full")}
-      />
+      {isPrimaryPane && (
+        <DashboardSlot
+          name="frame.bottom-panel"
+          scope="/chat"
+          data={chatSlotData}
+          className={cn("shrink-0", isAdvanced ? "-mx-4 -mb-3 sm:-mx-6 sm:-mb-4 xl:-mx-8" : "w-full")}
+        />
+      )}
       </div>
-      <DashboardSlot name="frame.right-sidebar" scope="/chat" data={chatSlotData} className="contents" />
+      {isPrimaryPane && <DashboardSlot name="frame.right-sidebar" scope="/chat" data={chatSlotData} className="contents" />}
     </div>
   )
-}
+})
+
+export default Chat
 
 
 type MarkdownBlock =

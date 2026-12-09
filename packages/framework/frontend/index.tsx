@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { useLocation } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import {
@@ -48,19 +49,19 @@ import {
   type DashboardContext,
   type DashboardNavItem,
 } from "@velocelab/dashboard/frontend"
-
-interface EditorTab {
-  id: string
-  kind: "home" | "settings" | "page"
-  path: string
-  title: string
-}
+import { EditorGroupView, type DraggedDockPayload, type DraggedTabPayload } from "./editor-layout/EditorGroupView"
+import { SplitContainer } from "./editor-layout/SplitContainer"
+import { createEmptyLayout, editorLayoutReducer } from "./editor-layout/reducer.ts"
+import {
+  createInitialLayoutForSingleTab,
+  readStoredEditorLayout,
+  writeStoredEditorLayout,
+} from "./editor-layout/storage.ts"
+import { findGroup, listAllTabs, listGroups } from "./editor-layout/tree.ts"
+import type { DropZone, EditorTab, OpenTabOptions, WorkbenchEditorLayout } from "./editor-layout/types.ts"
 
 const TAB_CHANNEL_NAME = "veloce-framework-tabs"
-const TAB_DND_MIME = "application/x-veloce-tab"
 
-const EDITOR_TABS_KEY = "veloce-framework-editor-tabs"
-const ACTIVE_TAB_KEY = "veloce-framework-active-tab"
 const LAYOUT_PREFS_KEY = "veloce-framework-layout-prefs"
 const LEFT_SIDEBAR_WIDTH_KEY = "veloce-framework-left-sidebar-width"
 const DEFAULT_LEFT_WIDTH = 264
@@ -98,24 +99,6 @@ function readLayoutPrefs(): WorkbenchLayoutPrefs {
   }
 }
 
-function readStoredTabs(): EditorTab[] {
-  if (typeof window === "undefined") return []
-  try {
-    const raw = window.sessionStorage.getItem(EDITOR_TABS_KEY)
-    const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed)
-      ? parsed
-          .filter((item) => item && typeof item.id === "string" && typeof item.path === "string")
-          .map((item) => ({
-            ...item,
-            kind: item.kind === "chat" ? "home" : item.kind,
-          }))
-      : []
-  } catch {
-    return []
-  }
-}
-
 function readStoredLeftWidth(): number {
   if (typeof window === "undefined") return DEFAULT_LEFT_WIDTH
   try {
@@ -131,14 +114,36 @@ function readStoredLeftWidth(): number {
  * Renders whatever plugins registered under the "settings" frame without
  * knowing about any specific settings plugin.
  */
-function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
+const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
   const { t, language } = useI18n()
   const zh = language === "zh"
-  const sections = useMemo(() => navSections("settings"), [])
+  const { data: user } = useQuery<{ is_admin?: boolean; permission_level?: number }>({
+    queryKey: ["me"],
+    queryFn: async () => (await api.get("/user/me")).data,
+  })
+  const permissionLevel = Number(user?.permission_level) || (user?.is_admin ? 100 : 10)
+  const sections = useMemo(
+    () =>
+      navSections("settings")
+        .map((section) => ({
+          ...section,
+          items: section.items.filter((item) => Number(item.minimumPermissionLevel ?? 100) <= permissionLevel),
+        }))
+        .filter((section) => section.items.length > 0),
+    [permissionLevel],
+  )
   const fallbackPath = sections[0]?.items[0]?.path || ""
   const [activePath, setActivePath] = useState(
     initialPath && initialPath.startsWith("/settings/") ? initialPath : fallbackPath,
   )
+
+  useEffect(() => {
+    if (initialPath && initialPath.startsWith("/settings/")) {
+      setActivePath(initialPath)
+    } else if (!activePath && fallbackPath) {
+      setActivePath(fallbackPath)
+    }
+  }, [initialPath, fallbackPath])
 
   const currentPage = useMemo(
     () => (activePath ? pageForPath("settings", activePath) : undefined),
@@ -209,7 +214,85 @@ function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
       </div>
     </div>
   )
-}
+})
+
+const MemoTabPortal = memo(function MemoTabPortal({
+  tab,
+  groupId,
+  host,
+  isTabActiveInGroup,
+  isFocusedActive,
+  isPrimaryHome,
+  hasSettings,
+  HomePageComponent,
+}: {
+  tab: EditorTab
+  groupId: string
+  host: HTMLDivElement
+  isTabActiveInGroup: boolean
+  isFocusedActive: boolean
+  isPrimaryHome: boolean
+  hasSettings: boolean
+  HomePageComponent?: React.ComponentType<{
+    tabPath?: string
+    tabId?: string
+    isPrimaryPane?: boolean
+    isActive?: boolean
+    visible?: boolean
+  }>
+}) {
+  if (tab.kind === "home") {
+    if (!HomePageComponent) return null
+    return createPortal(
+      <div className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", !isTabActiveInGroup && "hidden")}>
+        <HomePageComponent
+          tabPath={tab.path}
+          tabId={tab.id}
+          isPrimaryPane={isPrimaryHome}
+          isActive={isFocusedActive}
+          visible={isTabActiveInGroup}
+        />
+      </div>,
+      host,
+      tab.id,
+    )
+  }
+  if (tab.kind === "settings") {
+    if (!hasSettings) return null
+    return createPortal(
+      <div className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", !isTabActiveInGroup && "hidden")}>
+        <EmbeddedSettingsView initialPath={tab.path} />
+      </div>,
+      host,
+      tab.id,
+    )
+  }
+  const cleanPath = tab.path.split("?")[0]
+  const page = pageForPath("chat", cleanPath)
+  const Comp = page?.component as
+    | React.ComponentType<{ tabPath?: string; tabId?: string; groupId?: string; isActive?: boolean }>
+    | undefined
+  if (!Comp) return null
+  const isTabFull = page?.layout === "full"
+  return createPortal(
+    <div
+      className={cn(
+        "h-full min-h-0 w-full flex-1",
+        isTabFull ? "overflow-hidden" : "overflow-y-auto p-4 sm:p-6 lg:p-8",
+        !isTabActiveInGroup && "hidden",
+      )}
+    >
+      <Comp
+        tabPath={tab.path}
+        tabId={tab.id}
+        groupId={groupId}
+        isActive={isFocusedActive}
+      />
+    </div>,
+    host,
+    tab.id,
+  )
+})
 
 function WorkbenchSidebar({
   open,
@@ -542,12 +625,20 @@ function WorkbenchFramework() {
         if (raw) {
           window.localStorage.removeItem(`veloce-detached-tab:${winName}`)
           const parsed = JSON.parse(raw) as EditorTab
-          if (parsed && parsed.id && parsed.path) return parsed
+          if (parsed && parsed.id && parsed.path) {
+            return { ...parsed, resourceKey: parsed.resourceKey || parsed.id }
+          }
         }
       } catch {
         // ignore
       }
-      return { id: winName, kind: "home", path: homePath || "/", title: language === "zh" ? "独立窗口" : "Detached" }
+      return {
+        id: winName,
+        resourceKey: winName,
+        kind: "home",
+        path: homePath || "/",
+        title: language === "zh" ? "独立窗口" : "Detached",
+      }
     }
     const candidates = [window.location.search, location.search]
     const hashQueryIdx = window.location.hash.indexOf("?")
@@ -561,186 +652,237 @@ function WorkbenchFramework() {
           tabKindRaw === "settings" || tabKindRaw === "home" || tabKindRaw === "page" ? tabKindRaw : "page"
         const tabId = params.get("tab_id") || `detached:${tabPath}`
         const tabTitle = params.get("tab_title") || tabPath
-        return { id: tabId, kind: tabKind, path: tabPath, title: tabTitle }
+        return { id: tabId, resourceKey: tabId, kind: tabKind, path: tabPath, title: tabTitle }
       }
     }
     return null
   })
   const isDetachedWindow = Boolean(detachedInitialTab)
 
-  const [editorTabs, setEditorTabs] = useState<EditorTab[]>(() => {
-    if (detachedInitialTab) return [detachedInitialTab]
-    const stored = readStoredTabs()
-    if (stored.length > 0) return stored
-    const initialPath = location.pathname === "/" ? homePath : `${location.pathname}${location.search || ""}`
-    if (initialPath.startsWith("/settings") && hasSettings) {
-      return [{ id: "settings", kind: "settings", path: initialPath, title: language === "zh" ? "设置" : "Settings" }]
-    }
-    if (initialPath) {
-      return [{ id: "home", kind: "home", path: initialPath, title: language === "zh" ? "新建" : "New" }]
-    }
-    return []
-  })
-  const [activeEditorTabID, setActiveEditorTabID] = useState<string>(() => {
-    if (detachedInitialTab) return detachedInitialTab.id
-    const stored = readStoredTabs()
-    if (location.pathname.startsWith("/settings") && hasSettings) return "settings"
-    try {
-      const savedActive = window.sessionStorage.getItem(ACTIVE_TAB_KEY) || ""
-      if (savedActive && stored.some((t) => t.id === savedActive)) return savedActive
-    } catch {
-      // ignore
-    }
-    return stored[0]?.id || "home"
-  })
+  const [layout, dispatchLayout] = useReducer(
+    editorLayoutReducer,
+    undefined,
+    (): WorkbenchEditorLayout => {
+      if (detachedInitialTab) return createInitialLayoutForSingleTab(detachedInitialTab)
+      const stored = readStoredEditorLayout()
+      if (stored) return stored
+      const initialPath = location.pathname === "/" ? homePath : `${location.pathname}${location.search || ""}`
+      if (initialPath.startsWith("/settings") && hasSettings) {
+        return createInitialLayoutForSingleTab({
+          id: "settings",
+          resourceKey: "settings",
+          kind: "settings",
+          path: initialPath,
+          title: language === "zh" ? "设置" : "Settings",
+        })
+      }
+      if (initialPath) {
+        return createInitialLayoutForSingleTab({
+          id: "home",
+          resourceKey: "home",
+          kind: "home",
+          path: initialPath,
+          title: language === "zh" ? "新建" : "New",
+        })
+      }
+      return createEmptyLayout()
+    },
+  )
 
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+
+  const groups = useMemo(() => listGroups(layout.root), [layout.root])
+  const allTabEntries = useMemo(() => listAllTabs(layout.root), [layout.root])
+  const activeGroup = useMemo(
+    () => findGroup(layout.root, layout.activeGroupId) || groups[0],
+    [layout.root, layout.activeGroupId, groups],
+  )
+  const activeTab = useMemo(
+    () => activeGroup?.tabs.find((tab) => tab.id === activeGroup.activeTabId) || activeGroup?.tabs[0],
+    [activeGroup],
+  )
+  const activeTabPath = activeTab ? activeTab.path.split("?")[0] : ""
+  const isSettingsTabActive = activeTab?.kind === "settings" && hasSettings
+
+  // Debounce persisting editor layout tree in localStorage (main window only)
   useEffect(() => {
     if (isDetachedWindow) return
-    try {
-      window.sessionStorage.setItem(ACTIVE_TAB_KEY, activeEditorTabID)
-    } catch {
-      // ignore
-    }
-  }, [activeEditorTabID, isDetachedWindow])
+    const timer = window.setTimeout(() => writeStoredEditorLayout(layout), 250)
+    return () => window.clearTimeout(timer)
+  }, [layout, isDetachedWindow])
 
-  // On initial mount, sync restored session tab into Chat so refresh stays on the exact session
+  // Close detached window automatically when all its tabs are removed
   useEffect(() => {
-    const initial = editorTabs.find((t) => t.id === activeEditorTabID)
-    if (!initial || !homePath || initial.kind === "settings") return
-    const cleanPath = initial.path.split("?")[0]
-    if (cleanPath.startsWith(`${homePath}/session/`)) {
-      const sid = decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
-      if (sid) {
-        window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
-      }
+    if (isDetachedWindow && allTabEntries.length === 0) {
+      const timer = window.setTimeout(() => window.close(), 30)
+      return () => window.clearTimeout(timer)
     }
-  }, [])
+  }, [isDetachedWindow, allTabEntries.length])
 
-  useEffect(() => {
-    if (isDetachedWindow) return
-    try {
-      window.sessionStorage.setItem(EDITOR_TABS_KEY, JSON.stringify(editorTabs))
-    } catch {
-      // ignore
+  // Designate exactly one mounted Chat pane as primary owner of global workbench chrome
+  // (left sessions sidebar, topbar actions, bottom panel, right sidebar).
+  const homeTabEntries = useMemo(
+    () => allTabEntries.filter((entry) => entry.tab.kind === "home"),
+    [allTabEntries],
+  )
+  const primaryHomeTabId = useMemo(() => {
+    if (activeTab?.kind === "home") return activeTab.id
+    for (const grp of groups) {
+      const t = grp.tabs.find((tab) => tab.id === grp.activeTabId)
+      if (t?.kind === "home") return t.id
     }
-  }, [editorTabs, isDetachedWindow])
+    return homeTabEntries[0]?.tab.id ?? ""
+  }, [activeTab, groups, homeTabEntries])
 
-  const openEditorTab = (path: string, title?: string) => {
-    const cleanPath = path.split("?")[0]
-    const isHomePath = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
-    const isNewSession = isHomePath && path.includes("new_session=1")
-    const tabId = isNewSession
-      ? `home:new:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`
-      : cleanPath.startsWith(`${homePath}/session/`)
-        ? `chat:${cleanPath}`
-        : cleanPath === homePath
-          ? "home"
-          : `page:${path}`
-    setEditorTabs((prev) => {
-      const existing = prev.find((tab) => tab.id === tabId)
-      if (existing) {
-        return title && existing.title !== title
-          ? prev.map((tab) => (tab.id === tabId ? { ...tab, title, path } : tab))
-          : prev
-      }
+  const openEditorTab = useCallback(
+    (path: string, title?: string, extra?: Partial<OpenTabOptions>) => {
+      const cleanPath = path.split("?")[0]
       const item = navItemForPath("chat", cleanPath)
-      const fallbackTitle = title || (item ? navItemLabel(item, t) : language === "zh" ? "标签页" : "Tab")
-      return [...prev, { id: tabId, kind: isHomePath ? "home" : "page", path, title: fallbackTitle }]
-    })
-    setActiveEditorTabID(tabId)
-    if (isHomePath && homePath) {
-      const sid = cleanPath.startsWith(`${homePath}/session/`)
-        ? decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
-        : ""
-      window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
-    }
-  }
+      const fallbackTitle = title || (item ? navItemLabel(item, t) : language === "zh" ? "新建" : "New")
+      dispatchLayout({
+        type: "OPEN_TAB",
+        options: {
+          ...extra,
+          path,
+          title: title || undefined,
+          defaultTitle: fallbackTitle,
+          homePath,
+          hasSettings,
+        },
+      })
+    },
+    [homePath, hasSettings, language, t],
+  )
 
+  const openSettingsTab = useCallback(
+    (path?: unknown, extra?: Partial<OpenTabOptions>) => {
+      if (!hasSettings) return
+      const safePath = typeof path === "string" && path.startsWith("/settings") ? path : "/settings"
+      dispatchLayout({
+        type: "OPEN_TAB",
+        options: {
+          ...extra,
+          kind: "settings",
+          path: safePath,
+          title: language === "zh" ? "设置" : "Settings",
+          homePath,
+          hasSettings,
+        },
+      })
+    },
+    [hasSettings, homePath, language],
+  )
+
+  // Listen for cross-plugin tab open / title / dirty events
   useEffect(() => {
     const onFrameworkOpenTab = (event: Event) => {
-      const detail = (event as CustomEvent<{ path?: string; title?: string; sessionId?: string }>).detail
+      const detail = (
+        event as CustomEvent<{
+          path?: string
+          title?: string
+          sessionId?: string
+          targetGroup?: "active" | "beside" | string
+          splitDirection?: "right" | "down" | "left" | "up"
+          preview?: boolean
+          pinned?: boolean
+          forceNew?: boolean
+        }>
+      ).detail
       if (!detail?.path) return
-      const path = detail.path
-      const cleanPath = path.split("?")[0]
-      const isHomePath = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
-      const tabId = cleanPath.startsWith(`${homePath}/session/`)
-        ? `chat:${cleanPath}`
-        : cleanPath === homePath
-          ? "home"
-          : `page:${path}`
-      setEditorTabs((prev) => {
-        const existing = prev.find((tab) => tab.id === tabId)
-        if (existing) return existing.path === path ? prev : prev.map((tab) => (tab.id === tabId ? { ...tab, path } : tab))
-        const title = detail.title || (detail.sessionId ? `${language === "zh" ? "对话" : "Chat"} ${detail.sessionId.slice(0, 6)}` : language === "zh" ? "新建" : "New")
-        return [...prev, { id: tabId, kind: isHomePath ? "home" : "page", path, title }]
+      const fallbackTitle =
+        detail.title ||
+        (detail.sessionId
+          ? `${language === "zh" ? "对话" : "Chat"} ${detail.sessionId.slice(0, 6)}`
+          : language === "zh"
+            ? "新建"
+            : "New")
+      dispatchLayout({
+        type: "OPEN_TAB",
+        options: {
+          path: detail.path,
+          title: detail.title,
+          defaultTitle: fallbackTitle,
+          targetGroup: detail.targetGroup,
+          splitDirection: detail.splitDirection,
+          preview: detail.preview,
+          pinned: detail.pinned,
+          forceNew: detail.forceNew,
+          homePath,
+          hasSettings,
+        },
       })
-      setActiveEditorTabID(tabId)
     }
     const onUpdateTabTitle = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string; title?: string }>).detail
+      const detail = (event as CustomEvent<{ tabId?: string; sessionId?: string; title?: string }>).detail
       const title = detail?.title?.trim()
-      if (!detail?.sessionId || !title || !homePath) return
-      const targetId = `chat:${homePath}/session/${encodeURIComponent(detail.sessionId)}`
-      setEditorTabs((prev) => {
-        let changed = false
-        const next = prev.map((tab) => {
-          if (tab.id === targetId && tab.title !== title) {
-            changed = true
-            return { ...tab, title }
-          }
-          return tab
-        })
-        return changed ? next : prev
+      if (!title) return
+      dispatchLayout({
+        type: "UPDATE_TAB_TITLE",
+        match: { tabId: detail?.tabId, sessionId: detail?.sessionId, homePath },
+        title,
       })
+    }
+    const onTabDirty = (event: Event) => {
+      const detail = (event as CustomEvent<{ tabId?: string; dirty?: boolean }>).detail
+      if (!detail?.tabId) return
+      dispatchLayout({
+        type: "SET_TAB_DIRTY",
+        tabId: detail.tabId,
+        dirty: Boolean(detail.dirty),
+      })
+    }
+    const onUpdateTabPath = (event: Event) => {
+      const detail = (event as CustomEvent<{ tabId?: string; path?: string; sessionId?: string }>).detail
+      if (!detail?.tabId || !detail?.path) return
+      const cleanPath = detail.path.split("?")[0]
+      const resourceKey =
+        detail.sessionId && homePath
+          ? `chat:${homePath}/session/${encodeURIComponent(detail.sessionId)}`
+          : cleanPath.startsWith(`${homePath}/session/`)
+            ? `chat:${cleanPath}`
+            : undefined
+      dispatchLayout({
+        type: "UPDATE_TAB_PATH",
+        tabId: detail.tabId,
+        path: detail.path,
+        resourceKey,
+      })
+    }
+    const onCloseTabEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ tabId?: string }>).detail
+      if (!detail?.tabId) return
+      dispatchLayout({ type: "CLOSE_TAB_BY_ID", tabId: detail.tabId, recordHistory: false })
     }
     window.addEventListener("veloce:framework-open-tab", onFrameworkOpenTab)
     window.addEventListener("veloce:framework-update-tab-title", onUpdateTabTitle)
+    window.addEventListener("veloce:framework-tab-dirty", onTabDirty)
+    window.addEventListener("veloce:framework-update-tab-path", onUpdateTabPath)
+    window.addEventListener("veloce:framework-close-tab", onCloseTabEvent)
     return () => {
       window.removeEventListener("veloce:framework-open-tab", onFrameworkOpenTab)
       window.removeEventListener("veloce:framework-update-tab-title", onUpdateTabTitle)
+      window.removeEventListener("veloce:framework-tab-dirty", onTabDirty)
+      window.removeEventListener("veloce:framework-update-tab-path", onUpdateTabPath)
+      window.removeEventListener("veloce:framework-close-tab", onCloseTabEvent)
     }
-  }, [homePath, language])
-
-  const openSettingsTab = () => {
-    if (!hasSettings) return
-    const title = language === "zh" ? "设置" : "Settings"
-    setEditorTabs((prev) => (prev.some((tab) => tab.id === "settings") ? prev : [...prev, { id: "settings", kind: "settings", path: "/settings", title }]))
-    setActiveEditorTabID("settings")
-  }
-
-  const selectEditorTab = (tab: EditorTab) => {
-    setActiveEditorTabID(tab.id)
-    if (homePath && tab.kind !== "settings") {
-      const cleanPath = tab.path.split("?")[0]
-      if (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`)) {
-        const sid = cleanPath.startsWith(`${homePath}/session/`)
-          ? decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
-          : ""
-        window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
-      }
-    }
-  }
+  }, [homePath, hasSettings, language])
 
   const windowIdRef = useRef(`win_${Math.random().toString(36).slice(2)}_${Date.now()}`)
-  const tabBarRef = useRef<HTMLDivElement | null>(null)
-  const draggedTabRef = useRef<EditorTab | null>(null)
-  const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
-  const [dockDropHighlight, setDockDropHighlight] = useState(false)
+  const activeDragRef = useRef<DraggedTabPayload | null>(null)
+  const groupHostsRef = useRef(new Map<string, HTMLDivElement>())
+  const [, setHostVersion] = useState(0)
 
-  const removeTabLocal = (tabId: string) => {
-    setEditorTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === tabId)
-      const next = prev.filter((t) => t.id !== tabId)
-      if (activeEditorTabID === tabId) {
-        const fallback = next[idx] ?? next[idx - 1]
-        setActiveEditorTabID(fallback?.id || "")
-      }
-      if (isDetachedWindow && next.length === 0) {
-        window.setTimeout(() => window.close(), 30)
-      }
-      return next
-    })
-  }
+  const registerGroupHost = useCallback((groupId: string, element: HTMLDivElement | null) => {
+    const current = groupHostsRef.current.get(groupId) ?? null
+    if (current === element) return
+    if (element) {
+      groupHostsRef.current.set(groupId, element)
+    } else {
+      groupHostsRef.current.delete(groupId)
+    }
+    setHostVersion((v) => v + 1)
+  }, [])
 
   const buildDetachedTabURL = (tab: EditorTab) => {
     const params = new URLSearchParams({
@@ -756,25 +898,28 @@ function WorkbenchFramework() {
     return `${window.location.origin}/?${params.toString()}`
   }
 
-  const detachTabToWindow = (tab: EditorTab, screenX?: number, screenY?: number) => {
-    const width = 960
-    const height = 680
-    const left = Math.max(0, Math.round((screenX ?? window.screenX + 120) - width / 2))
-    const top = Math.max(0, Math.round((screenY ?? window.screenY + 80) - 24))
-    const winName = `veloce_detached_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-    try {
-      window.localStorage.setItem(`veloce-detached-tab:${winName}`, JSON.stringify(tab))
-    } catch {
-      // ignore
-    }
-    const features = `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes`
-    const popup = window.open(buildDetachedTabURL(tab), winName, features)
-    if (popup) {
-      removeTabLocal(tab.id)
-    }
-  }
+  const detachTabToWindow = useCallback(
+    (tab: EditorTab, screenX?: number, screenY?: number) => {
+      const width = 960
+      const height = 680
+      const left = Math.max(0, Math.round((screenX ?? window.screenX + 120) - width / 2))
+      const top = Math.max(0, Math.round((screenY ?? window.screenY + 80) - 24))
+      const winName = `veloce_detached_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+      try {
+        window.localStorage.setItem(`veloce-detached-tab:${winName}`, JSON.stringify(tab))
+      } catch {
+        // ignore
+      }
+      const features = `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes`
+      const popup = window.open(buildDetachedTabURL(tab), winName, features)
+      if (popup) {
+        dispatchLayout({ type: "CLOSE_TAB_BY_ID", tabId: tab.id, recordHistory: false })
+      }
+    },
+    [isDesktop],
+  )
 
-  const dockTabToMain = (tab: EditorTab) => {
+  const dockTabToMain = useCallback((tab: EditorTab) => {
     if (typeof BroadcastChannel === "undefined") return
     const ch = new BroadcastChannel(TAB_CHANNEL_NAME)
     ch.postMessage({
@@ -783,8 +928,97 @@ function WorkbenchFramework() {
       tab,
     })
     ch.close()
-    removeTabLocal(tab.id)
-  }
+    dispatchLayout({ type: "CLOSE_TAB_BY_ID", tabId: tab.id, recordHistory: false })
+  }, [])
+
+  const handleDockTabDrop = useCallback(
+    (payload: DraggedDockPayload, targetGroupId: string, targetIndex?: number, dropZone?: DropZone) => {
+      const dockTab = payload.tab
+      // If this docked tab was originally an embedded editor/settings tab, restore it natively
+      if (dockTab?.type === "editor-embed" && typeof dockTab.state?.path === "string" && dockTab.state.path) {
+        const restoredPath = dockTab.state.path
+        const restoredKind =
+          dockTab.state.kind === "home" || dockTab.state.kind === "settings" || dockTab.state.kind === "page"
+            ? dockTab.state.kind
+            : "page"
+        const restoredResourceKey =
+          typeof dockTab.state.resourceKey === "string" && dockTab.state.resourceKey
+            ? dockTab.state.resourceKey
+            : `${restoredKind}:${restoredPath}`
+        dispatchLayout({
+          type: "DROP_EXTERNAL_TAB",
+          tab: {
+            id: `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            resourceKey: restoredResourceKey,
+            kind: restoredKind,
+            path: restoredPath,
+            title: dockTab.label || restoredPath,
+          },
+          targetGroupId,
+          targetIndex,
+          dropZone,
+        })
+        window.dispatchEvent(new CustomEvent("veloce:dock-close-tab", { detail: { id: payload.id } }))
+        return
+      }
+
+      const dockType = dockTab?.type || "panel"
+      const dockTitle = dockTab?.label || dockType
+      const dockPath = `/chat/dock-panel?dock_id=${encodeURIComponent(payload.id)}&type=${encodeURIComponent(dockType)}`
+      window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", { detail: { id: payload.id, target: "editor" } }))
+      dispatchLayout({
+        type: "DROP_EXTERNAL_TAB",
+        tab: {
+          id: `dock:${payload.id}`,
+          resourceKey: `page:${dockPath}`,
+          kind: "page",
+          path: dockPath,
+          title: dockTitle,
+        },
+        targetGroupId,
+        targetIndex,
+        dropZone,
+      })
+    },
+    [],
+  )
+
+  const handleCloseTabInGroup = useCallback((groupId: string, tabId: string) => {
+    const group = findGroup(layoutRef.current.root, groupId)
+    const tab = group?.tabs.find((t) => t.id === tabId)
+    if (tab) {
+      const [cleanPath, query] = tab.path.split("?")
+      if (cleanPath === "/chat/dock-panel" && query) {
+        const dockId = new URLSearchParams(query).get("dock_id")
+        if (dockId) {
+          window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", { detail: { id: dockId, target: "right" } }))
+        }
+      }
+    }
+    dispatchLayout({ type: "CLOSE_TAB", groupId, tabId })
+  }, [])
+
+  const handleExternalTabDrop = useCallback(
+    (payload: DraggedTabPayload, targetGroupId: string, targetIndex?: number, dropZone?: DropZone) => {
+      dispatchLayout({
+        type: "DROP_EXTERNAL_TAB",
+        tab: payload.tab,
+        targetGroupId,
+        targetIndex,
+        dropZone,
+      })
+      if (typeof BroadcastChannel !== "undefined") {
+        const ch = new BroadcastChannel(TAB_CHANNEL_NAME)
+        ch.postMessage({
+          type: "tab-transferred",
+          sourceWindowId: payload.sourceWindowId,
+          tabId: payload.tab.id,
+        })
+        ch.close()
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return
@@ -796,10 +1030,14 @@ function WorkbenchFramework() {
         | undefined
       if (!msg) return
       if (msg.type === "tab-transferred" && msg.sourceWindowId === windowIdRef.current) {
-        removeTabLocal(msg.tabId)
+        dispatchLayout({ type: "CLOSE_TAB_BY_ID", tabId: msg.tabId, recordHistory: false })
       } else if (msg.type === "dock-tab-to-main" && !isDetachedWindow && msg.tab) {
-        setEditorTabs((prev) => (prev.some((t) => t.id === msg.tab.id) ? prev : [...prev, msg.tab]))
-        setActiveEditorTabID(msg.tab.id)
+        dispatchLayout({
+          type: "DROP_EXTERNAL_TAB",
+          tab: msg.tab,
+          targetGroupId: layoutRef.current.activeGroupId || undefined,
+          dropZone: "center",
+        })
         try {
           window.focus()
         } catch {
@@ -808,80 +1046,7 @@ function WorkbenchFramework() {
       }
     }
     return () => channel.close()
-  }, [isDetachedWindow, activeEditorTabID])
-
-  const handleTabDragStart = (event: React.DragEvent, tab: EditorTab) => {
-    draggedTabRef.current = tab
-    setDraggingTabId(tab.id)
-    event.dataTransfer.effectAllowed = "move"
-    event.dataTransfer.setData(
-      TAB_DND_MIME,
-      JSON.stringify({ sourceWindowId: windowIdRef.current, tab }),
-    )
-    event.dataTransfer.setData("text/plain", tab.title)
-  }
-
-  const handleTabDragOver = (event: React.DragEvent, targetTabId?: string) => {
-    if (!event.dataTransfer.types.includes(TAB_DND_MIME)) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = "move"
-    setDockDropHighlight(true)
-    const dragged = draggedTabRef.current
-    if (dragged && targetTabId && dragged.id !== targetTabId) {
-      setEditorTabs((prev) => {
-        const fromIdx = prev.findIndex((t) => t.id === dragged.id)
-        const toIdx = prev.findIndex((t) => t.id === targetTabId)
-        if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev
-        const next = [...prev]
-        const [moved] = next.splice(fromIdx, 1)
-        next.splice(toIdx, 0, moved)
-        return next
-      })
-    }
-  }
-
-  const handleTabBarDrop = (event: React.DragEvent) => {
-    setDockDropHighlight(false)
-    const raw = event.dataTransfer.getData(TAB_DND_MIME)
-    if (!raw) return
-    event.preventDefault()
-    try {
-      const payload = JSON.parse(raw) as { sourceWindowId: string; tab: EditorTab }
-      if (!payload?.tab || payload.sourceWindowId === windowIdRef.current) return
-      setEditorTabs((prev) => (prev.some((t) => t.id === payload.tab.id) ? prev : [...prev, payload.tab]))
-      setActiveEditorTabID(payload.tab.id)
-      if (typeof BroadcastChannel !== "undefined") {
-        const ch = new BroadcastChannel(TAB_CHANNEL_NAME)
-        ch.postMessage({
-          type: "tab-transferred",
-          sourceWindowId: payload.sourceWindowId,
-          tabId: payload.tab.id,
-        })
-        ch.close()
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  const handleTabDragEnd = (event: React.DragEvent, tab: EditorTab) => {
-    draggedTabRef.current = null
-    setDraggingTabId(null)
-    setDockDropHighlight(false)
-    if (event.dataTransfer.dropEffect !== "none") return
-    const barRect = tabBarRef.current?.getBoundingClientRect()
-    const outsideBar =
-      !barRect ||
-      event.clientY > barRect.bottom + 36 ||
-      event.clientY < barRect.top - 36 ||
-      event.clientX < 0 ||
-      event.clientY < 0 ||
-      event.clientX > window.innerWidth ||
-      event.clientY > window.innerHeight
-    if (outsideBar) {
-      detachTabToWindow(tab, event.screenX, event.screenY)
-    }
-  }
+  }, [isDetachedWindow])
 
   const runDesktopWindowControl = (action: "minimize" | "toggle-maximize" | "close") => {
     const bridge = (window as unknown as {
@@ -889,40 +1054,6 @@ function WorkbenchFramework() {
     }).veloceDesktop
     void bridge?.windowControl?.(action)
   }
-
-  const closeEditorTab = (tabId: string) => {
-    setEditorTabs((prev) => {
-      const idx = prev.findIndex((tab) => tab.id === tabId)
-      const next = prev.filter((tab) => tab.id !== tabId)
-      if (activeEditorTabID === tabId) {
-        const fallback = next[idx] ?? next[idx - 1]
-        if (fallback) {
-          setActiveEditorTabID(fallback.id)
-          if (homePath && fallback.kind !== "settings") {
-            const cleanPath = fallback.path.split("?")[0]
-            if (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`)) {
-              const sid = cleanPath.startsWith(`${homePath}/session/`)
-                ? decodeURIComponent(cleanPath.slice(`${homePath}/session/`.length).split("/")[0] || "")
-                : ""
-              window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
-            }
-          }
-        } else {
-          setActiveEditorTabID("")
-        }
-      }
-      return next
-    })
-  }
-
-  const activeTab = editorTabs.find((tab) => tab.id === activeEditorTabID) || editorTabs[0]
-  const activeTabPath = activeTab ? activeTab.path.split("?")[0] : ""
-  const isSettingsTabActive = activeTab?.kind === "settings" && hasSettings
-  const isHomeTabActive =
-    Boolean(activeTab) &&
-    !isSettingsTabActive &&
-    Boolean(homePath) &&
-    (activeTabPath === homePath || activeTabPath.startsWith(`${homePath}/session/`))
 
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [layoutPrefs, setLayoutPrefs] = useState<WorkbenchLayoutPrefs>(readLayoutPrefs)
@@ -961,7 +1092,33 @@ function WorkbenchFramework() {
         openSettingsTab()
       } else if (mod && !event.altKey && !event.shiftKey && key === "n" && homePath) {
         event.preventDefault()
-        openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新对话" : "New Chat")
+        openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")
+      } else if (mod && !event.altKey && !event.shiftKey && key === "\\") {
+        const curGroup = findGroup(layoutRef.current.root, layoutRef.current.activeGroupId)
+        if (curGroup) {
+          event.preventDefault()
+          dispatchLayout({ type: "SPLIT_GROUP", groupId: curGroup.id, direction: "right" })
+        }
+      } else if (mod && !event.altKey && !event.shiftKey && key === "w") {
+        const curGroup = findGroup(layoutRef.current.root, layoutRef.current.activeGroupId)
+        if (curGroup?.activeTabId) {
+          event.preventDefault()
+          dispatchLayout({ type: "CLOSE_TAB", groupId: curGroup.id, tabId: curGroup.activeTabId })
+        }
+      } else if (mod && !event.altKey && event.shiftKey && key === "t") {
+        if (layoutRef.current.recentlyClosed.length > 0) {
+          event.preventDefault()
+          dispatchLayout({ type: "REOPEN_CLOSED_TAB" })
+        }
+      } else if (mod && !event.altKey && !event.shiftKey && key >= "1" && key <= "9") {
+        const idx = Number(key) - 1
+        if (idx < listGroups(layoutRef.current.root).length) {
+          event.preventDefault()
+          dispatchLayout({ type: "FOCUS_GROUP_INDEX", index: idx })
+        }
+      } else if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
+        event.preventDefault()
+        dispatchLayout({ type: "CYCLE_MRU", reverse: event.shiftKey })
       }
     }
     const onToggleLeft = () => setSidebarOpen((v) => !v)
@@ -977,7 +1134,7 @@ function WorkbenchFramework() {
       window.removeEventListener("veloce:framework-open-search", onOpenSearch)
       window.removeEventListener("veloce:framework-open-settings", onOpenSettingsEvent)
     }
-  }, [])
+  }, [language, activeTabPath, homePath, openEditorTab, openSettingsTab])
 
   const filteredCommands = useMemo(() => {
     const resolve = (v: string | ((lang: string) => string) | undefined) =>
@@ -1010,13 +1167,76 @@ function WorkbenchFramework() {
   }, [commandTerm, language, activeTabPath, t])
 
   const homePage = useMemo(() => (homePath ? pageForPath("chat", homePath) : undefined), [homePath])
-  const HomePageComponent = homePage?.component
-  const activePage = useMemo(() => {
-    if (isSettingsTabActive || isHomeTabActive || !activeTabPath) return undefined
-    return pageForPath("chat", activeTabPath)
-  }, [isSettingsTabActive, isHomeTabActive, activeTabPath])
-  const ActivePageComponent = activePage?.component
-  const fullHeight = isSettingsTabActive || isHomeTabActive || activePage?.layout === "full"
+  const HomePageComponent = homePage?.component as
+    | React.ComponentType<{ tabPath?: string; tabId?: string; isPrimaryPane?: boolean; isActive?: boolean; visible?: boolean }>
+    | undefined
+
+  // Track which tab IDs have ever been visible so restored background tabs stay lazy until clicked
+  const mountedTabIdsRef = useRef(new Set<string>())
+  for (const grp of groups) {
+    if (grp.activeTabId) mountedTabIdsRef.current.add(grp.activeTabId)
+  }
+  if (primaryHomeTabId) mountedTabIdsRef.current.add(primaryHomeTabId)
+
+  // Stable callbacks so React.memo(EditorGroupView) skips unchanged groups on render
+  const handleResizeBranch = useCallback(
+    (branchId: string, sizes: number[]) => dispatchLayout({ type: "RESIZE_BRANCH", branchId, sizes }),
+    [],
+  )
+  const handleEqualizeBranch = useCallback(
+    (branchId: string) => dispatchLayout({ type: "EQUALIZE_BRANCH", branchId }),
+    [],
+  )
+  const handleFocusGroup = useCallback((groupId: string) => dispatchLayout({ type: "FOCUS_GROUP", groupId }), [])
+  const handleSelectTab = useCallback(
+    (groupId: string, tabId: string) => dispatchLayout({ type: "SELECT_TAB", groupId, tabId }),
+    [],
+  )
+  const handlePromotePreview = useCallback(
+    (groupId: string, tabId: string) => dispatchLayout({ type: "PROMOTE_PREVIEW_TAB", groupId, tabId }),
+    [],
+  )
+  const handleCloseOtherTabs = useCallback(
+    (groupId: string, tabId: string) => dispatchLayout({ type: "CLOSE_OTHER_TABS", groupId, tabId }),
+    [],
+  )
+  const handleCloseTabsToRight = useCallback(
+    (groupId: string, tabId: string) => dispatchLayout({ type: "CLOSE_TABS_TO_RIGHT", groupId, tabId }),
+    [],
+  )
+  const handleCloseAllInGroup = useCallback(
+    (groupId: string) => dispatchLayout({ type: "CLOSE_ALL_IN_GROUP", groupId }),
+    [],
+  )
+  const handleTogglePinTab = useCallback(
+    (groupId: string, tabId: string) => dispatchLayout({ type: "TOGGLE_PIN_TAB", groupId, tabId }),
+    [],
+  )
+  const handleSplitGroup = useCallback(
+    (groupId: string, direction: "right" | "down" | "left" | "up", tabId?: string, move?: boolean) =>
+      dispatchLayout({ type: "SPLIT_GROUP", groupId, direction, tabId, move }),
+    [],
+  )
+  const handleToggleLockGroup = useCallback(
+    (groupId: string) => dispatchLayout({ type: "TOGGLE_LOCK_GROUP", groupId }),
+    [],
+  )
+  const handleToggleMaximizeGroup = useCallback(
+    (groupId: string) => dispatchLayout({ type: "TOGGLE_MAXIMIZE_GROUP", groupId }),
+    [],
+  )
+  const handleNewTabInGroup = useCallback(
+    (groupId: string) =>
+      openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New", {
+        targetGroup: groupId,
+      }),
+    [homePath, language, openEditorTab],
+  )
+  const handleMoveTab = useCallback(
+    (sourceGroupId: string, tabId: string, targetGroupId: string, targetIndex?: number, dropZone?: DropZone) =>
+      dispatchLayout({ type: "MOVE_TAB", sourceGroupId, tabId, targetGroupId, targetIndex, dropZone }),
+    [],
+  )
 
   return (
     <div className={cn("flex flex-col overflow-hidden", isDesktop ? "desktop-acrylic-window" : "bg-background", viewportHeightClass)}>
@@ -1104,230 +1324,229 @@ function WorkbenchFramework() {
         />
         )}
 
-        <div data-slot="sidebar-inset" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {/* VS Code Editor Tab Bar */}
-          <div
-            ref={tabBarRef}
-            onDragOver={(e) => handleTabDragOver(e)}
-            onDragLeave={() => setDockDropHighlight(false)}
-            onDrop={handleTabBarDrop}
-            className={cn(
-              "flex h-9 shrink-0 items-center border-b border-border bg-sidebar/60 select-none transition-colors",
-              isDetachedWindow && isDesktop && "[-webkit-app-region:drag]",
-              dockDropHighlight && "bg-primary/15 ring-1 ring-inset ring-primary/50",
-            )}
-            role="tablist"
-          >
-            <div className={cn("flex h-full min-w-0 flex-1 items-center overflow-x-auto", isDetachedWindow && isDesktop && "[-webkit-app-region:no-drag]")}>
-            {editorTabs.map((tab) => {
-              const isActive = activeEditorTabID === tab.id
-              const isBeingDragged = draggingTabId === tab.id
-              return (
-                <div
-                  key={tab.id}
-                  data-tab-id={tab.id}
-                  draggable
-                  onDragStart={(e) => handleTabDragStart(e, tab)}
-                  onDragOver={(e) => handleTabDragOver(e, tab.id)}
-                  onDragEnd={(e) => handleTabDragEnd(e, tab)}
-                  className={cn(
-                    "group relative flex h-9 shrink-0 cursor-grab items-center gap-1.5 border-r border-border/60 pl-3 pr-2 text-xs transition-colors active:cursor-grabbing",
-                    isActive
-                      ? "bg-background font-medium text-foreground before:absolute before:inset-x-0 before:top-0 before:h-[2px] before:bg-primary"
-                      : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                    isBeingDragged && "opacity-40",
-                  )}
-                >
-                  <button type="button" role="tab" aria-selected={isActive} onClick={() => selectEditorTab(tab)} className="max-w-[160px] truncate">
-                    {tab.title}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={language === "zh" ? "关闭标签页" : "Close tab"}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      if (isDetachedWindow) {
-                        removeTabLocal(tab.id)
-                      } else {
-                        closeEditorTab(tab.id)
-                      }
-                    }}
-                    className={cn("rounded p-0.5 transition-opacity hover:bg-muted", isActive ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-75 hover:!opacity-100")}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              )
-            })}
-            {!isDetachedWindow && homePath && (
-              <button
-                type="button"
-                onClick={() => openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")}
-                title={language === "zh" ? "新建标签" : "New tab"}
-                aria-label={language === "zh" ? "新建标签" : "New tab"}
-                className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-              >
-                <Plus size={14} />
-              </button>
-            )}
-            </div>
-            {isDetachedWindow && (
-              <div className={cn("flex h-full shrink-0 items-center", isDesktop && "[-webkit-app-region:no-drag]")}>
-                {activeTab && (
-                  <button
-                    type="button"
-                    onClick={() => dockTabToMain(activeTab)}
-                    title={language === "zh" ? "停靠回主窗口" : "Dock back to main window"}
-                    aria-label={language === "zh" ? "停靠回主窗口" : "Dock back to main window"}
-                    className="flex h-7 items-center gap-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  >
-                    <PanelTop size={13} />
-                    <span className="hidden sm:inline">{language === "zh" ? "回到主窗口" : "Dock"}</span>
-                  </button>
-                )}
-                {isDesktop && (
-                  <div className="ml-1 flex h-full items-stretch border-l border-border/60">
-                    <button
-                      type="button"
-                      onClick={() => runDesktopWindowControl("minimize")}
-                      aria-label={language === "zh" ? "最小化" : "Minimize"}
-                      className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <span className="h-[1px] w-3 bg-current" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => runDesktopWindowControl("toggle-maximize")}
-                      aria-label={language === "zh" ? "最大化" : "Maximize"}
-                      className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <Maximize size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => runDesktopWindowControl("close")}
-                      aria-label={language === "zh" ? "关闭" : "Close"}
-                      className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Main Editor Content: keep every open tab mounted (hidden when inactive) so state is preserved */}
-          <main className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", fullHeight ? "overflow-hidden bg-background" : "overflow-y-auto bg-muted/20")}>
-            {HomePageComponent && (
-              <div className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", (!isHomeTabActive || isSettingsTabActive) && "hidden")}>
-                <HomePageComponent />
-              </div>
-            )}
-            {editorTabs.map((tab) => {
-              const isTabActive = activeTab?.id === tab.id
-              if (tab.kind === "settings") {
-                if (!hasSettings) return null
+        <div data-slot="sidebar-inset" className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          {layout.root ? (
+            <SplitContainer
+              root={layout.root}
+              maximizedGroupId={layout.maximizedGroupId}
+              onResizeBranch={handleResizeBranch}
+              onEqualizeBranch={handleEqualizeBranch}
+              renderGroup={(group) => {
+                const groupActiveTab = group.tabs.find((t) => t.id === group.activeTabId) || group.tabs[0]
                 return (
-                  <div key={tab.id} className={cn("h-full min-h-0 w-full flex-1 overflow-hidden", !isTabActive && "hidden")}>
-                    <EmbeddedSettingsView initialPath={tab.path} />
-                  </div>
+                  <EditorGroupView
+                    group={group}
+                    isActiveGroup={group.id === (activeGroup?.id ?? "")}
+                    groupCount={groups.length}
+                    isMaximized={layout.maximizedGroupId === group.id}
+                    isDetachedWindow={isDetachedWindow}
+                    isDesktop={isDesktop}
+                    language={language}
+                    homePath={homePath}
+                    windowId={windowIdRef.current}
+                    activeDragRef={activeDragRef}
+                    onFocusGroup={handleFocusGroup}
+                    onSelectTab={handleSelectTab}
+                    onPromotePreview={handlePromotePreview}
+                    onCloseTab={handleCloseTabInGroup}
+                    onCloseOtherTabs={handleCloseOtherTabs}
+                    onCloseTabsToRight={handleCloseTabsToRight}
+                    onCloseAllInGroup={handleCloseAllInGroup}
+                    onTogglePinTab={handleTogglePinTab}
+                    onSplitGroup={handleSplitGroup}
+                    onToggleLockGroup={handleToggleLockGroup}
+                    onToggleMaximizeGroup={handleToggleMaximizeGroup}
+                    onNewTabInGroup={handleNewTabInGroup}
+                    onDetachTab={detachTabToWindow}
+                    onMoveTab={handleMoveTab}
+                    onExternalTabDrop={handleExternalTabDrop}
+                    onDockTabDrop={handleDockTabDrop}
+                    registerHost={registerGroupHost}
+                    detachedActions={
+                      isDetachedWindow ? (
+                        <div className={cn("flex h-full shrink-0 items-center", isDesktop && "[-webkit-app-region:no-drag]")}>
+                          {groupActiveTab && (
+                            <button
+                              type="button"
+                              onClick={() => dockTabToMain(groupActiveTab)}
+                              title={language === "zh" ? "停靠回主窗口" : "Dock back to main window"}
+                              aria-label={language === "zh" ? "停靠回主窗口" : "Dock back to main window"}
+                              className="flex h-7 items-center gap-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            >
+                              <PanelTop size={13} />
+                              <span className="hidden sm:inline">{language === "zh" ? "回到主窗口" : "Dock"}</span>
+                            </button>
+                          )}
+                          {isDesktop && (
+                            <div className="ml-1 flex h-full items-stretch border-l border-border/60">
+                              <button
+                                type="button"
+                                onClick={() => runDesktopWindowControl("minimize")}
+                                aria-label={language === "zh" ? "最小化" : "Minimize"}
+                                className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                              >
+                                <span className="h-[1px] w-3 bg-current" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => runDesktopWindowControl("toggle-maximize")}
+                                aria-label={language === "zh" ? "最大化" : "Maximize"}
+                                className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                              >
+                                <Maximize size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => runDesktopWindowControl("close")}
+                                aria-label={language === "zh" ? "关闭" : "Close"}
+                                className="flex h-full w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : undefined
+                    }
+                  />
                 )
-              }
-              const cleanPath = tab.path.split("?")[0]
-              const isTabHome = Boolean(homePath) && (cleanPath === homePath || cleanPath.startsWith(`${homePath}/session/`))
-              if (isTabHome) return null
-              const page = pageForPath("chat", cleanPath)
-              const Comp = page?.component as React.ComponentType<{ tabPath?: string; tabId?: string }> | undefined
-              if (!Comp) return null
-              const isTabFull = page?.layout === "full"
-              return (
-                <div
-                  key={tab.id}
-                  className={cn(
-                    "w-full flex-1",
-                    isTabFull ? "h-full min-h-0 overflow-hidden" : "min-h-full overflow-y-auto p-4 sm:p-6 lg:p-8",
-                    !isTabActive && "hidden",
-                  )}
-                >
-                  <Comp tabPath={tab.path} tabId={tab.id} />
-                </div>
-              )
-            })}
-            {editorTabs.length === 0 && (
-              <div className="flex flex-1 select-none flex-col items-center justify-center gap-8 p-6 text-muted-foreground">
-                <div className="flex flex-col items-center gap-3 opacity-20">
-                  <svg width="112" height="112" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-                    <path d="M12 16L32 48L52 16" stroke="currentColor" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
-                    <path d="M24 16L32 30L40 16" stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <span className="text-sm font-medium tracking-widest uppercase">Veloce Lab</span>
-                </div>
-                <div className="grid w-full max-w-xs gap-2 text-xs">
-                  {homePath && (
-                    <button
-                      type="button"
-                      onClick={() => openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")}
-                      className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <Plus size={14} />
-                        <span>{language === "zh" ? "新建对话" : "New Chat"}</span>
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
-                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">N</kbd>
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSearchOpen(true)}
-                    className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Search size={14} />
-                      <span>{language === "zh" ? "显示所有命令" : "Show All Commands"}</span>
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
-                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">K</kbd>
-                    </span>
-                  </button>
-                  {hasSettings && (
-                    <button
-                      type="button"
-                      onClick={openSettingsTab}
-                      className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <SettingsIcon size={14} />
-                        <span>{language === "zh" ? "打开设置" : "Open Settings"}</span>
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
-                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">,</kbd>
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSidebarOpen((open) => !open)}
-                    className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      <PanelLeft size={14} />
-                      <span>{language === "zh" ? "切换侧边栏" : "Toggle Sidebar"}</span>
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
-                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">B</kbd>
-                    </span>
-                  </button>
-                </div>
+              }}
+            />
+          ) : (
+            <div
+              onDragOver={(event) => {
+                const types = Array.from(event.dataTransfer?.types || [])
+                if (types.includes("application/x-veloce-dock-tab") || types.includes("application/x-veloce-tab")) {
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = "move"
+                }
+              }}
+              onDrop={(event) => {
+                const rawDock = event.dataTransfer.getData("application/x-veloce-dock-tab")
+                if (rawDock) {
+                  event.preventDefault()
+                  try {
+                    const payload = JSON.parse(rawDock) as DraggedDockPayload
+                    if (payload?.id) handleDockTabDrop(payload, "", undefined, "center")
+                  } catch {
+                    // ignore
+                  }
+                  return
+                }
+                const rawTab = event.dataTransfer.getData("application/x-veloce-tab")
+                if (rawTab) {
+                  event.preventDefault()
+                  try {
+                    const payload = JSON.parse(rawTab) as DraggedTabPayload
+                    if (payload?.tab?.id && payload.sourceWindowId !== windowIdRef.current) {
+                      handleExternalTabDrop(payload, "", undefined, "center")
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+              className="flex flex-1 select-none flex-col items-center justify-center gap-8 p-6 text-muted-foreground"
+            >
+              <div className="flex flex-col items-center gap-3 opacity-20">
+                <svg width="112" height="112" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                  <path d="M12 16L32 48L52 16" stroke="currentColor" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M24 16L32 30L40 16" stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span className="text-sm font-medium tracking-widest uppercase">Veloce Lab</span>
               </div>
-            )}
-          </main>
+              <div className="grid w-full max-w-xs gap-2 text-xs">
+                {homePath && (
+                  <button
+                    type="button"
+                    onClick={() => openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")}
+                    className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Plus size={14} />
+                      <span>{language === "zh" ? "新建对话" : "New Chat"}</span>
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">N</kbd>
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Search size={14} />
+                    <span>{language === "zh" ? "显示所有命令" : "Show All Commands"}</span>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                    <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">K</kbd>
+                  </span>
+                </button>
+                {hasSettings && (
+                  <button
+                    type="button"
+                    onClick={() => openSettingsTab()}
+                    className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <SettingsIcon size={14} />
+                      <span>{language === "zh" ? "打开设置" : "Open Settings"}</span>
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">,</kbd>
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen((open) => !open)}
+                  className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <PanelLeft size={14} />
+                    <span>{language === "zh" ? "切换侧边栏" : "Toggle Sidebar"}</span>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                    <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">B</kbd>
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Stable Lazy Portal Host: mounts visible/visited tabs without remounting across moves & splits */}
+          {HomePageComponent && homeTabEntries.length === 0 && (
+            <div className="hidden">
+              <HomePageComponent key="__sidebar_chat_controller__" isPrimaryPane isActive={false} visible={false} />
+            </div>
+          )}
+          {allTabEntries.map(({ groupId, tab }) => {
+            if (!mountedTabIdsRef.current.has(tab.id)) return null
+            const host = groupHostsRef.current.get(groupId)
+            if (!host) return null
+            const group = findGroup(layout.root, groupId)
+            const isTabActiveInGroup = group?.activeTabId === tab.id
+            const isFocusedActive = isTabActiveInGroup && groupId === activeGroup?.id
+            return (
+              <MemoTabPortal
+                key={tab.id}
+                tab={tab}
+                groupId={groupId}
+                host={host}
+                isTabActiveInGroup={isTabActiveInGroup}
+                isFocusedActive={isFocusedActive}
+                isPrimaryHome={tab.id === primaryHomeTabId}
+                hasSettings={hasSettings}
+                HomePageComponent={HomePageComponent}
+              />
+            )
+          })}
         </div>
       </div>
 

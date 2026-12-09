@@ -148,23 +148,9 @@ function GitDiffEditorPage({ tabPath }: { tabPath?: string } = {}) {
   const [diffKey, setDiffKey] = useState<string>(() => readActiveDiffKey(tabPath))
 
   useEffect(() => {
-    const sync = () => {
-      const next = readActiveDiffKey()
-      if (next) setDiffKey((cur) => (cur === next ? cur : next))
-    }
-    const onOpenDiff = (event: Event) => {
-      const detail = (event as CustomEvent<{ key?: string }>).detail
-      if (detail?.key) setDiffKey(detail.key)
-    }
-    window.addEventListener("veloce:git-open-diff", onOpenDiff)
-    window.addEventListener("click", sync)
-    const timer = window.setInterval(sync, 400)
-    return () => {
-      window.removeEventListener("veloce:git-open-diff", onOpenDiff)
-      window.removeEventListener("click", sync)
-      window.clearInterval(timer)
-    }
-  }, [])
+    const next = readActiveDiffKey(tabPath)
+    if (next) setDiffKey((cur) => (cur === next ? cur : next))
+  }, [tabPath])
 
   const entry = diffKey ? gitDiffStore.get(diffKey) : undefined
   const diffContents = useMemo(

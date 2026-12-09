@@ -21,13 +21,21 @@ function setOpen(next: boolean) {
 }
 
 const DOCK_MIME = "application/x-veloce-dock-tab"
+const EDITOR_TAB_MIME = "application/x-veloce-tab"
 const DOCK_STORAGE_KEY = "veloce-dock-placements"
 const HEIGHT_STORAGE_KEY = "veloce-bottombar-height"
 const DEFAULT_HEIGHT = 260
 const MIN_HEIGHT = 150
 
-type DockLocation = "right" | "bottom"
+type DockLocation = "right" | "bottom" | "editor"
 type DockedTab = { id: string; type: string; label: string; state?: Record<string, unknown> }
+
+function dockIdFromEditorPath(tabPath?: string): string {
+  if (!tabPath) return ""
+  const [clean, query] = tabPath.split("?")
+  if (clean !== "/chat/dock-panel" || !query) return ""
+  return new URLSearchParams(query).get("dock_id") || ""
+}
 
 function readStoredHeight(): number {
   if (typeof window === "undefined") return DEFAULT_HEIGHT
@@ -317,7 +325,8 @@ function BottomBar(data: Record<string, unknown>) {
   }
 
   const handleDragOver = (event: React.DragEvent) => {
-    if (!event.dataTransfer.types.includes(DOCK_MIME)) return
+    const types = event.dataTransfer.types
+    if (!types.includes(DOCK_MIME) && !types.includes(EDITOR_TAB_MIME)) return
     event.preventDefault()
     event.dataTransfer.dropEffect = "move"
     if (!dragOver) setDragOver(true)
@@ -326,16 +335,68 @@ function BottomBar(data: Record<string, unknown>) {
   const handleDrop = (event: React.DragEvent, beforeId?: string) => {
     event.preventDefault()
     setDragOver(false)
-    const raw = event.dataTransfer.getData(DOCK_MIME)
-    if (!raw) return
-    try {
-      const payload = JSON.parse(raw) as { id?: string }
-      if (!payload?.id) return
-      window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", {
-        detail: { id: payload.id, target: "bottom", beforeId },
-      }))
-    } catch {
-      // ignore invalid payload
+    const rawDock = event.dataTransfer.getData(DOCK_MIME)
+    if (rawDock) {
+      try {
+        const payload = JSON.parse(rawDock) as { id?: string; editorTabId?: string }
+        if (payload?.id) {
+          window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", {
+            detail: { id: payload.id, target: "bottom", beforeId },
+          }))
+          if (payload.editorTabId) {
+            window.dispatchEvent(new CustomEvent("veloce:framework-close-tab", {
+              detail: { tabId: payload.editorTabId },
+            }))
+          }
+          return
+        }
+      } catch {
+        // ignore invalid payload
+      }
+    }
+    const rawEditor = event.dataTransfer.getData(EDITOR_TAB_MIME)
+    if (rawEditor) {
+      try {
+        const payload = JSON.parse(rawEditor) as {
+          tab?: { id?: string; path?: string; kind?: string; title?: string; resourceKey?: string }
+        }
+        const tab = payload?.tab
+        if (!tab?.id || !tab?.path) return
+        const existingDockId = dockIdFromEditorPath(tab.path)
+        if (existingDockId) {
+          window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", {
+            detail: { id: existingDockId, target: "bottom", beforeId },
+          }))
+          window.dispatchEvent(new CustomEvent("veloce:framework-close-tab", {
+            detail: { tabId: tab.id },
+          }))
+          return
+        }
+        setOpen(true)
+        const id = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+        const nextPlacements = { ...readDockPlacements(), [id]: "bottom" as DockLocation }
+        try {
+          window.localStorage.setItem(DOCK_STORAGE_KEY, JSON.stringify(nextPlacements))
+        } catch {
+          // ignore
+        }
+        setPlacements(nextPlacements)
+        void handlersRef.current
+          .createTab?.(
+            "editor-embed",
+            tab.title || tab.path,
+            { path: tab.path, kind: tab.kind || "page", resourceKey: tab.resourceKey || tab.id },
+            id,
+            "bottom",
+          )
+          .then(() => {
+            setActivePanel(id)
+            window.dispatchEvent(new CustomEvent("veloce:dock-move-tab", { detail: { id, target: "bottom", beforeId } }))
+            window.dispatchEvent(new CustomEvent("veloce:framework-close-tab", { detail: { tabId: tab.id } }))
+          })
+      } catch {
+        // ignore invalid editor payload
+      }
     }
   }
 
