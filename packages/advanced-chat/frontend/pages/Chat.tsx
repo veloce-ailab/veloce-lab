@@ -4270,7 +4270,7 @@ export default function Chat() {
             {agentWorkStatusButton("h-5 w-5")}
           </div>
           <div className="flex items-center gap-1">
-            <SessionTokenUsage session={currentSession} language={language} />
+            <SessionTokenUsage session={currentSession} run={activeRun} language={language} />
             {composerModelControl()}
             {isAdvanced && (
               <Button
@@ -4596,12 +4596,11 @@ export default function Chat() {
                 ) : (
                   <>
                     {currentSession.messages.map((message, messageIndex) => {
-                      const processingDuration = message.role === "user"
-                        ? messageIndex === liveProcessingUserMessageIndex
-                          ? liveProcessingDurationMs(message, Date.now())
-                          : processingDurationForUserMessage(currentSession.messages, messageIndex, activeRun)
-                        : undefined
                       if (message.role === "assistant" && editingMessageID !== message.id) {
+                        const workedDurationMs =
+                          messageIndex > 0 && currentSession.messages[messageIndex - 1]?.role === "user"
+                            ? processingDurationForUserMessage(currentSession.messages, messageIndex - 1, activeRun)
+                            : undefined
                         return (
                           <AssistantMessageSequence
                             key={message.id}
@@ -4614,9 +4613,10 @@ export default function Chat() {
                             onCopy={onCopyMessage}
                             onFork={onForkMessage}
                             forkEnabled={chatForkEnabled}
-                             forkLabel={language === "zh" ? "创建分支" : "Fork chat"}
+                            forkLabel={language === "zh" ? "创建分支" : "Fork chat"}
                             language={language}
                             controlsHidden={isActiveRunRunning && activeRun?.assistant_message_id === message.id}
+                            workedDurationMs={workedDurationMs}
                           />
                         )
                       }
@@ -4708,9 +4708,6 @@ export default function Chat() {
                             )}
                             <MessageSentAt message={message} language={language} />
                           </div>
-                          {message.role === "user" && processingDuration !== undefined && (
-                            <div className="pl-1 text-xs text-muted-foreground">{formatProcessingDuration(processingDuration)}</div>
-                          )}
                         </div>
                       )
                     })}
@@ -4840,7 +4837,6 @@ export default function Chat() {
                       })}
                     </div>
                   )}
-                  <ChatRunSummary session={currentSession} run={activeRun} language={language} />
                 </div>
               ) : (
                 <div className="grid gap-3 lg:grid-cols-[1fr_auto]">
@@ -5940,6 +5936,7 @@ const AssistantMessageSequence = memo(function AssistantMessageSequence({
   forkLabel,
   language,
   controlsHidden,
+  workedDurationMs,
 }: {
   message: ChatMessage
   activeRun?: ChatRun
@@ -5953,7 +5950,9 @@ const AssistantMessageSequence = memo(function AssistantMessageSequence({
   forkLabel: string
   language: string
   controlsHidden: boolean
+  workedDurationMs?: number
 }) {
+  const [workExpanded, setWorkExpanded] = useState(false)
   const parts = messageContentParts(message, activeRun, copy)
   const callIsRunning = Boolean(activeRun && activeRun.assistant_message_id === message.id && isRunActive(activeRun))
   const records = message.records?.length ? message.records : conversationRecords(parts, message.tool_calls || [])
@@ -5961,47 +5960,107 @@ const AssistantMessageSequence = memo(function AssistantMessageSequence({
   if (blocks.length === 0) {
     return null
   }
+
+  const hasToolBlocks = blocks.some((block) => block.kind !== "text")
+  const shouldCollapseWork = !callIsRunning && hasToolBlocks
+  const lastBlock = blocks[blocks.length - 1]
+  const collapsedBlocks = shouldCollapseWork
+    ? lastBlock?.kind === "text"
+      ? blocks.slice(0, -1)
+      : blocks
+    : []
+  const visibleBlocks = shouldCollapseWork
+    ? lastBlock?.kind === "text"
+      ? [lastBlock]
+      : []
+    : blocks
+
+  const formatWorkedLabel = (ms?: number) => {
+    const totalSeconds = typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.round(ms / 1000)) : 0
+    if (totalSeconds <= 0) {
+      return language === "zh" ? "已工作" : language === "ja" ? "作業完了" : "Worked"
+    }
+    const mins = Math.floor(totalSeconds / 60)
+    const secs = totalSeconds % 60
+    if (language === "zh") {
+      return mins > 0 ? `已工作 ${mins} 分 ${secs} 秒` : `已工作 ${secs} 秒`
+    }
+    if (language === "ja") {
+      return mins > 0 ? `${mins}分${secs}秒作業しました` : `${secs}秒作業しました`
+    }
+    return mins > 0 ? `Worked for ${mins}m ${secs}s` : `Worked for ${secs}s`
+  }
+
+  const renderBlock = (block: (typeof blocks)[number]) =>
+    block.kind === "text" ? (
+      <div key={block.id} className="space-y-1.5">
+        {block.parts.map((part, index) => (
+          <div key={`${block.id}-part-${index}`} className="group space-y-1.5">
+            <div className="flex justify-start">
+              <div className="min-w-0 w-full py-2 text-sm leading-7 text-foreground">
+                <MarkdownContent content={part.content} />
+              </div>
+            </div>
+            <div
+              className={cn(
+                "flex justify-start gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100",
+                controlsHidden && "pointer-events-none opacity-0"
+              )}
+            >
+              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onCopy(message)} title={copy.copyMessage}>
+                <Copy size={14} />
+              </Button>
+              {forkEnabled && <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onFork(message)} title={forkLabel}><GitBranch size={14} /></Button>}
+              <MessageSentAt message={message} language={language} />
+            </div>
+          </div>
+        ))}
+      </div>
+    ) : (
+      <div key={block.id} className="flex justify-start">
+        <div className="min-w-0 w-full">
+          <ToolCallRounds
+            operations={block.operations}
+            toolCalls={block.toolCalls}
+            expanded={callIsRunning}
+            copy={copy}
+            approvalTasks={block.toolCalls.some((toolCall) => toolCall.status === "approval_required") ? approvalTasks : EMPTY_APPROVAL_TASKS}
+            decidingTaskID={decidingTaskID}
+            onDecide={onDecide}
+          />
+        </div>
+      </div>
+    )
+
   return (
     <div data-message-id={message.id} className="space-y-1.5">
-      {blocks.map((block) => block.kind === "text" ? (
-        <div key={block.id} className="space-y-1.5">
-          {block.parts.map((part, index) => (
-              <div key={`${block.id}-part-${index}`} className="group space-y-1.5">
-                <div className="flex justify-start">
-                  <div className="min-w-0 w-full py-2 text-sm leading-7 text-foreground">
-                    <MarkdownContent content={part.content} />
-                  </div>
-                </div>
-                <div
-                  className={cn(
-                    "flex justify-start gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100",
-                    controlsHidden && "pointer-events-none opacity-0"
-                  )}
-                >
-                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onCopy(message)} title={copy.copyMessage}>
-                    <Copy size={14} />
-                  </Button>
-                  {forkEnabled && <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onFork(message)} title={forkLabel}><GitBranch size={14} /></Button>}
-                  <MessageSentAt message={message} language={language} />
-                </div>
+      {collapsedBlocks.length > 0 && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => setWorkExpanded((open) => !open)}
+            className="inline-flex items-center gap-1 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+            aria-expanded={workExpanded}
+          >
+            <span>{formatWorkedLabel(workedDurationMs)}</span>
+            <ChevronRight size={14} className={cn("transition-transform duration-150", workExpanded && "rotate-90")} />
+          </button>
+          <div
+            className={cn(
+              "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+              workExpanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+            )}
+            aria-hidden={!workExpanded}
+          >
+            <div className="overflow-hidden">
+              <div className="space-y-1.5 border-l-2 border-border/60 pl-3 pt-1">
+                {collapsedBlocks.map(renderBlock)}
               </div>
-            ))}
-        </div>
-      ) : (
-        <div key={block.id} className="flex justify-start">
-          <div className="min-w-0 w-full">
-            <ToolCallRounds
-              operations={block.operations}
-              toolCalls={block.toolCalls}
-              expanded={callIsRunning}
-              copy={copy}
-              approvalTasks={block.toolCalls.some((toolCall) => toolCall.status === "approval_required") ? approvalTasks : EMPTY_APPROVAL_TASKS}
-              decidingTaskID={decidingTaskID}
-              onDecide={onDecide}
-            />
+            </div>
           </div>
         </div>
-      ))}
+      )}
+      {visibleBlocks.map(renderBlock)}
     </div>
   )
 })
@@ -8308,7 +8367,7 @@ function formatTokenCount(count: number) {
 /** The ledger's view of a session, as returned by the usage endpoint. */
 type SessionUsageSummary = { cost: number; request_count: number; input_tokens: number; total_tokens: number }
 
-function SessionTokenUsage({ session, language }: { session?: ChatSession; language: string }) {
+function SessionTokenUsage({ session, run, language }: { session?: ChatSession; run?: ChatRun; language: string }) {
   const [open, setOpen] = useState(false)
   const usage = useMemo(() => {
     const messages = session?.messages || []
@@ -8328,6 +8387,30 @@ function SessionTokenUsage({ session, language }: { session?: ChatSession; langu
       }
     }, { input: 0, uncached: 0, cached: 0, output: 0 })
   }, [session?.messages])
+  const runSummary = useMemo(() => {
+    const messages = session?.messages || []
+    const assistantMessage = run?.assistant_message_id
+      ? messages.find((message) => message.id === run.assistant_message_id)
+      : [...messages].reverse().find((message) => message.role === "assistant")
+    const userMessageIndex = lastUserMessageIndex(messages)
+    const duration = userMessageIndex >= 0 ? processingDurationForUserMessage(messages, userMessageIndex, run) : undefined
+    const toolCalls = run?.tool_calls ?? run?.tool_call_details?.length ?? 0
+    const rounds = run?.current_round || Math.max(1, ...(run?.tool_call_details || []).map((call) => normalizedRound(call.round)))
+    const input = assistantMessage?.input_tokens || 0
+    const output = assistantMessage?.output_tokens || 0
+    return {
+      visible: Boolean(run || assistantMessage?.input_tokens || assistantMessage?.output_tokens || duration),
+      rounds,
+      steps: Math.max(1, toolCalls + 1),
+      duration,
+      toolCalls,
+      input,
+      output,
+      firstTokenAverage: run && Number(run.first_token_count || 0) > 0
+        ? Number(run.first_token_ms || 0) / Number(run.first_token_count)
+        : undefined,
+    }
+  }, [run, session?.messages])
   const total = usage.input + usage.output
   const uncached = usage.uncached
   const cacheRate = usage.input > 0 ? usage.cached / usage.input : 0
@@ -8344,7 +8427,7 @@ function SessionTokenUsage({ session, language }: { session?: ChatSession; langu
   })
   const cost = billed.data?.session?.cost
   const lastRun = billed.data?.run?.total_tokens
-  if (total <= 0) return null
+  if (total <= 0 && !runSummary.visible) return null
   const title = label("本会话用量", "このセッションの使用量", "Session usage")
   const costText = typeof cost === "number" && Number.isFinite(cost)
     ? (cost === 0 ? "0" : Math.abs(cost) < 0.01 ? cost.toPrecision(3) : cost.toFixed(2))
@@ -8359,6 +8442,13 @@ function SessionTokenUsage({ session, language }: { session?: ChatSession; langu
     ...(typeof lastRun === "number" ? [{ key: "run", label: label("最近一轮", "直近の実行", "Latest round"), value: `${formatTokenCount(lastRun)} tok` }] : []),
     ...(costText ? [{ key: "cost", label: label("费用", "費用", "Cost"), value: costText }] : []),
   ]
+  const runRows = runSummary.visible ? [
+    { key: "rounds", label: label("轮数 / 步数", "ラウンド / ステップ", "Rounds / steps"), value: isChinese ? `${runSummary.rounds}轮 · ${runSummary.steps}步` : `${runSummary.rounds} rounds · ${runSummary.steps} steps` },
+    { key: "duration", label: label("耗时", "所要時間", "Duration"), value: runSummary.duration === undefined ? "--" : formatMetricDuration(runSummary.duration) },
+    { key: "tools", label: label("工具调用", "ツール呼び出し", "Tool calls"), value: runSummary.toolCalls > 0 ? (isChinese ? `${runSummary.toolCalls}次` : `${runSummary.toolCalls}`) : "--" },
+    { key: "ttft", label: label("首 token 平均", "初回トークン平均", "First token avg"), value: runSummary.firstTokenAverage === undefined ? "--" : formatMetricDuration(runSummary.firstTokenAverage) },
+    { key: "io", label: label("最近输入 / 输出", "直近の入力 / 出力", "Latest in / out"), value: `${formatCompactTokenCount(runSummary.input)} / ${formatCompactTokenCount(runSummary.output)} tok` },
+  ] : []
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -8383,62 +8473,21 @@ function SessionTokenUsage({ session, language }: { session?: ChatSession; langu
             </div>
           ))}
         </dl>
+        {runRows.length > 0 && (
+          <div className="border-t px-3 py-2">
+            <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">{label("运行统计", "実行統計", "Run statistics")}</div>
+            <dl className="grid gap-1.5">
+              {runRows.map((row) => (
+                <div key={row.key} className="flex items-center justify-between gap-3">
+                  <dt className="text-muted-foreground">{row.label}</dt>
+                  <dd className="truncate text-right tabular-nums">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
-  )
-}
-
-function ChatRunSummary({ session, run, language }: { session?: ChatSession; run?: ChatRun; language: string }) {
-  const summary = useMemo(() => {
-    const messages = session?.messages || []
-    const assistantMessage = run?.assistant_message_id
-      ? messages.find((message) => message.id === run.assistant_message_id)
-      : [...messages].reverse().find((message) => message.role === "assistant")
-    const userMessageIndex = lastUserMessageIndex(messages)
-    const duration = userMessageIndex >= 0 ? processingDurationForUserMessage(messages, userMessageIndex, run) : undefined
-    const toolCalls = run?.tool_calls ?? run?.tool_call_details?.length ?? 0
-    const rounds = run?.current_round || Math.max(1, ...(run?.tool_call_details || []).map((call) => normalizedRound(call.round)))
-    const input = assistantMessage?.input_tokens || 0
-    const output = assistantMessage?.output_tokens || 0
-    const cached = assistantMessage?.cached_input_tokens || 0
-    return {
-      visible: Boolean(run || assistantMessage?.input_tokens || assistantMessage?.output_tokens || duration),
-      rounds,
-      steps: Math.max(1, toolCalls + 1),
-      duration,
-      toolCalls,
-      input,
-      output,
-      cached,
-      firstTokenAverage: run && Number(run.first_token_count || 0) > 0
-        ? Number(run.first_token_ms || 0) / Number(run.first_token_count)
-        : undefined,
-    }
-  }, [run, session?.messages])
-
-  if (!summary.visible) {
-    return null
-  }
-
-  const zh = language === "zh"
-  const unknown = "--"
-  const duration = summary.duration === undefined ? unknown : formatMetricDuration(summary.duration)
-  const input = formatCompactTokenCount(summary.input)
-  const output = formatCompactTokenCount(summary.output)
-  const cacheRate = summary.input > 0 ? `${Math.min(100, summary.cached / summary.input * 100).toFixed(1)}% (${formatCompactTokenCount(summary.cached)} tok)` : unknown
-  const firstToken = summary.firstTokenAverage === undefined ? unknown : formatMetricDuration(summary.firstTokenAverage)
-  const parts = zh
-    ? [`${summary.rounds}轮 · ${summary.steps}步`, `LLM ${duration} · 工具调用 ${summary.toolCalls > 0 ? `${summary.toolCalls}次` : unknown}`, `首 token 平均 ${firstToken}`, `缓存命中 ${cacheRate}`, `输入 ${input} tok · 输出 ${output} tok`]
-    : [`${summary.rounds} rounds · ${summary.steps} steps`, `LLM ${duration} · Tools ${summary.toolCalls > 0 ? `${summary.toolCalls}` : unknown}`, `First token avg ${firstToken}`, `Cache hit ${cacheRate}`, `Input ${input} tok · Output ${output} tok`]
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pt-0.5 text-[11px] tabular-nums text-muted-foreground" aria-label={zh ? "运行统计" : "Run statistics"}>
-      {parts.map((part, index) => (
-        <span key={part} className="inline-flex items-center gap-2 whitespace-nowrap">
-          {index > 0 && <span aria-hidden="true">|</span>}
-          {part}
-        </span>
-      ))}
-    </div>
   )
 }
 

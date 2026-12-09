@@ -577,7 +577,7 @@ function WorkbenchFramework() {
       return [{ id: "settings", kind: "settings", path: initialPath, title: language === "zh" ? "设置" : "Settings" }]
     }
     if (initialPath) {
-      return [{ id: "home", kind: "home", path: initialPath, title: language === "zh" ? "主页" : "Home" }]
+      return [{ id: "home", kind: "home", path: initialPath, title: language === "zh" ? "新建" : "New" }]
     }
     return []
   })
@@ -671,7 +671,7 @@ function WorkbenchFramework() {
       setEditorTabs((prev) => {
         const existing = prev.find((tab) => tab.id === tabId)
         if (existing) return existing.path === path ? prev : prev.map((tab) => (tab.id === tabId ? { ...tab, path } : tab))
-        const title = detail.title || (detail.sessionId ? `${language === "zh" ? "对话" : "Chat"} ${detail.sessionId.slice(0, 6)}` : language === "zh" ? "主页" : "Home")
+        const title = detail.title || (detail.sessionId ? `${language === "zh" ? "对话" : "Chat"} ${detail.sessionId.slice(0, 6)}` : language === "zh" ? "新建" : "New")
         return [...prev, { id: tabId, kind: isHomePath ? "home" : "page", path, title }]
       })
       setActiveEditorTabID(tabId)
@@ -907,11 +907,6 @@ function WorkbenchFramework() {
               window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: sid } }))
             }
           }
-        } else if (homePath) {
-          const homeTab: EditorTab = { id: "home", kind: "home", path: homePath, title: language === "zh" ? "主页" : "Home" }
-          setActiveEditorTabID(homeTab.id)
-          window.dispatchEvent(new CustomEvent("veloce:framework-select-session", { detail: { sessionId: "" } }))
-          return [homeTab]
         } else {
           setActiveEditorTabID("")
         }
@@ -921,9 +916,10 @@ function WorkbenchFramework() {
   }
 
   const activeTab = editorTabs.find((tab) => tab.id === activeEditorTabID) || editorTabs[0]
-  const activeTabPath = (activeTab?.path || homePath).split("?")[0]
+  const activeTabPath = activeTab ? activeTab.path.split("?")[0] : ""
   const isSettingsTabActive = activeTab?.kind === "settings" && hasSettings
   const isHomeTabActive =
+    Boolean(activeTab) &&
     !isSettingsTabActive &&
     Boolean(homePath) &&
     (activeTabPath === homePath || activeTabPath.startsWith(`${homePath}/session/`))
@@ -1258,9 +1254,77 @@ function WorkbenchFramework() {
                 </div>
               )
             })}
-            {!HomePageComponent && editorTabs.length === 0 && (
-              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-                {language === "zh" ? "未安装工作区页面插件" : "No workspace page plugin installed"}
+            {editorTabs.length === 0 && (
+              <div className="flex flex-1 select-none flex-col items-center justify-center gap-8 p-6 text-muted-foreground">
+                <div className="flex flex-col items-center gap-3 opacity-20">
+                  <svg width="112" height="112" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                    <path d="M12 16L32 48L52 16" stroke="currentColor" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M24 16L32 30L40 16" stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span className="text-sm font-medium tracking-widest uppercase">Veloce Lab</span>
+                </div>
+                <div className="grid w-full max-w-xs gap-2 text-xs">
+                  {homePath && (
+                    <button
+                      type="button"
+                      onClick={() => openEditorTab(`${homePath}?new_session=1`, language === "zh" ? "新建" : "New")}
+                      className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <Plus size={14} />
+                        <span>{language === "zh" ? "新建对话" : "New Chat"}</span>
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">N</kbd>
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen(true)}
+                    className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Search size={14} />
+                      <span>{language === "zh" ? "显示所有命令" : "Show All Commands"}</span>
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">K</kbd>
+                    </span>
+                  </button>
+                  {hasSettings && (
+                    <button
+                      type="button"
+                      onClick={openSettingsTab}
+                      className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <SettingsIcon size={14} />
+                        <span>{language === "zh" ? "打开设置" : "Open Settings"}</span>
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                        <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">,</kbd>
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen((open) => !open)}
+                    className="flex items-center justify-between rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <PanelLeft size={14} />
+                      <span>{language === "zh" ? "切换侧边栏" : "Toggle Sidebar"}</span>
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">Ctrl</kbd>
+                      <kbd className="rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">B</kbd>
+                    </span>
+                  </button>
+                </div>
               </div>
             )}
           </main>

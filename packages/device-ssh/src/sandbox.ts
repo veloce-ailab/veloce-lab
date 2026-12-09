@@ -1,6 +1,6 @@
 import path from "node:path";
 
-export type RemoteSandboxBackend = "bwrap";
+export type RemoteSandboxBackend = "bwrap" | "landlock";
 
 export interface RemoteExecOptions {
   signal?: AbortSignal;
@@ -130,6 +130,80 @@ export function withRemoteSandboxHint(
 const BWRAP_PROBE_COMMAND =
   "command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc --unshare-pid --die-with-parent -- /bin/true";
 
+const LANDLOCK_PROBE_SCRIPT = [
+  "import ctypes, sys",
+  "if sys.platform != 'linux': sys.exit(1)",
+  "libc = ctypes.CDLL(None, use_errno=True)",
+  "v = libc.syscall(444, 0, 0, 1)",
+  "sys.exit(0 if v >= 1 else 1)",
+].join("; ");
+
+const LANDLOCK_PROBE_COMMAND =
+  `command -v python3 >/dev/null 2>&1 && python3 -c ${shellQuote(LANDLOCK_PROBE_SCRIPT)}`;
+
+const LANDLOCK_EXEC_SCRIPT = [
+  "import ctypes, os, sys",
+  "libc = ctypes.CDLL(None, use_errno=True)",
+  "class RulesetAttr(ctypes.Structure):",
+  "    _fields_ = [('handled_access_fs', ctypes.c_uint64)]",
+  "class PathBeneathAttr(ctypes.Structure):",
+  "    _fields_ = [('allowed_access', ctypes.c_uint64), ('parent_fd', ctypes.c_int32)]",
+  "    _pack_ = 1",
+  "ALL_FS = 0x1fff",
+  "RO_FS = 0x0001 | 0x0004 | 0x0008",
+  "attr = RulesetAttr(ALL_FS)",
+  "fd = libc.syscall(444, ctypes.byref(attr), ctypes.sizeof(attr), 0)",
+  "if fd < 0: sys.exit(125)",
+  "def add_rule(p, access):",
+  "    if not p or not os.path.exists(p): return",
+  "    try: pfd = os.open(p, os.O_PATH | os.O_CLOEXEC)",
+  "    except OSError: return",
+  "    try:",
+  "        pa = PathBeneathAttr(access, pfd)",
+  "        libc.syscall(445, fd, 1, ctypes.byref(pa), 0)",
+  "    finally: os.close(pfd)",
+  "add_rule('/', RO_FS)",
+  "cwd = sys.argv[1]",
+  "cmd = sys.argv[2]",
+  "for root in sys.argv[3:]: add_rule(root, ALL_FS)",
+  "if libc.prctl(38, 1, 0, 0, 0) != 0: sys.exit(125)",
+  "if libc.syscall(446, fd, 0) != 0: sys.exit(125)",
+  "os.close(fd)",
+  "os.chdir(cwd)",
+  "os.execv('/bin/sh', ['/bin/sh', '-c', cmd])",
+].join("\n");
+
+export function buildRemoteLandlockCommand(options: {
+  workspace: string;
+  cwd?: string;
+  command: string;
+  writableRoots?: string[];
+}): string {
+  const workspace = assertRemoteWorkspaceRoot(options.workspace);
+  const cwd = resolveRemoteCwd(workspace, options.cwd);
+  const extra = (options.writableRoots ?? [])
+    .map((entry) => String(entry ?? "").trim())
+    .filter((entry) => entry.startsWith("/") && entry !== "/");
+
+  const lines = [
+    `VELOCE_TMP=$(mktemp -d "\${TMPDIR:-/tmp}/veloce-sbx.XXXXXX") || exit 125`,
+    `trap 'rm -rf "$VELOCE_TMP"' EXIT`,
+    `set -- ${shellQuote(cwd)} ${shellQuote(options.command)} ${shellQuote(workspace)} "$VELOCE_TMP" /dev/null`,
+    `if [ -n "\${HOME:-}" ] && [ -d "$HOME/.cache" ]; then set -- "$@" "$HOME/.cache"; fi`,
+  ];
+
+  for (const root of extra) {
+    const quoted = shellQuote(root);
+    lines.push(`if [ -e ${quoted} ]; then set -- "$@" ${quoted}; fi`);
+  }
+
+  lines.push(
+    `TMPDIR="$VELOCE_TMP" python3 -c ${shellQuote(LANDLOCK_EXEC_SCRIPT)} "$@"`,
+  );
+
+  return lines.join("; ");
+}
+
 export class RemoteSshSandbox {
   private readonly allowUnsandboxed: boolean;
   private readonly writableRoots: string[];
@@ -155,6 +229,7 @@ export class RemoteSshSandbox {
     const existing = this.probes.get(connectionId);
     if (existing) return existing;
     const promise = (async (): Promise<{ backend?: RemoteSandboxBackend; reason?: string }> => {
+      const reasons: string[] = [];
       try {
         const res = await exec(userId, connectionId, BWRAP_PROBE_COMMAND, {
           timeout_ms: 10_000,
@@ -164,12 +239,24 @@ export class RemoteSshSandbox {
           return { backend: "bwrap" };
         }
         const detail = res.stderr.trim() || res.stdout.trim() || `exited ${res.exit_code ?? -1}`;
-        return { reason: `bwrap unavailable on remote host: ${detail}` };
+        reasons.push(`bwrap unavailable: ${detail}`);
       } catch (error) {
-        return {
-          reason: `bwrap probe failed: ${error instanceof Error ? error.message : String(error)}`,
-        };
+        reasons.push(`bwrap probe failed: ${error instanceof Error ? error.message : String(error)}`);
       }
+      try {
+        const res = await exec(userId, connectionId, LANDLOCK_PROBE_COMMAND, {
+          timeout_ms: 10_000,
+          source: "ai",
+        });
+        if (res.exit_code === 0) {
+          return { backend: "landlock" };
+        }
+        const detail = res.stderr.trim() || res.stdout.trim() || `exited ${res.exit_code ?? -1}`;
+        reasons.push(`landlock unavailable: ${detail}`);
+      } catch (error) {
+        reasons.push(`landlock probe failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return { reason: reasons.join("; ") };
     })();
     this.probes.set(connectionId, promise);
     return promise;
@@ -190,13 +277,21 @@ export class RemoteSshSandbox {
     request.signal?.throwIfAborted();
     const probed = await this.probe(userId, connectionId, exec);
     request.signal?.throwIfAborted();
-    if (probed.backend === "bwrap") {
-      const wrapped = buildRemoteBwrapCommand({
-        workspace,
-        cwd,
-        command,
-        writableRoots: this.writableRoots,
-      });
+    if (probed.backend === "bwrap" || probed.backend === "landlock") {
+      const wrapped =
+        probed.backend === "bwrap"
+          ? buildRemoteBwrapCommand({
+              workspace,
+              cwd,
+              command,
+              writableRoots: this.writableRoots,
+            })
+          : buildRemoteLandlockCommand({
+              workspace,
+              cwd,
+              command,
+              writableRoots: this.writableRoots,
+            });
       const outcome = await exec(userId, connectionId, wrapped, {
         cwd,
         timeout_ms: timeoutMs,
@@ -207,7 +302,7 @@ export class RemoteSshSandbox {
       const hintedStderr = withRemoteSandboxHint(
         outcome.stderr,
         outcome.exit_code,
-        "bwrap",
+        probed.backend,
       );
       const stderr =
         hintedStderr === outcome.stderr &&
@@ -218,7 +313,7 @@ export class RemoteSshSandbox {
             : REMOTE_SANDBOX_HINT
           : hintedStderr;
       return {
-        backend: "bwrap",
+        backend: probed.backend,
         command,
         cwd: outcome.cwd || cwd,
         exit_code: outcome.exit_code,
@@ -246,8 +341,8 @@ export class RemoteSshSandbox {
     }
 
     throw Error(
-      `Permission denied: no remote kernel sandbox (bwrap) could confine this command on the SSH host. ${
-        probed.reason || "bwrap is not available"
+      `Permission denied: no remote kernel sandbox (bwrap or landlock) could confine this command on the SSH host. ${
+        probed.reason || "neither bwrap nor landlock is available"
       }.`,
     );
   }
