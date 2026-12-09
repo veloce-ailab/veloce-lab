@@ -277,11 +277,13 @@ function PackageDetail({ item, indexItem, canManage, canConfigure, busy, onActio
   );
 }
 
-export default function Market() {
+export default function Market({ tabPath, tabId }: { tabPath?: string; tabId?: string } = {}) {
   const { t, language } = useI18n();
   const client = useQueryClient();
   const { confirm, confirmDialog } = useConfirmDialog();
-  const [params, setParams] = useSearchParams();
+  const [routeParams, setParams] = useSearchParams();
+  const tabUrl = tabId && tabPath ? new URL(tabPath, "http://localhost") : undefined;
+  const params = tabUrl?.searchParams ?? routeParams;
   const query = params.get("q") ?? "";
   const category = categories.includes(params.get("category") as typeof categories[number])
     ? params.get("category")!
@@ -295,7 +297,14 @@ export default function Market() {
     const next = new URLSearchParams(params);
     if (value) next.set(name, value);
     else next.delete(name);
-    setParams(next, { replace });
+    if (tabUrl) {
+      tabUrl.search = next.toString();
+      window.dispatchEvent(new CustomEvent("veloce:framework-update-tab-path", {
+        detail: { tabId, path: `${tabUrl.pathname}${tabUrl.search}${tabUrl.hash}` },
+      }));
+    } else {
+      setParams(next, { replace });
+    }
   };
   const list = useQuery<RegistryIndex>({
     queryKey: ["market", "packages"],

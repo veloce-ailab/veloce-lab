@@ -23,12 +23,14 @@ The installed Lab extension contract is defined in
 declares the actual `dashboard` and `user` services as required dependencies.
 The settings frame is a frontend host, not a backend service dependency.
 
-The frontend registers `/settings/market` in the existing settings frame and
+The frontend registers `/chat/market` in the shared main sidebar on web and desktop and
 reuses the dashboard's React runtime, UI components, and theme. Both the page
 and its navigation entry require permission level 10. The backend applies the
 same check through `user.require(session, 10)`. Package mutations require level
 100. The list reports `canManage` for package changes and `canConfigure` for
 instance changes, taking host capabilities and locks into account.
+Old `/settings/market` links still open the same market with their query parameters.
+Search and selection are saved independently in each workspace tab.
 
 The endpoints are:
 
@@ -185,7 +187,7 @@ ships only its dedicated layout rules in `dist/frontend/market.css`, which
 `dashboard.addEntry` automatically discovers beside `market.js`; it does not ship
 another theme or preflight. New utility classes not present in the published
 dashboard stylesheet must be replaced with a market-scoped rule before release. Open
-`/settings/market`. The compact list/detail layout follows the host theme;
+`/chat/market`. The compact list/detail layout follows the host theme;
 on narrow screens, select a package and use Back to return to the same filters.
 
 The test sources cover input boundaries, status/JSON errors, streaming limits, timeout

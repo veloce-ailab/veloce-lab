@@ -114,7 +114,7 @@ function readStoredLeftWidth(): number {
  * Renders whatever plugins registered under the "settings" frame without
  * knowing about any specific settings plugin.
  */
-const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }: { initialPath?: string }) {
+const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath, tabId }: { initialPath?: string; tabId?: string }) {
   const { t, language } = useI18n()
   const zh = language === "zh"
   const { data: user } = useQuery<{ is_admin?: boolean; permission_level?: number }>({
@@ -146,10 +146,10 @@ const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }:
   }, [initialPath, fallbackPath])
 
   const currentPage = useMemo(
-    () => (activePath ? pageForPath("settings", activePath) : undefined),
+    () => (activePath ? pageForPath("settings", activePath.split(/[?#]/)[0]) : undefined),
     [activePath],
   )
-  const PageComponent = currentPage?.component
+  const PageComponent = currentPage?.component as React.ComponentType<{ tabPath?: string; tabId?: string }> | undefined
   const isFullLayout = currentPage?.layout === "full"
 
   return (
@@ -197,13 +197,13 @@ const EmbeddedSettingsView = memo(function EmbeddedSettingsView({ initialPath }:
         {isFullLayout ? (
           PageComponent ? (
             <div className="h-full min-h-0 w-full min-w-0 overflow-hidden">
-              <PageComponent />
+              <PageComponent tabPath={activePath} tabId={tabId} />
             </div>
           ) : null
         ) : (
           <div className="mx-auto w-full max-w-4xl">
             {PageComponent ? (
-              <PageComponent />
+              <PageComponent tabPath={activePath} tabId={tabId} />
             ) : (
               <div className="py-12 text-center text-sm text-muted-foreground">
                 {zh ? "暂无可用设置项" : "No settings available"}
@@ -261,7 +261,7 @@ const MemoTabPortal = memo(function MemoTabPortal({
     if (!hasSettings) return null
     return createPortal(
       <div className="h-full min-h-0 w-full flex-1 overflow-hidden">
-        <EmbeddedSettingsView initialPath={tabPath} />
+        <EmbeddedSettingsView initialPath={tabPath} tabId={tabId} />
       </div>,
       tabContainer,
       tabId,
@@ -463,7 +463,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
           {flatItems.map((item) => {
             const Icon = item.icon || Bot
             const label = navItemLabel(item, t)
-            const isActive = !compact && activeView === item.id
+            const isActive = item.openAsTab ? activeTabPath.split(/[?#]/)[0] === item.path : !compact && activeView === item.id
             return (
               <button
                 key={item.path}
@@ -471,7 +471,12 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
                 title={label}
                 aria-label={label}
                 aria-pressed={isActive}
-                onClick={() => toggleOrSelectView(item.id)}
+                onClick={() => {
+                  if (item.openAsTab) {
+                    setOpen(false)
+                    onOpenTab(item.path, label)
+                  } else toggleOrSelectView(item.id)
+                }}
                 className={cn(
                   "relative flex h-11 w-full items-center justify-center transition-colors",
                   isActive
@@ -682,24 +687,20 @@ function WorkbenchFramework() {
     (): WorkbenchEditorLayout => {
       if (detachedInitialTab) return createInitialLayoutForSingleTab(detachedInitialTab)
       const stored = readStoredEditorLayout()
-      if (stored) return stored
       const initialPath = location.pathname === "/" ? homePath : `${location.pathname}${location.search || ""}`
-      if (initialPath.startsWith("/settings") && hasSettings) {
-        return createInitialLayoutForSingleTab({
-          id: "settings",
-          resourceKey: "settings",
-          kind: "settings",
-          path: initialPath,
-          title: language === "zh" ? "设置" : "Settings",
-        })
-      }
+      if (stored && (location.pathname === "/" || location.pathname === homePath) && !location.search) return stored
       if (initialPath) {
-        return createInitialLayoutForSingleTab({
-          id: "home",
-          resourceKey: "home",
-          kind: "home",
-          path: initialPath,
-          title: language === "zh" ? "新建" : "New",
+        const item = navItemForPath("chat", location.pathname)
+        return editorLayoutReducer(stored ?? createEmptyLayout(), {
+          type: "OPEN_TAB",
+          options: {
+            path: initialPath,
+            homePath,
+            hasSettings,
+            defaultTitle: item ? navItemLabel(item, t) : initialPath.startsWith("/settings")
+              ? language === "zh" ? "设置" : "Settings"
+              : language === "zh" ? "新建" : "New",
+          },
         })
       }
       return createEmptyLayout()

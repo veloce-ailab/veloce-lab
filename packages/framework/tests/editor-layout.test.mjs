@@ -3,6 +3,23 @@ import assert from "node:assert/strict"
 import { createEmptyLayout, editorLayoutReducer } from "../frontend/editor-layout/reducer.ts"
 import { listAllTabs, listGroups } from "../frontend/editor-layout/tree.ts"
 
+test("market deep links keep their page kind and independent query state", () => {
+  let state = createEmptyLayout()
+  for (const path of ["/chat", "/chat/market?q=tags%3Aai", "/settings/market?q=author%3Aalice"]) {
+    state = editorLayoutReducer(state, { type: "OPEN_TAB", options: { path, homePath: "/chat", hasSettings: true } })
+  }
+  const tabs = listAllTabs(state.root).map(({ tab }) => tab)
+  assert.deepEqual(tabs.map(({ kind }) => kind), ["home", "page", "settings"])
+  const market = tabs[1]
+  state = editorLayoutReducer(state, {
+    type: "UPDATE_TAB_PATH", tabId: market.id, path: "/chat/market?q=tags%3Atool&category=ui",
+  })
+  const updated = listAllTabs(state.root).map(({ tab }) => tab)
+  assert.equal(updated[1].path, "/chat/market?q=tags%3Atool&category=ui")
+  assert.equal(updated[0].path, "/chat")
+  assert.equal(updated[2].path, "/settings/market?q=author%3Aalice")
+})
+
 test("opens tabs, deduplicates by resourceKey, and collapses to null when all closed", () => {
   let state = createEmptyLayout()
   state = editorLayoutReducer(state, {
