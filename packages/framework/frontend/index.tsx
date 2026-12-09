@@ -1399,7 +1399,7 @@ function WorkbenchFramework() {
       )}
 
       {/* Persistent Workbench Middle Row */}
-      <div className={cn("flex min-h-0 min-w-0 flex-1 overflow-hidden", layoutPrefs.primarySidebarSide === "right" && "flex-row-reverse")}>
+      <div className={cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden", layoutPrefs.primarySidebarSide === "right" && "flex-row-reverse")}>
         {!isDetachedWindow && (
         <WorkbenchSidebar
           open={sidebarOpen}

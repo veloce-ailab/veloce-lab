@@ -117,7 +117,7 @@ function Sidebar(data: Record<string, unknown>) {
   const { language } = useI18n()
   const zh = language === "zh"
 
-  const [activeTab, setActiveTab] = useState("home")
+  const [activeTab, setActiveTab] = useState("new")
   const [tabs, setTabs] = useState<Tab[]>([])
   const [placements, setPlacements] = useState<Record<string, DockLocation>>(readDockPlacements)
   const [ready, setReady] = useState(false)
@@ -136,13 +136,15 @@ function Sidebar(data: Record<string, unknown>) {
 
   useEffect(() => {
     let active = true
-    setTabs([]); setActiveTab("home"); setReady(false)
+    setTabs([]); setActiveTab("new"); setReady(false)
     if (!sessionID) return () => { active = false }
     void api.get("/sidebar/tabs", { params: { session_id: sessionID } }).then(({ data: result }) => {
       if (!active) return
-      setTabs(Array.isArray(result.tabs) ? result.tabs : [])
-      setActiveTab(result.activeTab || "home")
-    }).catch(() => { if (active) { setTabs([]); setActiveTab("home") } }).finally(() => { if (active) setReady(true) })
+      const loadedTabs = Array.isArray(result.tabs) ? result.tabs : []
+      setTabs(loadedTabs)
+      const nextActive = result.activeTab && result.activeTab !== "home" ? result.activeTab : (loadedTabs[0]?.id || "new")
+      setActiveTab(nextActive)
+    }).catch(() => { if (active) { setTabs([]); setActiveTab("new") } }).finally(() => { if (active) setReady(true) })
     return () => { active = false }
   }, [sessionID])
 
@@ -197,7 +199,7 @@ function Sidebar(data: Record<string, unknown>) {
     await api.delete(`/sidebar/tabs/${encodeURIComponent(id)}`, { params: { session_id: sessionID } })
     setTabs((current) => current.filter((tab) => tab.id !== id))
     if (activeTab === id) {
-      const fallback = rightTabs[index - 1]?.id ?? rightTabs[index + 1]?.id ?? "home"
+      const fallback = rightTabs[index - 1]?.id ?? rightTabs[index + 1]?.id ?? "new"
       selectTab(fallback)
     }
   }
@@ -255,7 +257,7 @@ function Sidebar(data: Record<string, unknown>) {
         selectTab(detail.id)
       } else if (activeTab === detail.id) {
         const remaining = tabs.filter((t) => t.id !== detail.id && (placements[t.id] || "right") === "right")
-        selectTab(remaining[0]?.id || "home")
+        selectTab(remaining[0]?.id || "new")
       }
     }
     const onCloseDockTab = (event: Event) => {
@@ -312,7 +314,7 @@ function Sidebar(data: Record<string, unknown>) {
   if (!visible) return null
 
   const active = rightTabs.find((tab) => tab.id === activeTab)
-  const effectiveActiveTab = active ? activeTab : (activeTab === "new" ? "new" : "home")
+  const effectiveActiveTab = active ? activeTab : "new"
   const tabData = {
     ...data,
     activeTab: effectiveActiveTab,
@@ -453,20 +455,6 @@ function Sidebar(data: Record<string, unknown>) {
           className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border/80 bg-background/40 px-2 select-none"
           role="tablist"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveActiveTab === "home"}
-            onClick={() => selectTab("home")}
-            className={`relative flex h-9 shrink-0 items-center px-2.5 text-xs font-medium transition-colors ${
-              effectiveActiveTab === "home"
-                ? "text-foreground after:absolute after:right-1 after:bottom-0 after:left-1 after:h-[2px] after:bg-primary"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {zh ? "主页" : "Home"}
-          </button>
-
           {rightTabs.map((tab) => {
             const isActive = effectiveActiveTab === tab.id
             return (
@@ -527,10 +515,9 @@ function Sidebar(data: Record<string, unknown>) {
         </div>
 
         {/* Body */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-background p-2.5">
-          <DashboardSlot name="chat.sidebar.panels" scope="/chat" data={tabData} className={effectiveActiveTab === "home" ? "flex min-h-0 flex-col gap-3" : "hidden"} />
+        <div className={`flex min-h-0 flex-1 flex-col bg-background ${active?.type === "terminal" ? "overflow-hidden p-0" : "overflow-y-auto overscroll-contain p-2.5"}`}>
           <DashboardSlot name="chat.sidebar.tab-types" scope="/chat" data={tabData} className={effectiveActiveTab === "new" ? "flex min-h-0 flex-col gap-2" : "hidden"} />
-          {ready && <DashboardSlot name="chat.sidebar.tab-content" scope="/chat" data={tabData} className={effectiveActiveTab !== "home" && effectiveActiveTab !== "new" ? "flex min-h-0 flex-1 flex-col gap-3" : "hidden"} />}
+          {ready && <DashboardSlot name="chat.sidebar.tab-content" scope="/chat" data={tabData} className={effectiveActiveTab !== "new" ? "flex min-h-0 flex-1 flex-col" : "hidden"} />}
         </div>
       </aside>
     </ResizableSidebar>
@@ -588,12 +575,12 @@ function DockPanelEditorPage({ tabPath }: { tabPath?: string } = {}) {
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-y-auto bg-background p-3">
+    <div className={`flex h-full min-h-0 w-full flex-1 flex-col bg-background ${current.type === "terminal" ? "overflow-hidden p-0" : "overflow-y-auto p-3"}`}>
       <DashboardSlot
         name="chat.sidebar.tab-content"
         scope="/chat"
         data={panelData}
-        className="flex min-h-0 flex-1 flex-col gap-3"
+        className="flex min-h-0 flex-1 flex-col"
       />
     </div>
   )

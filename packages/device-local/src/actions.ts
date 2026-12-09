@@ -255,6 +255,14 @@ export async function writeTextFile(
   return { path: target, size: Buffer.byteLength(content), ...lineDiff(previous, content) };
 }
 
+export async function createDirectory(
+  input: Record<string, unknown>,
+): Promise<{ path: string }> {
+  const { target } = workingPath(input);
+  await mkdir(target, { recursive: true });
+  return { path: target };
+}
+
 export async function copyPath(
   input: Record<string, unknown>,
 ): Promise<{ source_path: string; target_path: string; moved: boolean }> {

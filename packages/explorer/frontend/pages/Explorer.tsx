@@ -12,6 +12,7 @@ import {
   FileText,
   FolderMinus,
   FolderOpen,
+  FolderPlus,
   MessageSquarePlus,
   MonitorUp,
   RefreshCw,
@@ -69,6 +70,26 @@ export default function Explorer(props: Record<string, unknown>) {
     if (active?.type !== "explorer") return null
   }
   return <ExplorerView data={data} />
+}
+
+const MAX_VIEWABLE_FILE_BYTES = 1024 * 1024
+
+const BINARY_FILE_EXTS = new Set([
+  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".tif", ".avif", ".psd",
+  ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+  ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst",
+  ".exe", ".dll", ".so", ".dylib", ".bin", ".dat", ".o", ".a", ".obj", ".lib", ".node", ".wasm",
+  ".class", ".jar", ".war", ".pyc", ".pyo",
+  ".mp3", ".mp4", ".wav", ".flac", ".ogg", ".m4a", ".avi", ".mov", ".mkv", ".webm",
+  ".ttf", ".otf", ".woff", ".woff2", ".eot",
+  ".db", ".sqlite", ".sqlite3", ".parquet", ".arrow", ".pb",
+])
+
+function isBinaryFileName(name: string): boolean {
+  const lower = name.toLowerCase()
+  const dot = lower.lastIndexOf(".")
+  if (dot < 0) return false
+  return BINARY_FILE_EXTS.has(lower.slice(dot))
 }
 
 function fileIcon(name: string) {
@@ -168,6 +189,7 @@ function ExplorerView({
     setExpandedDirs({})
     setChildrenByPath({})
     setSelectedPath("")
+    setSelectedPaths([])
     void loadDirectory(root)
   }, [root, deviceID])
 
@@ -246,6 +268,14 @@ function ExplorerView({
   }
 
   const readFile = async (entry: Entry) => {
+    if (isBinaryFileName(entry.name)) {
+      error(zh ? "二进制文件不支持查看" : "Binary files cannot be viewed")
+      return
+    }
+    if (typeof entry.size === "number" && entry.size > MAX_VIEWABLE_FILE_BYTES) {
+      error(zh ? "文件过大（超过 1 MB），不支持查看" : "File is too large (> 1 MB) to view")
+      return
+    }
     openFileInEditorTab(entry.path, entry.name)
   }
 
@@ -265,23 +295,63 @@ function ExplorerView({
     }
   }
 
-  const createNewFile = async (targetDir: string) => {
-    const fileName = window.prompt(zh ? "输入新文件名：" : "New file name:")?.trim()
-    if (!fileName) return
-    const fullPath = `${targetDir.replace(/\/+$/, "")}/${fileName.replace(/^\/+/, "")}`
+  const [creating, setCreating] = useState<{ kind: "file" | "folder"; dir: string } | null>(null)
+  const [creatingName, setCreatingName] = useState("")
+  const [creatingBusy, setCreatingBusy] = useState(false)
+
+  const startCreating = (kind: "file" | "folder", targetDir: string) => {
+    setExpandedDirs((prev) => ({ ...prev, [targetDir]: true }))
+    if (!childrenByPath[targetDir]) {
+      void loadDirectory(targetDir)
+    }
+    setCreating({ kind, dir: targetDir })
+    setCreatingName("")
+  }
+
+  const cancelCreating = () => {
+    setCreating(null)
+    setCreatingName("")
+    setCreatingBusy(false)
+  }
+
+  const submitCreating = async () => {
+    if (!creating || creatingBusy) return
+    const name = creatingName.trim().replace(/^\/+|\/+$/g, "")
+    if (!name) {
+      cancelCreating()
+      return
+    }
+    const { kind, dir } = creating
+    const fullPath = `${dir.replace(/\/+$/, "")}/${name}`
+    setCreatingBusy(true)
     try {
-      await api.post("/explorer/write", {
-        device_id: deviceID,
-        workspace_path: root,
-        path: fullPath,
-        content: "",
-      })
-      await loadDirectory(targetDir)
-      setExpandedDirs((prev) => ({ ...prev, [targetDir]: true }))
-      openFileInEditorTab(fullPath, fileName)
-      success(zh ? "文件已创建" : "File created")
+      if (kind === "folder") {
+        await api.post("/explorer/mkdir", {
+          device_id: deviceID,
+          workspace_path: root,
+          path: fullPath,
+        })
+        await loadDirectory(dir)
+        setExpandedDirs((prev) => ({ ...prev, [dir]: true, [fullPath]: true }))
+        setSelectedPath(fullPath)
+        success(zh ? "文件夹已创建" : "Folder created")
+      } else {
+        await api.post("/explorer/write", {
+          device_id: deviceID,
+          workspace_path: root,
+          path: fullPath,
+          content: "",
+        })
+        await loadDirectory(dir)
+        setExpandedDirs((prev) => ({ ...prev, [dir]: true }))
+        setSelectedPath(fullPath)
+        openFileInEditorTab(fullPath, name.split("/").pop() || name)
+        success(zh ? "文件已创建" : "File created")
+      }
+      cancelCreating()
     } catch (cause) {
-      error(apiError(cause, zh ? "创建文件失败" : "Failed to create file"))
+      setCreatingBusy(false)
+      error(apiError(cause, kind === "folder" ? (zh ? "创建文件夹失败" : "Failed to create folder") : (zh ? "创建文件失败" : "Failed to create file")))
     }
   }
 
@@ -358,24 +428,116 @@ function ExplorerView({
     setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), entry })
   }
 
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([])
+  const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths])
+
+  const visibleTreePaths = useMemo(() => {
+    const out: string[] = []
+    const walk = (dir: string) => {
+      const list = childrenByPath[dir] || []
+      for (const entry of list) {
+        out.push(entry.path)
+        if (entry.type === "directory" && expandedDirs[entry.path]) {
+          walk(entry.path)
+        }
+      }
+    }
+    if (root) walk(root)
+    return out
+  }, [childrenByPath, expandedDirs, root])
+
+  const handleEntryClick = (event: React.MouseEvent, entry: Entry) => {
+    const isDir = entry.type === "directory"
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault()
+      setSelectedPaths((prev) =>
+        prev.includes(entry.path) ? prev.filter((p) => p !== entry.path) : [...prev, entry.path],
+      )
+      setSelectedPath(entry.path)
+      return
+    }
+    if (event.shiftKey && selectedPath) {
+      event.preventDefault()
+      const startIdx = visibleTreePaths.indexOf(selectedPath)
+      const endIdx = visibleTreePaths.indexOf(entry.path)
+      if (startIdx >= 0 && endIdx >= 0) {
+        const [from, to] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx]
+        setSelectedPaths(visibleTreePaths.slice(from, to + 1))
+        return
+      }
+    }
+    setSelectedPaths([entry.path])
+    setSelectedPath(entry.path)
+    if (isDir) {
+      toggleDirectory(entry)
+    } else {
+      void readFile(entry)
+    }
+  }
+
   const renderTree = (dirPath: string, depth: number): React.ReactNode => {
     const list = childrenByPath[dirPath] || []
-    if (loadingPaths[dirPath] && list.length === 0) {
+    const isCreatingHere = creating?.dir === dirPath
+    if (loadingPaths[dirPath] && list.length === 0 && !isCreatingHere) {
       return (
         <div style={{ paddingLeft: 12 + depth * 14 }} className="py-1 text-xs text-muted-foreground">
           {zh ? "加载中..." : "Loading..."}
         </div>
       )
     }
-    return list.map((entry) => {
+    return (
+      <>
+        {isCreatingHere && (
+          <div
+            style={{ paddingLeft: 8 + depth * 14 }}
+            className="flex h-6 w-full min-w-0 items-center gap-1.5 pr-2"
+          >
+            {creating.kind === "folder" ? (
+              <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
+            ) : (
+              <span className="w-[14px] shrink-0" />
+            )}
+            {creating.kind === "folder" ? (
+              <FolderOpen size={14} className="shrink-0 text-muted-foreground" />
+            ) : (
+              fileIcon(creatingName || "file")
+            )}
+            <input
+              type="text"
+              autoFocus
+              disabled={creatingBusy}
+              value={creatingName}
+              onChange={(e) => setCreatingName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault()
+                  void submitCreating()
+                } else if (e.key === "Escape") {
+                  e.preventDefault()
+                  cancelCreating()
+                }
+              }}
+              onBlur={() => {
+                if (creatingName.trim()) {
+                  void submitCreating()
+                } else {
+                  cancelCreating()
+                }
+              }}
+              placeholder={creating.kind === "folder" ? (zh ? "文件夹名" : "Folder name") : (zh ? "文件名" : "File name")}
+              className="h-5 min-w-0 flex-1 rounded-sm border border-primary bg-background px-1.5 text-[13px] leading-none text-foreground outline-none"
+            />
+          </div>
+        )}
+        {list.map((entry) => {
       const isDir = entry.type === "directory"
       const isOpen = Boolean(expandedDirs[entry.path])
-      const isSelected = selectedPath === entry.path
+      const isSelected = selectedSet.has(entry.path) || selectedPath === entry.path
       return (
         <div key={entry.path}>
           <button
             type="button"
-            onClick={() => (isDir ? toggleDirectory(entry) : void readFile(entry))}
+            onClick={(e) => handleEntryClick(e, entry)}
             onContextMenu={(e) => handleContextMenu(e, entry)}
             style={{ paddingLeft: 8 + depth * 14 }}
             title={entry.path}
@@ -401,7 +563,9 @@ function ExplorerView({
           {isDir && isOpen && renderTree(entry.path, depth + 1)}
         </div>
       )
-    })
+    })}
+      </>
+    )
   }
 
   if (!root || !data.device?.online) {
@@ -428,9 +592,19 @@ function ExplorerView({
             size="icon"
             className="h-6 w-6"
             title={zh ? "新建文件" : "New File"}
-            onClick={() => void createNewFile(root)}
+            onClick={() => startCreating("file", root)}
           >
             <FilePlus size={13} />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6"
+            title={zh ? "新建文件夹" : "New Folder"}
+            onClick={() => startCreating("folder", root)}
+          >
+            <FolderPlus size={13} />
           </Button>
           <Button
             type="button"
@@ -467,6 +641,36 @@ function ExplorerView({
           </Button>
         </div>
       </div>
+
+      {/* Multi-select action bar */}
+      {selectedPaths.length > 1 && (
+        <div className="flex h-7 shrink-0 items-center justify-between gap-1 border-b border-border/70 bg-primary/10 px-2.5 text-[11px]">
+          <span className="truncate font-medium text-foreground">
+            {zh ? `已选 ${selectedPaths.length} 项` : `${selectedPaths.length} selected`}
+          </span>
+          <div className="flex items-center gap-1">
+            {data.addFileToPrompt && (
+              <button
+                type="button"
+                onClick={() => {
+                  selectedPaths.forEach((p) => data.addFileToPrompt?.(p))
+                  success(zh ? `已引用 ${selectedPaths.length} 个路径到对话` : `Added ${selectedPaths.length} paths to prompt`)
+                }}
+                className="rounded px-1.5 py-0.5 text-primary hover:bg-primary/15"
+              >
+                {zh ? "引用到对话" : "Add to chat"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedPaths([])}
+              className="rounded px-1.5 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {zh ? "取消" : "Clear"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Optional inline search input */}
       {searchOpen && (
@@ -543,13 +747,30 @@ function ExplorerView({
                   ? contextMenu.entry.path
                   : parentDir(contextMenu.entry.path, root)
               setContextMenu(null)
-              void createNewFile(dir)
+              startCreating("file", dir)
             }}
             className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left hover:bg-primary hover:text-primary-foreground"
           >
             <span className="flex items-center gap-2">
               <FilePlus size={13} />
               {zh ? "新建文件..." : "New File..."}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const dir =
+                contextMenu.entry.type === "directory"
+                  ? contextMenu.entry.path
+                  : parentDir(contextMenu.entry.path, root)
+              setContextMenu(null)
+              startCreating("folder", dir)
+            }}
+            className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left hover:bg-primary hover:text-primary-foreground"
+          >
+            <span className="flex items-center gap-2">
+              <FolderPlus size={13} />
+              {zh ? "新建文件夹..." : "New Folder..."}
             </span>
           </button>
           <button

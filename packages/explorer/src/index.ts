@@ -73,6 +73,7 @@ export function apply(ctx: Context) {
   }))
   ctx.route("/api/explorer/read").methods("GET").action(async (session: Session, query: URLSearchParams) => respond(session, () => connector.execute(requireUid(session), "read_file", input({ device_id: query.get("device_id"), workspace_path: query.get("workspace_path"), path: query.get("path") }))))
   ctx.route("/api/explorer/write").methods("POST").action(async (session: Session) => respond(session, async () => { const userId = requireUid(session); const value = await body(session); return connector.execute(userId, "write_file", { ...input(value), content: String(value.content ?? "") }) }))
+  ctx.route("/api/explorer/mkdir").methods("POST").action(async (session: Session) => respond(session, async () => { const userId = requireUid(session); const value = await body(session); return connector.execute(userId, "create_directory", input(value)) }))
   ctx.route("/api/explorer/copy").methods("POST").action(async (session: Session) => respond(session, async () => {
     const userId = requireUid(session);
     const value = await body(session);

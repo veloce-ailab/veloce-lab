@@ -578,7 +578,7 @@ function BottomBar(data: Record<string, unknown>) {
           !adding && activeDockedTab?.type === "terminal" ? "overflow-hidden p-0" : "overflow-auto p-2.5"
         }`}
       >
-        {adding ? (
+        {adding || (!activeDockedTab && panels.length === 0) ? (
           <div className="space-y-2">
             <div className="text-xs font-medium text-muted-foreground">
               {zh ? "选择要在底栏新建的面板" : "Choose a panel to open in the bottom bar"}
@@ -601,7 +601,7 @@ function BottomBar(data: Record<string, unknown>) {
             name="chat.sidebar.tab-content"
             scope="/chat"
             data={dockedTabData}
-            className="flex min-h-0 flex-1 flex-col gap-2"
+            className="flex min-h-0 flex-1 flex-col"
           />
         ) : (
           <DashboardSlot
@@ -610,13 +610,6 @@ function BottomBar(data: Record<string, unknown>) {
             data={slotData}
             className="flex min-h-0 flex-1 flex-col"
           />
-        )}
-        {!activeDockedTab && panels.length === 0 && (
-          <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-            {zh
-              ? "可将右侧栏的任意标签（如终端、源代码管理等）拖放至此停靠"
-              : "Drag any tab from the right sidebar here to dock it in the bottom panel"}
-          </div>
         )}
       </div>
     </section>

@@ -51,6 +51,7 @@ const CAPABILITIES = [
   "read_file",
   "write_file",
   "copy_path",
+  "create_directory",
   "replace_text",
   "file_sha256",
   "git_status",
@@ -659,6 +660,21 @@ export async function apply(ctx: Context, cfg: SshDeviceConfig) {
         const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
         const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
         return ssh.manager.writeFile(userId, connId, target, String(input.content ?? ""));
+      },
+      create_directory: async (userId, input, device) => {
+        if (!cfg.allowFileWrite) throw Error("Remote SSH file writes are disabled");
+        const connId = connectionIdFor(device);
+        const root = String(input.workspace_path ?? input.connector_workspace_path ?? "").trim();
+        const target = await resolveVerifiedRemotePath(userId, connId, String(input.path ?? ""), root);
+        const res = await ssh.manager.exec(userId, connId, `mkdir -p -- ${shellQuote(target)}`, {
+          cwd: root || undefined,
+          timeout_ms: 30_000,
+          source: "ai",
+        });
+        if (res.exit_code !== 0) {
+          throw Error(res.stderr.trim() || res.stdout.trim() || `create_directory failed (exit ${res.exit_code})`);
+        }
+        return { path: target };
       },
       copy_path: async (userId, input, device) => {
         if (!cfg.allowFileWrite) throw Error("Remote SSH file writes are disabled");
