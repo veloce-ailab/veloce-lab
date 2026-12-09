@@ -1210,8 +1210,8 @@ function GitStatusBarItem(props: Record<string, unknown>) {
   })
 
   const openGitTab = () => {
-    window.dispatchEvent(new CustomEvent("veloce:sidebar-open-tab", {
-      detail: { type: "git", label: zh ? "源代码管理" : "Source Control" },
+    window.dispatchEvent(new CustomEvent("veloce:framework-select-activity-view", {
+      detail: { viewId: "workbench-git" },
     }))
   }
 

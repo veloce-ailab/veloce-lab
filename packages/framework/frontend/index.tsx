@@ -359,6 +359,28 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
   const [resizing, setResizing] = useState(false)
   const activeSection = submenus.find((s) => s.id === activeView)
   const compact = !open
+  const activityListRef = useRef<HTMLDivElement | null>(null)
+  const [activityIndicator, setActivityIndicator] = useState<{ top: number; height: number; visible: boolean }>({
+    top: 6,
+    height: 32,
+    visible: false,
+  })
+
+  useLayoutEffect(() => {
+    const container = activityListRef.current
+    if (!container || compact) {
+      setActivityIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev))
+      return
+    }
+    const target = container.querySelector<HTMLElement>(`[data-activity-id="${CSS.escape(activeView)}"]`)
+    if (!target) {
+      setActivityIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev))
+      return
+    }
+    const top = target.offsetTop + 6
+    const height = Math.max(16, target.offsetHeight - 12)
+    setActivityIndicator({ top, height, visible: true })
+  }, [activeView, compact, flatItems.length, submenus.length])
 
   const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
     if (!open) return
@@ -442,9 +464,21 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
       {/* VS Code Activity Bar (48px) */}
       {showActivityBar && (
       <div className={cn("flex w-12 shrink-0 flex-col items-center bg-sidebar py-1.5", side === "right" ? "border-l border-sidebar-border/80" : "border-r border-sidebar-border/80")}>
-        <div className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
+        <div ref={activityListRef} className="relative flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto">
+          <span
+            aria-hidden="true"
+            style={{
+              transform: `translate3d(0, ${activityIndicator.top}px, 0)`,
+              height: activityIndicator.height,
+              opacity: activityIndicator.visible ? 1 : 0,
+              transition:
+                "transform 340ms cubic-bezier(0.34, 1.56, 0.64, 1), height 240ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 180ms ease",
+            }}
+            className="pointer-events-none absolute left-0 top-0 w-[2px] rounded-r bg-primary motion-reduce:transition-none"
+          />
           <button
             type="button"
+            data-activity-id="home"
             title={language === "zh" ? "工作区" : "Explorer"}
             aria-label={language === "zh" ? "工作区" : "Explorer"}
             aria-pressed={!compact && activeView === "home"}
@@ -452,7 +486,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
             className={cn(
               "relative flex h-11 w-full items-center justify-center transition-colors",
               !compact && activeView === "home"
-                ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
+                ? "text-sidebar-foreground"
                 : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
             )}
           >
@@ -467,6 +501,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
               <button
                 key={item.path}
                 type="button"
+                data-activity-id={item.id}
                 title={label}
                 aria-label={label}
                 aria-pressed={isActive}
@@ -474,7 +509,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
                 className={cn(
                   "relative flex h-11 w-full items-center justify-center transition-colors",
                   isActive
-                    ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
+                    ? "text-sidebar-foreground"
                     : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
                 )}
               >
@@ -492,6 +527,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
               <button
                 key={section.id}
                 type="button"
+                data-activity-id={section.id}
                 title={label}
                 aria-label={label}
                 aria-pressed={isActive}
@@ -499,7 +535,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
                 className={cn(
                   "relative flex h-11 w-full items-center justify-center transition-colors",
                   isActive
-                    ? "text-sidebar-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-primary"
+                    ? "text-sidebar-foreground"
                     : "text-sidebar-foreground/55 hover:text-sidebar-foreground",
                 )}
               >
