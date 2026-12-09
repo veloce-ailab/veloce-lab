@@ -8,14 +8,16 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 export async function loadModule(entry, { fetch, stubs = {}, globals = {} } = {}) {
   const context = vm.createContext({ console, URL, URLSearchParams, Buffer, AbortController, AbortSignal, fetch, ...globals });
   const cache = new Map();
-  async function load(file) {
-    if (cache.has(file)) return cache.get(file);
+  function load(file) {
+    if (!cache.has(file)) cache.set(file, loadUncached(file));
+    return cache.get(file);
+  }
+  async function loadUncached(file) {
     if (Object.hasOwn(stubs, file)) {
       const exports = stubs[file];
       const module = new vm.SyntheticModule(Object.keys(exports), function () {
         for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
       }, { context, identifier: file });
-      cache.set(file, module);
       await module.link(() => { throw Error("Unexpected stub dependency"); });
       return module;
     }
@@ -27,7 +29,6 @@ export async function loadModule(entry, { fetch, stubs = {}, globals = {} } = {}
       context, identifier: file,
       initializeImportMeta(meta) { meta.url = new URL(`file:///${file.replaceAll("\\", "/")}`).href; },
     });
-    cache.set(file, module);
     await module.link((specifier) => {
       if (Object.hasOwn(stubs, specifier)) return load(specifier);
       const target = path.resolve(path.dirname(file), specifier.replace(/\.js$/, ".ts"));
