@@ -51,12 +51,13 @@ test("backend declares real components, guards reads and admin mutations, and at
 });
 
 test("frontend registers the shared sidebar market and a full legacy page without a settings entry", async () => {
-  const pages = [];
+  const pages = [], slots = [];
   const module = await loadModule("frontend/index.tsx", { stubs: {
     "@velocelab/dashboard/frontend": { Store() {} },
+    "react/jsx-runtime": { jsx: (type, props) => ({ type, props }) },
     "./page": { default() {} }, "./market.css": {},
   } });
-  module.default({ page(page) { pages.push(page); } });
+  module.default({ page(page) { pages.push(page); }, slot(...args) { slots.push(args); } });
   assert.equal(pages.length, 2);
   assert.equal(pages[0].frame, "chat");
   assert.equal(pages[0].path, "/chat/market");
@@ -64,7 +65,13 @@ test("frontend registers the shared sidebar market and a full legacy page withou
   assert.equal(pages[0].minimumPermissionLevel, 10);
   assert.equal(pages[0].nav.scope, "chat");
   assert.equal(pages[0].nav.group, "direct");
-  assert.equal(pages[0].nav.openAsTab, true);
+  assert.equal(slots[0][0], "framework.sidebar.view");
+  const opened = [];
+  const slotProps = { activeView: "chat-market", onOpenTab: (...args) => opened.push(args) };
+  assert.equal(slots[0][1]({ ...slotProps, activeView: "other" }), null);
+  const view = slots[0][1](slotProps);
+  assert.equal(view.type, pages[0].component);
+  assert.equal(opened.length, 0);
   assert.equal(pages[0].nav.minimumPermissionLevel, 10);
   assert.equal(pages[1].path, "/settings/market");
   assert.equal(pages[1].nav, undefined);

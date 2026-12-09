@@ -463,7 +463,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
           {flatItems.map((item) => {
             const Icon = item.icon || Bot
             const label = navItemLabel(item, t)
-            const isActive = item.openAsTab ? activeTabPath.split(/[?#]/)[0] === item.path : !compact && activeView === item.id
+            const isActive = !compact && activeView === item.id
             return (
               <button
                 key={item.path}
@@ -471,12 +471,7 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
                 title={label}
                 aria-label={label}
                 aria-pressed={isActive}
-                onClick={() => {
-                  if (item.openAsTab) {
-                    setOpen(false)
-                    onOpenTab(item.path, label)
-                  } else toggleOrSelectView(item.id)
-                }}
+                onClick={() => toggleOrSelectView(item.id)}
                 className={cn(
                   "relative flex h-11 w-full items-center justify-center transition-colors",
                   isActive

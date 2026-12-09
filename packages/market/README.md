@@ -23,7 +23,7 @@ The installed Lab extension contract is defined in
 declares the actual `dashboard` and `user` services as required dependencies.
 The settings frame is a frontend host, not a backend service dependency.
 
-The frontend registers `/chat/market` in the shared main sidebar on web and desktop and
+The marketplace activity shows search, filters, and results in the shared sidebar on web and desktop. Selecting a result opens its details in the editor. The full-page route `/chat/market`
 reuses the dashboard's React runtime, UI components, and theme. Both the page
 and its navigation entry require permission level 10. The backend applies the
 same check through `user.require(session, 10)`. Package mutations require level
