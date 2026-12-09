@@ -99,15 +99,15 @@ function readLayoutPrefs(): WorkbenchLayoutPrefs {
   }
 }
 
-function readStoredLeftWidth(): number {
-  if (typeof window === "undefined") return DEFAULT_LEFT_WIDTH
+function readStoredLeftWidth(key: string, fallback: number): number {
+  if (typeof window === "undefined") return fallback
   try {
-    const raw = Number(window.localStorage.getItem(LEFT_SIDEBAR_WIDTH_KEY))
+    const raw = Number(window.localStorage.getItem(key))
     if (Number.isFinite(raw) && raw >= MIN_LEFT_WIDTH && raw <= MAX_LEFT_WIDTH) return raw
   } catch {
     // ignore
   }
-  return DEFAULT_LEFT_WIDTH
+  return fallback
 }
 
 /**
@@ -349,30 +349,30 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
       window.removeEventListener("veloce:framework-select-activity-view", onSelectActivityView)
     }
   }, [setOpen])
-  const [width, setWidth] = useState<number>(readStoredLeftWidth)
+  const activeFlatItem = flatItems.find((item) => item.id === activeView)
+  const panelWidth = activeFlatItem?.sidebarWidth
+  const widthKey = panelWidth ? `${LEFT_SIDEBAR_WIDTH_KEY}:${activeView}` : LEFT_SIDEBAR_WIDTH_KEY
+  const fallbackWidth = panelWidth ? panelWidth + (showActivityBar ? 48 : 0) : DEFAULT_LEFT_WIDTH
+  const savedWidth = useMemo(() => readStoredLeftWidth(widthKey, fallbackWidth), [widthKey, fallbackWidth])
+  const [widths, setWidths] = useState<Record<string, number>>({})
+  const width = widths[widthKey] ?? savedWidth
   const [resizing, setResizing] = useState(false)
   const activeSection = submenus.find((s) => s.id === activeView)
   const compact = !open
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LEFT_SIDEBAR_WIDTH_KEY, String(width))
-    } catch {
-      // ignore
-    }
-  }, [width])
 
   const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
     if (!open) return
     event.preventDefault()
     const startX = event.clientX
     const startW = width
+    let next = startW
     setResizing(true)
     const onMove = (moveEvent: MouseEvent) => {
-      const next = Math.min(MAX_LEFT_WIDTH, Math.max(MIN_LEFT_WIDTH, startW + (moveEvent.clientX - startX)))
-      setWidth(next)
+      next = Math.min(MAX_LEFT_WIDTH, Math.max(MIN_LEFT_WIDTH, startW + (moveEvent.clientX - startX)))
+      setWidths(current => ({ ...current, [widthKey]: next }))
     }
     const onUp = () => {
+      try { window.localStorage.setItem(widthKey, String(next)) } catch { /* Storage can be unavailable. */ }
       setResizing(false)
       window.removeEventListener("mousemove", onMove)
       window.removeEventListener("mouseup", onUp)
@@ -399,7 +399,6 @@ const WorkbenchSidebar = memo(function WorkbenchSidebar({
     return section.id
   }
 
-  const activeFlatItem = flatItems.find((item) => item.id === activeView)
   const headerTitle = activeFlatItem
     ? navItemLabel(activeFlatItem, t)
     : activeSection

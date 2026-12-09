@@ -21,6 +21,7 @@ export default function apply(ctx: DashboardContext) {
       order: 20,
       scope: "chat",
       group: "direct",
+      sidebarWidth: 340,
       minimumPermissionLevel: 10,
     },
   });
